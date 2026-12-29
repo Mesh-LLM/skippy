@@ -1114,6 +1114,12 @@ fn wave_remainder_drains_with_zero_gather_wait_after_ping_pong_cap() {
     assert_eq!(worker.verifications.len(), 1);
     assert_eq!(worker.verifications.remainder_pending(), 1);
     assert!(worker.verifications.has_ready_remainder());
+    worker
+        .direct_iterations
+        .push_back(super::super::tests::direct_iteration("direct", 1));
+    assert!(!worker.should_yield_speculative_to_work_turn(MAX_SPECULATIVE_PASSES - 1));
+    assert!(worker.should_yield_speculative_to_work_turn(MAX_SPECULATIVE_PASSES));
+    worker.direct_iterations.clear();
     assert_eq!(
         worker.verify_gather_plan().gather_window(),
         Duration::ZERO,

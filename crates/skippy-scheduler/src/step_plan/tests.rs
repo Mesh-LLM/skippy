@@ -88,7 +88,9 @@ fn a_view_with_nothing_to_run_is_refused() {
 #[test]
 fn a_view_whose_row_total_overflows_is_refused() {
     let window = |tokens| GeneratingRequest {
-        mode: GenerationMode::VerifyWindow(VerifyWindow::new(tokens, CohortAlignGroup::new(0)).unwrap()),
+        mode: GenerationMode::VerifyWindow(
+            VerifyWindow::new(tokens, CohortAlignGroup::new(0)).unwrap(),
+        ),
         ..generating(1, 0)[0]
     };
     let overflowing = [window(usize::MAX), window(2)];

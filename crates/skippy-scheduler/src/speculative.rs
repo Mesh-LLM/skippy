@@ -2332,7 +2332,11 @@ mod tests {
     fn serial_completion_on_new_load_resets_progress_and_discards_timing() {
         let mut policy = SpeculativeBlockPolicy::new();
         let key = SpeculativeModelKey::new("draft.gguf");
-        let mut session = policy.start_session(key.clone(), SpeculativeLoad::new(nz(1), 1), false);
+        let mut session = policy.start_session(
+            key.clone(),
+            SpeculativeLoad::new(nz(1), 1),
+            WindowAlignment::Independent,
+        );
         session.windows = 2;
         session.paused = true;
         session.serial_since_probe = 3;
@@ -2342,7 +2346,7 @@ mod tests {
         assert!(!session.is_paused());
         assert_eq!(session.serial_since_probe(), 0);
         assert!(policy.cost(&key, next.lanes).is_none());
-        assert!(session.next_drafts(&mut policy, 4) > 0);
+        assert!(session.next_drafts(&mut policy, 4).draft_count() > 0);
     }
 
     #[test]
@@ -2362,7 +2366,11 @@ mod tests {
             width: nz(width),
         };
         let queue = [item(1, 2), item(2, 1), item(3, 1)];
-        let (batch, skipped) = VerifyBatchSelection::select_with_singleton_skip(&queue, cap, SingletonPolicy::AllowSkipOnce);
+        let (batch, skipped) = VerifyBatchSelection::select_with_singleton_skip(
+            &queue,
+            cap,
+            SingletonPolicy::AllowSkipOnce,
+        );
         assert!(skipped);
         assert_eq!(batch.selected(), &queue[1..]);
     }
@@ -2373,7 +2381,10 @@ mod tests {
             max_lanes: nz(4),
             max_tokens: nz(8),
         };
-        assert_eq!(cap.max_lanes_for_width(nz(16)), VerifyWidthCapacity::SingleOversized);
+        assert_eq!(
+            cap.max_lanes_for_width(nz(16)),
+            VerifyWidthCapacity::SingleOversized
+        );
         let first = VerifyCandidate {
             session: 1,
             width: nz(16),
@@ -2481,7 +2492,7 @@ mod tests {
         assert!(shared_cost.verify_micros(5).is_none());
         let shared_acc = policy.acceptance(&key, nz(4)).unwrap();
         assert!(shared_acc.expected_tokens(4) > Acceptance::default().expected_tokens(4));
-        assert!(session.next_drafts(&mut policy, 4) > 0);
+        assert!(session.next_drafts(&mut policy, 4).draft_count() > 0);
     }
 
     #[test]

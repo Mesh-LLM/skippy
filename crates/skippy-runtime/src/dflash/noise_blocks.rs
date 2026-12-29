@@ -139,12 +139,15 @@ impl DFlashDraft {
                 if let Some(clear_from) = block.clear_from {
                     ane.truncate(block.seq_id.get(), clear_from);
                 }
-                outputs.push(LatticeWalk { tokens: ane.propose(
-                    block.seq_id.get(),
-                    block.position,
-                    block.anchor,
-                    span.drafts,
-                )?, confidences: Vec::new() });
+                outputs.push(LatticeWalk {
+                    tokens: ane.propose(
+                        block.seq_id.get(),
+                        block.position,
+                        block.anchor,
+                        span.drafts,
+                    )?,
+                    confidences: Vec::new(),
+                });
             }
             return Ok(outputs);
         }
@@ -231,7 +234,10 @@ impl DFlashDraft {
             let logits = unsafe { std::slice::from_raw_parts(logits.cast_const(), self.n_vocab) };
             tokens.push(argmax_token(logits).context("draft logits row is empty")?);
         }
-        Ok(LatticeWalk { tokens, confidences: Vec::new() })
+        Ok(LatticeWalk {
+            tokens,
+            confidences: Vec::new(),
+        })
     }
 }
 

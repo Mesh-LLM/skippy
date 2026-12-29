@@ -185,7 +185,8 @@ impl StageSession {
 
         let mut outputs = vec![
             Some(DFlashProposal {
-                tokens: Vec::new(), confidences: Vec::new(),
+                tokens: Vec::new(),
+                confidences: Vec::new(),
                 proposal_compute_us: 0,
             });
             requests.len()
@@ -220,7 +221,8 @@ impl StageSession {
                     }
                     link.stats.propose_us = link.stats.propose_us.saturating_add(compute_share);
                     outputs[index] = Some(DFlashProposal {
-                        tokens: tokens.tokens, confidences: tokens.confidences,
+                        tokens: tokens.tokens,
+                        confidences: tokens.confidences,
                         proposal_compute_us: compute_share,
                     });
                 }

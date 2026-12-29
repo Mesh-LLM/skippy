@@ -1493,9 +1493,14 @@ impl SchedulerWorker {
                     let lease = operation.wave_lease.take();
                     deferred_replies.push((operation.complete)(
                         Some(runtime),
-                        output.map(|predictions| Some(VerifiedWindow {
-                            proposal_tokens, predictions,
-                        })).map_err(openai_backend_error),
+                        output
+                            .map(|predictions| {
+                                Some(VerifiedWindow {
+                                    proposal_tokens,
+                                    predictions,
+                                })
+                            })
+                            .map_err(openai_backend_error),
                         timing,
                         lease,
                     ));

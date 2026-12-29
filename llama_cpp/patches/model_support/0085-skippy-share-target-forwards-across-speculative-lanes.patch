@@ -5,21 +5,21 @@ Subject: [PATCH] skippy: share target forwards across speculative lanes
 
 ---
  include/skippy/common.h                      |   2 +-
- include/skippy/execution.h                   |  31 ++
- src/skippy/activation.cpp                    |  31 ++
+ include/skippy/execution.h                   |  31 +++
+ src/skippy/activation.cpp                    |  31 +++
  src/skippy/activation_internal.h             |   4 +
- src/skippy/batch_sampling.cpp                | 126 ++++--
- src/skippy/batch_sampling.h                  |  22 +
- src/skippy/execution-batch.cpp               | 291 ++++++++++++--
+ src/skippy/batch_sampling.cpp                | 126 +++++++--
+ src/skippy/batch_sampling.h                  |  22 ++
+ src/skippy/execution-batch.cpp               | 292 +++++++++++++++++---
  src/skippy/runtime_support.h                 |   4 +
- src/skippy/tests/backend_sample_capacity.cpp |  49 +++
- src/skippy/tests/sampling_history.cpp        | 109 +++++
- src/skippy/tests/verify_rollback.cpp         | 401 ++++++++++++++++++-
- src/skippy/verify_window.cpp                 |  71 +++-
- 12 files changed, 1056 insertions(+), 85 deletions(-)
+ src/skippy/tests/backend_sample_capacity.cpp |  49 ++++
+ src/skippy/tests/sampling_history.cpp        | 109 ++++++++
+ src/skippy/tests/verify_rollback.cpp         | 398 ++++++++++++++++++++++++++-
+ src/skippy/verify_window.cpp                 |  64 ++++-
+ 12 files changed, 1055 insertions(+), 77 deletions(-)
 
 diff --git a/include/skippy/common.h b/include/skippy/common.h
-index 837d41ff447bcf458045851a622133bc165d6704..239b0ca9c19d1b8a17bc9c121aa707cf66efefa9 100644
+index c471cc42fb448f8e0c89790df4de855955c54022..53865cae7906941b788b572ff9b7514c3a82d065 100644
 --- a/include/skippy/common.h
 +++ b/include/skippy/common.h
 @@ -46,7 +46,7 @@ extern "C" {
@@ -74,10 +74,10 @@ index bf9fb497cfc4a9c78d9e6f7af065cf8ca0303641..b93bc1c2d2d5e13ec9f6867224312fdc
   * @brief Executes mixed prefill chunks and decode tokens in one model iteration.
   *
 diff --git a/src/skippy/activation.cpp b/src/skippy/activation.cpp
-index 885b602e99b087b474437767e086e536f819a2a5..371c84001c86063dcbaed6fb3e67d91124c506cf 100644
+index 27a9242e661aaa886144fc9af52d012a07292a97..f4aface8de530abfaac1c8a06e1bae2cb5dfdef6 100644
 --- a/src/skippy/activation.cpp
 +++ b/src/skippy/activation.cpp
-@@ -108,6 +108,37 @@ bool skippy_verify_window_can_roll_back_in_place(
+@@ -122,6 +122,37 @@ bool skippy_verify_window_can_roll_back_in_place(
      return llm_arch_supports_rs_rollback(session->ctx->get_model().arch);
  }
  
@@ -348,7 +348,7 @@ index 0c253ca71c614dffa4e31d6665c3d14336f7535e..cc3081db07a1df97875a81f78be08fcb
 +        const std::vector<skippy_verify_sample_lane> & lanes,
 +        struct skippy_error ** out_error);
 diff --git a/src/skippy/execution-batch.cpp b/src/skippy/execution-batch.cpp
-index 5007e26097d6fce02faa4db429d2650338e6e2bd..0e4ca8f77cb28b17b2e2f0e618c163d6eca0312e 100644
+index 5007e26097d6fce02faa4db429d2650338e6e2bd..0ed1caad1df8c9f24d240cc69d362f22e310ce1c 100644
 --- a/src/skippy/execution-batch.cpp
 +++ b/src/skippy/execution-batch.cpp
 @@ -8,6 +8,7 @@
@@ -397,7 +397,7 @@ index 5007e26097d6fce02faa4db429d2650338e6e2bd..0e4ca8f77cb28b17b2e2f0e618c163d6
      }
      // Batched exports are sliced by request offset, which is the microbatch row
      // order only when llama decodes the batch with split_simple, so a stage that
-@@ -376,47 +384,163 @@ enum skippy_status skippy_iteration_batch_sampled(
+@@ -376,47 +384,164 @@ enum skippy_status skippy_iteration_batch_sampled(
                  "iteration batch exceeds the native microbatch on an exporting stage");
          return SKIPPY_STATUS_INVALID_ARGUMENT;
      }
@@ -515,6 +515,7 @@ index 5007e26097d6fce02faa4db429d2650338e6e2bd..0e4ca8f77cb28b17b2e2f0e618c163d6
 +                               !session->inplace_verify_window.valid) {
 +                        session->inplace_verify_window.valid = true;
 +                    }
++                    skippy_refresh_verify_window_hold(session);
 +                    session->verify_windows_in_place = it->prev_in_place_count;
 +                    session->verify_windows_checkpointed = it->prev_checkpointed_count;
 +                }
@@ -586,7 +587,7 @@ index 5007e26097d6fce02faa4db429d2650338e6e2bd..0e4ca8f77cb28b17b2e2f0e618c163d6
      const size_t total_tokens = offsets.back();
      std::vector<llama_token> tokens(total_tokens);
      std::vector<llama_pos> positions(total_tokens*static_cast<size_t>(n_pos_per_embd));
-@@ -434,7 +558,7 @@ enum skippy_status skippy_iteration_batch_sampled(
+@@ -434,7 +559,7 @@ enum skippy_status skippy_iteration_batch_sampled(
              seq_ids[flat] = &seq_values[flat];
              logits[flat] = request_exports ||
                      (request_logits && (request.sample_last || request.readout != nullptr) &&
@@ -595,7 +596,7 @@ index 5007e26097d6fce02faa4db429d2650338e6e2bd..0e4ca8f77cb28b17b2e2f0e618c163d6
              for (int32_t axis = 0; axis < n_pos_per_embd; ++axis) {
                  const size_t destination = static_cast<size_t>(axis)*total_tokens + flat;
                  if (request.positions != nullptr) {
-@@ -459,7 +583,12 @@ enum skippy_status skippy_iteration_batch_sampled(
+@@ -459,7 +584,12 @@ enum skippy_status skippy_iteration_batch_sampled(
          logits.data(),
      };
      prepare_trace.end();
@@ -608,7 +609,7 @@ index 5007e26097d6fce02faa4db429d2650338e6e2bd..0e4ca8f77cb28b17b2e2f0e618c163d6
      if (!skippy_contain_native_failure(
                  out_error, [&] { decode_rc = first->ctx->decode(batch, graph_inputs); })) {
          return SKIPPY_STATUS_RUNTIME_ERROR;
-@@ -478,6 +607,10 @@ enum skippy_status skippy_iteration_batch_sampled(
+@@ -478,6 +608,10 @@ enum skippy_status skippy_iteration_batch_sampled(
      // once every request's outputs are recorded
      std::vector<skippy_sample_request> samples;
      std::vector<size_t> sample_request_indexes;
@@ -619,7 +620,7 @@ index 5007e26097d6fce02faa4db429d2650338e6e2bd..0e4ca8f77cb28b17b2e2f0e618c163d6
      for (size_t request_index = 0; request_index < request_count; ++request_index) {
          const auto & request = requests[request_index];
          status = skippy_copy_batched_exports(
-@@ -491,7 +624,9 @@ enum skippy_status skippy_iteration_batch_sampled(
+@@ -491,7 +625,9 @@ enum skippy_status skippy_iteration_batch_sampled(
          }
          request.session->sampling_backend_row_invalid = false;
          request.session->n_past += static_cast<int32_t>(request.token_count);
@@ -630,7 +631,7 @@ index 5007e26097d6fce02faa4db429d2650338e6e2bd..0e4ca8f77cb28b17b2e2f0e618c163d6
          if (request.readout != nullptr && request_logits) {
              const auto & readout = *request.readout;
              const int32_t row = static_cast<int32_t>(offsets[request_index + 1] - 1);
-@@ -502,7 +637,19 @@ enum skippy_status skippy_iteration_batch_sampled(
+@@ -502,7 +638,19 @@ enum skippy_status skippy_iteration_batch_sampled(
                  return SKIPPY_STATUS_RUNTIME_ERROR;
              }
          }
@@ -651,7 +652,7 @@ index 5007e26097d6fce02faa4db429d2650338e6e2bd..0e4ca8f77cb28b17b2e2f0e618c163d6
              // Logits are indexed by the original batch row; llama.cpp handles
              // sparse output-row translation internally.
              samples.push_back({ request.session, request.sampling,
-@@ -510,6 +657,9 @@ enum skippy_status skippy_iteration_batch_sampled(
+@@ -510,6 +658,9 @@ enum skippy_status skippy_iteration_batch_sampled(
              sample_request_indexes.push_back(request_index);
          }
      }
@@ -661,7 +662,7 @@ index 5007e26097d6fce02faa4db429d2650338e6e2bd..0e4ca8f77cb28b17b2e2f0e618c163d6
      const std::vector<llama_token> sampled = skippy_sample_requests(samples);
      const auto exhausted = std::find_if(sampled.begin(), sampled.end(), [](llama_token token) { return token < 0; });
      if (exhausted != sampled.end()) {
-@@ -526,6 +676,83 @@ enum skippy_status skippy_iteration_batch_sampled(
+@@ -526,6 +677,83 @@ enum skippy_status skippy_iteration_batch_sampled(
      return skippy_success(out_error);
  }
  
@@ -835,10 +836,10 @@ index 91bc3181c64df58dc385578b30571850f2a83bef..7fe335395f900641200661a0756d381f
      ok(skippy_model_free(model, &error), error);
  
 diff --git a/src/skippy/tests/sampling_history.cpp b/src/skippy/tests/sampling_history.cpp
-index fb4efdee80e00ecb4d43e63bbfe3f6163e8b4185..ad00390634420a0322f493c8423200e52df28e38 100644
+index 36a9b54c4aa1fc7aaed7015c935a515aeda2515c..e715b53485953bd862190c7e5e09610c3211a49b 100644
 --- a/src/skippy/tests/sampling_history.cpp
 +++ b/src/skippy/tests/sampling_history.cpp
-@@ -1457,6 +1457,111 @@ void dense_resident_configuration(const char * path, skippy_runtime_config confi
+@@ -1517,6 +1517,111 @@ void dense_resident_configuration(const char * path, skippy_runtime_config confi
      }
  }
  
@@ -950,7 +951,7 @@ index fb4efdee80e00ecb4d43e63bbfe3f6163e8b4185..ad00390634420a0322f493c8423200e5
  } // namespace
  
  // Serving asks for full-model state in model-file layers: the GGUF block count
-@@ -1671,5 +1776,9 @@ int main(int argc, char ** argv) {
+@@ -1731,5 +1836,9 @@ int main(int argc, char ** argv) {
      if (resident && !require_recurrent) {
          dense_resident_configuration(argv[1], config);
      }
@@ -961,21 +962,21 @@ index fb4efdee80e00ecb4d43e63bbfe3f6163e8b4185..ad00390634420a0322f493c8423200e5
      return 0;
  }
 diff --git a/src/skippy/tests/verify_rollback.cpp b/src/skippy/tests/verify_rollback.cpp
-index f479a8e4ec0bb387d0f17c96d9319b7ec2976892..6b0d9b9ec169e46e27e13af886f7aa0970c24443 100644
+index e8f6f777fe2fdc338a23c56d970316f63534f542..7e604c2b9b25c42b1734c74754e256cccb0f762c 100644
 --- a/src/skippy/tests/verify_rollback.cpp
 +++ b/src/skippy/tests/verify_rollback.cpp
-@@ -7,6 +7,10 @@
- #include "log_gate.h"
+@@ -20,6 +20,10 @@
  static const skippy::log_gate::installer skippy_log_gate_installer{};
+ #include "../runtime_support.h"
  #include "../runtime_types.h"
 +#include "../state_memory.h"
 +#include "../verify_window.h"
 +#include "llama-memory-recurrent.h"
 +#include "ggml-backend.h"
  
- #include <cstdio>
- #include <cstdlib>
-@@ -23,6 +27,7 @@ constexpr size_t WINDOW = 5;
+ #include "llama-context.h"
+ #include "llama-kv-cache-iswa.h"
+@@ -43,6 +47,7 @@ constexpr size_t WINDOW = 5;
  constexpr size_t GENERATED = 48;
  // Proposal index rejected in successive windows; -1 accepts every row.
  constexpr int REJECTIONS[] = {-1, 0, 3, 1, -1, 2};
@@ -983,23 +984,17 @@ index f479a8e4ec0bb387d0f17c96d9319b7ec2976892..6b0d9b9ec169e46e27e13af886f7aa09
  
  void ok(skippy_status status, skippy_error * error) {
      if (status != SKIPPY_STATUS_OK) {
-@@ -32,11 +37,13 @@ void ok(skippy_status status, skippy_error * error) {
-     skippy_error_free(error);
- }
+@@ -54,7 +59,8 @@ void ok(skippy_status status, skippy_error * error) {
  
--skippy_model * open(const char * path, uint32_t rollback_tokens) {
-+skippy_model * open(const char * path, uint32_t rollback_tokens, uint32_t lanes = 1) {
+ skippy_model * open(const char * path, uint32_t rollback_tokens, int32_t swa_full, int32_t lanes = 1) {
      auto config = skippy_runtime_config_default();
 -    config.selected_backend_device = "CPU";
 +    config.selected_backend_device = test_device;
 +    if (std::strcmp(test_device, "CPU") != 0) config.n_gpu_layers = 999;
      config.ctx_size = 256;
      config.recurrent_rollback_tokens = rollback_tokens;
-+    config.lane_count = lanes;
-     skippy_model * model = nullptr;
-     skippy_error * error = nullptr;
-     ok(skippy_model_open(path, &config, &model, &error), error);
-@@ -51,6 +58,7 @@ skippy_session * create(skippy_model * model) {
+     config.swa_full = swa_full;
+@@ -73,6 +79,7 @@ skippy_session * create(skippy_model * model) {
  }
  
  void prefill(skippy_session * session, const std::vector<llama_token> & tokens) {
@@ -1007,32 +1002,31 @@ index f479a8e4ec0bb387d0f17c96d9319b7ec2976892..6b0d9b9ec169e46e27e13af886f7aa09
      size_t bytes = 0;
      skippy_error * error = nullptr;
      ok(skippy_prefill_chunk(session, tokens.data(), tokens.size(), nullptr, 0, nullptr, 0, &bytes, &error), error);
-@@ -78,13 +86,13 @@ struct Reference {
-     std::vector<size_t> state_sizes;
+@@ -124,12 +131,12 @@ struct Reference {
+     }
  };
  
--Reference reference(skippy_model * model) {
-+Reference reference(skippy_model * model, const std::vector<llama_token> & prompt = PROMPT) {
+-Reference reference(skippy_model * model, size_t generated = GENERATED + 2 * WINDOW) {
++Reference reference(skippy_model * model, size_t generated = GENERATED + 2 * WINDOW, const std::vector<llama_token> & prompt = PROMPT) {
      skippy_session * session = create(model);
 -    prefill(session, std::vector<llama_token>(PROMPT.begin(), PROMPT.end() - 1));
 +    prefill(session, std::vector<llama_token>(prompt.begin(), prompt.end() - 1));
      Reference result;
-     result.state_sizes.assign(static_cast<size_t>(session->n_past) + 1, 0);
-     result.state_sizes[static_cast<size_t>(session->n_past)] = partial_state_size(session);
+     result.record(session);
 -    llama_token current = PROMPT.back();
 +    llama_token current = prompt.back();
-     while (result.tokens.size() < GENERATED + 2 * WINDOW) {
+     while (result.tokens.size() < generated) {
          current = decode(session, current);
          result.tokens.push_back(current);
-@@ -354,9 +362,386 @@ void release(skippy_model * model) {
+@@ -789,9 +796,386 @@ void release(skippy_model * model) {
      ok(skippy_model_free(model, &error), error);
  }
  
 +// Different prompts and rejection points must leave both lanes independent.
 +void speculate_shared(const char * path, uint32_t depth) {
-+    auto * model = open(path, depth, 2);
++    auto * model = open(path, depth, SKIPPY_TRISTATE_AUTO, 2);
 +    const std::vector<llama_token> prompts[2] = {PROMPT, {1, 6, 10, 2, 8, 11, 3, 13}};
-+    const Reference expected[2] = {reference(model, prompts[0]), reference(model, prompts[1])};
++    const Reference expected[2] = {reference(model, GENERATED + 2 * WINDOW, prompts[0]), reference(model, GENERATED + 2 * WINDOW, prompts[1])};
 +    skippy_session * sessions[2] = {create(model), create(model)};
 +    size_t committed[2] = {};
 +    llama_token current[2] = {prompts[0].back(), prompts[1].back()};
@@ -1128,14 +1122,14 @@ index f479a8e4ec0bb387d0f17c96d9319b7ec2976892..6b0d9b9ec169e46e27e13af886f7aa09
 +// Repair of B is delayed while A+C decode and move C into B's previous cell.
 +// Inactive recurrent state must retain its rollback history across that move.
 +void delayed_peer_repair(const char * path, unsigned mode) {
-+    auto * model = open(path, WINDOW + 2, 3);
++    auto * model = open(path, WINDOW + 2, SKIPPY_TRISTATE_AUTO, 3);
 +    const std::vector<llama_token> prompts[3] = {
 +        PROMPT, {1, 6, 10, 2, 8, 11, 3, 13},
 +        (mode & 4) ? std::vector<llama_token>{7} :
 +            std::vector<llama_token>{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 1, 2, 3, 4, 5, 6, 7},
 +    };
 +    const Reference expected[3] = {
-+        reference(model, prompts[0]), reference(model, prompts[1]), reference(model, prompts[2]),
++        reference(model, GENERATED + 2 * WINDOW, prompts[0]), reference(model, GENERATED + 2 * WINDOW, prompts[1]), reference(model, GENERATED + 2 * WINDOW, prompts[2]),
 +    };
 +    skippy_session * sessions[3] = {create(model), create(model), create(model)};
 +    if (std::strcmp(test_device, "CPU") != 0) {
@@ -1264,9 +1258,9 @@ index f479a8e4ec0bb387d0f17c96d9319b7ec2976892..6b0d9b9ec169e46e27e13af886f7aa09
 +
 +    // Case 1: Host-checkpointed mode, clean lane 0 paired with saturated lane 1.
 +    {
-+        auto * model = open(path, 1, 2);
++        auto * model = open(path, 1, SKIPPY_TRISTATE_AUTO, 2);
 +        const std::vector<llama_token> prompts[2] = {PROMPT, {1, 6, 10, 2, 8, 11, 3, 13}};
-+        const Reference expected[2] = {reference(model, prompts[0]), reference(model, prompts[1])};
++        const Reference expected[2] = {reference(model, GENERATED + 2 * WINDOW, prompts[0]), reference(model, GENERATED + 2 * WINDOW, prompts[1])};
 +        skippy_session * sessions[2] = {create(model), create(model)};
 +        for (size_t lane = 0; lane < 2; ++lane) {
 +            prefill(sessions[lane], std::vector<llama_token>(prompts[lane].begin(), prompts[lane].end() - 1));
@@ -1331,9 +1325,9 @@ index f479a8e4ec0bb387d0f17c96d9319b7ec2976892..6b0d9b9ec169e46e27e13af886f7aa09
 +    // Case 2: Lane 0 holds a live decoded in-place verify window while settling
 +    // lane 1's in-place window would exceed skippy_max_verify_checkpoints.
 +    if (!sliding_window) {
-+        auto * model = open(path, WINDOW + 2, 2);
++        auto * model = open(path, WINDOW + 2, SKIPPY_TRISTATE_TRUE, 2);
 +        const std::vector<llama_token> prompts[2] = {PROMPT, {1, 6, 10, 2, 8, 11, 3, 13}};
-+        const Reference expected[2] = {reference(model, prompts[0]), reference(model, prompts[1])};
++        const Reference expected[2] = {reference(model, GENERATED + 2 * WINDOW, prompts[0]), reference(model, GENERATED + 2 * WINDOW, prompts[1])};
 +        skippy_session * sessions[2] = {create(model), create(model)};
 +        for (size_t lane = 0; lane < 2; ++lane) {
 +            prefill(sessions[lane], std::vector<llama_token>(prompts[lane].begin(), prompts[lane].end() - 1));
@@ -1408,10 +1402,10 @@ index f479a8e4ec0bb387d0f17c96d9319b7ec2976892..6b0d9b9ec169e46e27e13af886f7aa09
 +        for (unsigned mode : {0u, 1u, 2u, 7u}) delayed_peer_repair(argv[1], mode);
 +        return 0;
 +    }
-     // `sliding-window`: the fixture's attention slides, so no window may roll
-     // back in place and every one takes a host checkpoint.
-     // `native-rollback`: the memory rewinds through its own seq_rm.
-@@ -388,5 +773,11 @@ int main(int argc, char ** argv) {
+     // `sliding-window`: the fixture's attention slides over a windowed SWA
+     // cache, so no window may roll back in place and every one takes a host
+     // checkpoint.
+@@ -838,6 +1222,12 @@ int main(int argc, char ** argv) {
          speculate_pipelined(shallow, shallow_reference);
      }
      release(shallow);
@@ -1421,13 +1415,14 @@ index f479a8e4ec0bb387d0f17c96d9319b7ec2976892..6b0d9b9ec169e46e27e13af886f7aa09
 +        for (unsigned mode : {0u, 1u, 2u, 7u}) delayed_peer_repair(argv[1], mode);
 +        late_predecode_failure_preserves_prior_lanes(argv[1], sliding_window);
 +    }
-     return 0;
- }
+     if (full_size_window) {
+         skippy_model * wide = open(argv[1], WIDE + 2, swa_full);
+         const auto wide_tokens = reference(wide, (EXACT_REJECTIONS.size() + 1) * WIDE).tokens;
 diff --git a/src/skippy/verify_window.cpp b/src/skippy/verify_window.cpp
-index 1082344aa9d202ce96fbea156e89cc15a18658c9..030b5b26240aa6851a01536c1eefe1192719d083 100644
+index def750553e2a2f3a14d46a81f498c364e251e6d8..c55c68b00e7c46d9f4207c4a18e0a9128c9c9af9 100644
 --- a/src/skippy/verify_window.cpp
 +++ b/src/skippy/verify_window.cpp
-@@ -113,38 +113,31 @@ enum skippy_status skippy_reject_verify_checkpoint_depth(skippy_error ** out_err
+@@ -180,23 +180,23 @@ enum skippy_status skippy_reject_verify_checkpoint_depth(skippy_error ** out_err
      return SKIPPY_STATUS_UNSUPPORTED;
  }
  
@@ -1453,29 +1448,14 @@ index 1082344aa9d202ce96fbea156e89cc15a18658c9..030b5b26240aa6851a01536c1eefe119
          return SKIPPY_STATUS_OK;
      }
      if (session->n_past != window_end || window.token_count < 2) {
--        window.valid = false;
+-        skippy_release_inplace_verify_window(session);
 -        // Either the window no longer ends the sequence, or it holds no row
 -        // that a trim could return to: it stays in place.
 -        ++session->verify_windows_in_place;
          return SKIPPY_STATUS_OK;
      }
      if (session->verify_checkpoints.size() >= skippy_max_verify_checkpoints) {
-         return skippy_reject_verify_checkpoint_depth(out_error);
-     }
- 
--    // The next decode overwrites the snapshots. Keep the state after the
--    // window's first row, read from the snapshot that rolls back to it. The
--    // first row is the committed token the window started from, so every
--    // trim inside the window lands at or after it.
-     llama_memory_recurrent * recurrent = skippy_memory_recurrent_adapter(session->ctx->get_memory());
-     const uint32_t rollback = static_cast<uint32_t>(window.token_count - 1);
--    // Only a window the snapshots can roll back was held in place; fail
--    // closed rather than keep the end-of-window state as the state after the
--    // first row.
-     if (recurrent == nullptr || recurrent->n_rs_seq == 0 || rollback > recurrent->n_rs_seq) {
-         skippy_set_error(out_error, SKIPPY_STATUS_RUNTIME_ERROR, "verify-window rollback snapshot is unavailable");
-         return SKIPPY_STATUS_RUNTIME_ERROR;
-@@ -159,13 +152,50 @@ enum skippy_status skippy_settle_inplace_verify_window(
+@@ -226,13 +226,50 @@ enum skippy_status skippy_settle_inplace_verify_window(
          skippy_set_error(out_error, SKIPPY_STATUS_RUNTIME_ERROR, "verify-window rollback snapshot is unavailable");
          return SKIPPY_STATUS_RUNTIME_ERROR;
      }
@@ -1508,7 +1488,7 @@ index 1082344aa9d202ce96fbea156e89cc15a18658c9..030b5b26240aa6851a01536c1eefe119
 +            skippy_verify_checkpoint & window = session->inplace_verify_window;
 +            const int64_t window_end = static_cast<int64_t>(window.token_start) + static_cast<int64_t>(window.token_count);
 +            if (session->n_past != window.token_start && (session->n_past != window_end || window.token_count < 2)) {
-+                window.valid = false;
++                skippy_release_inplace_verify_window(session);
 +                // Either the window no longer ends the sequence, or it holds no row
 +                // that a trim could return to: it stays in place.
 +                ++session->verify_windows_in_place;
@@ -1530,11 +1510,11 @@ index 1082344aa9d202ce96fbea156e89cc15a18658c9..030b5b26240aa6851a01536c1eefe119
  
      skippy_verify_checkpoint checkpoint = skippy_acquire_verify_checkpoint(session);
      session->ctx->synchronize();
-@@ -180,7 +210,6 @@ enum skippy_status skippy_settle_inplace_verify_window(
+@@ -248,7 +285,6 @@ enum skippy_status skippy_settle_inplace_verify_window(
      } else {
          recurrent->rs_idx[seq] = rollback;
      }
 -    enum skippy_status status = SKIPPY_STATUS_OK;
      try {
          session->verify_checkpoints.reserve(session->verify_checkpoints.size() + 1);
-         status = skippy_copy_verify_state(session, checkpoint.state, out_error);
+         status = skippy_copy_verify_state(session, checkpoint, out_error);

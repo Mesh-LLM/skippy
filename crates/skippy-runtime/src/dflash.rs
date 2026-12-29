@@ -1738,7 +1738,7 @@ impl StageSession {
             if tokens.is_err() {
                 draft.clear(seq_id);
             }
-            block
+            tokens
         });
         link.refresh_ane_generation();
         let tokens = match tokens {

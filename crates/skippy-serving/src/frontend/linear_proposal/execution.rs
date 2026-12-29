@@ -764,6 +764,7 @@ impl StageOpenAiBackend {
             )?;
             return Ok(LinearProposalRepairTiming {
                 elapsed_us: elapsed_us(retire_timer),
+                executed_us: outcome.executed_us(),
                 runtime_lock_wait_us: millis_to_micros(outcome.runtime_lock_wait_ms),
                 runtime_lock_hold_us: millis_to_micros(outcome.runtime_lock_hold_ms),
                 runtime_lock_acquires: 1,
