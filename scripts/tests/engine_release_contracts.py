@@ -59,12 +59,15 @@ def release_script():
 
 
 class Fixture:
-    """A scratch source root holding the real registry plus one arbitrary extra release engine."""
+    """A scratch registry that releases both a device image and a CPU worker."""
 
     def __init__(self, base):
         self.root = Path(base) / "source"
         self.root.mkdir()
         value = json.loads((ROOT / registry.REGISTRY).read_bytes())
+        # Catalog ordering and swapped-archive checks need two release entries.
+        device = next(entry for entry in value["engines"] if entry["image_sha256"] is not None)
+        device["release"] = True
         template = next(entry for entry in value["engines"] if entry["image_sha256"] is None)
         descriptor = json.loads((ROOT / template["descriptor"]).read_bytes())
         descriptor["id"] = EXTRA

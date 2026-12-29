@@ -11,7 +11,7 @@
       "image_sha256": "57f94a34b6fc9cadee4b38f0cc34db1023a86c8d1349fdc67c1a1a572dc20078",
       "notice": "crates/skippy-engine-ninfer/NOTICE",
       "targets": ["linux-x86_64"],
-      "release": true
+      "release": false
     },
     {
       "id": "table-example-cpu",

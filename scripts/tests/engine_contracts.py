@@ -391,7 +391,7 @@ class RegistryTests(unittest.TestCase):
                           "ninfer-ptx"))
         self.assertEqual(ninfer.image_sha256,
                          "57f94a34b6fc9cadee4b38f0cc34db1023a86c8d1349fdc67c1a1a572dc20078")
-        self.assertEqual((ninfer.targets, ninfer.release), (("linux-x86_64",), True))
+        self.assertEqual((ninfer.targets, ninfer.release), (("linux-x86_64",), False))
         self.assertEqual((table.targets, table.release, table.image_sha256),
                          (("linux-x86_64", "macos-aarch64"), False, None))
 

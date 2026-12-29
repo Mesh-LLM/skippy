@@ -66,12 +66,13 @@ is published. Engines and this catalog have their own checksum
 sidecars and entries in the asset map of `release.json`. Keep the native
 variant list and `native-runtimes.json` specific to native runtimes.
 
-Before enabling a new entry, complete the
-[adapter and device checks](docs/design/SKIPPY_ENGINE_AUTHORING.md#qualifying-a-new-engine).
-The first release entry targets Linux x86-64 and the RTX 5090. A release
-run builds the package on a CPU runner. The table example is built for
-testing and excluded from the release roster. Set `release` to `false` to
-withdraw an engine. A release without engines is valid.
+CI builds NInfer on a Linux x86-64 CPU runner. Keep `release` set to
+`false` until the package from `dist/engines` passes the
+[adapter and device checks](docs/design/SKIPPY_ENGINE_AUTHORING.md#qualifying-a-new-engine)
+on an RTX 5090 and you
+[record the result](docs/design/SKIPPY_ENGINE_AUTHORING.md#record-a-device-qualification).
+The table example is for testing only. With both entries disabled,
+releases publish an empty `engines.json` catalog.
 
 A build does not qualify an engine on its device.
 [ci/engine-qualifications.json](ci/engine-qualifications.json) records
@@ -83,7 +84,8 @@ and states whether the device image is unchanged. A pending engine does
 not block the release.
 
 The workspace version is part of the executable, so the daily release
-normally reports its engines as pending. To publish a qualified build:
+normally reports enabled engines as pending. Once an engine is enabled,
+use these steps to publish a qualified build.
 
 1. Rehearse the intended version with `just release vX.Y.Z true`.
 2. Test the engine archive from the run's `release-engines` artifact on

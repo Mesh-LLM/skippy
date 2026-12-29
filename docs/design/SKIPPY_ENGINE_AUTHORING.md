@@ -373,10 +373,12 @@ For the same reason it reports a panic by its thread and source location only.
 
 ## Worked example on the RTX 5090
 
-The first production package has the ID
-`ninfer-qwen38-27b-nvfp4-rtx5090`. It is built from the Skippy adapter
-and its own optimized kernels. It runs without starting an NInfer server.
-The package excludes model weights. The Linux release build uses an
+The NInfer package `ninfer-qwen38-27b-nvfp4-rtx5090` contains the Skippy
+adapter and its optimized kernels. It runs without starting an NInfer
+server. Distribution stays disabled until the packaged worker passes
+[device qualification](#qualifying-a-new-engine) on an RTX 5090.
+
+The package excludes model weights. The Linux build uses an
 Ubuntu 24.04 environment. The x86-64 worker built there imports symbols
 through `GLIBC_2.39`. For a different toolchain, check the actual
 executable with `readelf --version-info` and record its requirements.
@@ -489,7 +491,7 @@ the descriptor and at load time.
 For a real accelerator example, compare the entry for
 `ninfer-qwen38-27b-nvfp4-rtx5090`. It opts in to a Cargo feature,
 selects the `ninfer-ptx` recipe, pins the complete PTX image
-by digest and restricts distribution to Linux x86-64. A new layout with
+by digest and targets Linux x86-64. A new layout with
 a different loader can still use `cargo` when the worker needs no
 extra device build step.
 
@@ -572,8 +574,8 @@ just engine-host --release
 ```
 
 The last command prints the IDs eligible for distribution on this
-machine's OS and CPU. A blank list is expected on a Mac while the only
-release entry targets Linux. Omit `--release` to include examples.
+machine's OS and CPU. With both entries set to `release: false`, the
+list is empty even on Linux. Omit `--release` to include development builds.
 Run the build from a clean commit, including the registration, fixture
 and lockfile changes. For the table example on Linux x86-64, use
 
