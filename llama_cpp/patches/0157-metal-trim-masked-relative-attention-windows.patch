@@ -1,0 +1,119 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Skippy CI <ci@skippy.local>
+Date: Wed, 23 Dec 2026 20:49:00 +1100
+Subject: [PATCH] perf(metal): trim fully masked relative attention windows
+
+Use the shared mask classification to bound the attention loop for
+each query tile. Every head computes the same interval, preserving
+uniform barriers and the order of all visible blocks. Check for holes
+inside the interval and retain the previous untrimmed path with
+GGML_METAL_INKLING_V18_OFF. Cover disjoint ranges across more than
+one SIMD width, empty rows, and a partial final query tile.
+---
+ ggml/src/ggml-metal/ggml-metal-device.cpp   |  6 ++++--
+ ggml/src/ggml-metal/kernels/fa_tensor.metal | 20 +++++++++++++++++++-
+ tests/test-skippy-prefill-metal.cpp         | 15 ++++++++++++++-
+ 3 files changed, 37 insertions(+), 4 deletions(-)
+
+diff --git a/ggml/src/ggml-metal/ggml-metal-device.cpp b/ggml/src/ggml-metal/ggml-metal-device.cpp
+index c7132c8d9..50e1948cb 100644
+--- a/ggml/src/ggml-metal/ggml-metal-device.cpp
++++ b/ggml/src/ggml-metal/ggml-metal-device.cpp
+@@ -2113,8 +2113,9 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_flash_attn_ext_t
+ 
+     snprintf(base, 256, "kernel_flash_attn_ext_tensor_%s_dk%d_dv%d%s", type, dk, dv, grouped ? "_gqa3" : "");
+     const bool stage_bias = classify && !getenv("GGML_METAL_INKLING_V14_OFF");
+-    snprintf(name, 256, "%s_mask=%d_sinks=%d_bias=%d_scap=%d_ibias=%d_project=%d_classify=%d_stage=%d",
+-            base, has_mask, has_sinks, has_bias, has_scap, has_ibias, project, classify, stage_bias);
++    const bool trim_mask = stage_bias && !getenv("GGML_METAL_INKLING_V18_OFF");
++    snprintf(name, 256, "%s_mask=%d_sinks=%d_bias=%d_scap=%d_ibias=%d_project=%d_classify=%d_stage=%d_trim=%d",
++            base, has_mask, has_sinks, has_bias, has_scap, has_ibias, project, classify, stage_bias, trim_mask);
+ 
+     ggml_metal_pipeline_with_params res = ggml_metal_library_get_pipeline(lib, name);
+     if (!res.pipeline) {
+@@ -2128,6 +2129,7 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_flash_attn_ext_t
+         ggml_metal_cv_set_bool(cv, project,   FC_FLASH_ATTN_EXT_TENSOR + 5);
+         ggml_metal_cv_set_bool(cv, classify,  FC_FLASH_ATTN_EXT_TENSOR + 6);
+         ggml_metal_cv_set_bool(cv, stage_bias, FC_FLASH_ATTN_EXT_TENSOR + 7);
++        ggml_metal_cv_set_bool(cv, trim_mask,  FC_FLASH_ATTN_EXT_TENSOR + 8);
+ 
+         res = ggml_metal_library_compile_pipeline(lib, base, name, cv);
+ 
+diff --git a/ggml/src/ggml-metal/kernels/fa_tensor.metal b/ggml/src/ggml-metal/kernels/fa_tensor.metal
+index eb2cbceef..e0eae7d0f 100644
+--- a/ggml/src/ggml-metal/kernels/fa_tensor.metal
++++ b/ggml/src/ggml-metal/kernels/fa_tensor.metal
+@@ -11,6 +11,7 @@ constant bool FC_flash_attn_ext_tensor_has_ibias [[function_constant(FC_FLASH_AT
+ constant bool FC_flash_attn_ext_project  [[function_constant(FC_FLASH_ATTN_EXT_TENSOR + 5)]];
+ constant bool FC_flash_attn_ext_classify [[function_constant(FC_FLASH_ATTN_EXT_TENSOR + 6)]];
+ constant bool FC_flash_attn_ext_stage_bias [[function_constant(FC_FLASH_ATTN_EXT_TENSOR + 7)]];
++constant bool FC_flash_attn_ext_trim_mask [[function_constant(FC_FLASH_ATTN_EXT_TENSOR + 8)]];
+ 
+ // ref: https://arxiv.org/pdf/2307.08691.pdf
+ template<
+@@ -398,7 +399,24 @@ kernel void kernel_flash_attn_ext_tensor_f16_dk128_dv128_gqa3(
+     // three query heads, laid out by feature for adjacent distance reads.
+     constexpr int pitch = 80;
+     threadgroup float4 table[4*pitch];
+-    for (int b = 0; b < nblocks; ++b) {
++    // All three heads read the same immutable block map. Determine the
++    // bounds before staging any data so the barrier count agrees even
++    // for empty windows. Keep checking for holes within the window.
++    int first_block = 0;
++    int end_block = nblocks;
++    if (FC_flash_attn_ext_trim_mask) {
++        int first = nblocks;
++        int end = 0;
++        for (int i = lane; i < nblocks; i += 32) {
++            if (blk[i] != 0) {
++                first = min(first, i);
++                end = i + 1;
++            }
++        }
++        first_block = simd_min(first);
++        end_block = simd_max(end);
++    }
++    for (int b = first_block; b < end_block; ++b) {
+         if (FC_flash_attn_ext_stage_bias) {
+             // Keep both barriers uniform across all iterations, including
+             // skipped and irregular tiles. No head may reuse the shared
+diff --git a/tests/test-skippy-prefill-metal.cpp b/tests/test-skippy-prefill-metal.cpp
+index 1ffadd56f..247ce7320 100644
+--- a/tests/test-skippy-prefill-metal.cpp
++++ b/tests/test-skippy-prefill-metal.cpp
+@@ -183,6 +183,18 @@ static bool check_attention(ggml_backend_t backend, int keys = 1024, int queries
+     for (int i = 0; i < queries; ++i) {
+         for (int j = 0; j < keys; ++j) {
+             const int at = i*keys + j;
++            if (keys > 2048) {
++                // More blocks than lanes, with empty, disjoint and single
++                // block windows. Include a partial final query tile.
++                const int window = (i/32)%4;
++                const int block = j/64;
++                const bool active = (window == 1 && (block == 2 || block == 33)) ||
++                    (window == 2 && block >= 29 && block <= 35 && block != 32) ||
++                    (window == 3 && block == 36);
++                indices[at] = 128 + i%32 - j%64;
++                m[at] = ggml_fp32_to_fp16(active ? 0.0f : -INFINITY);
++                continue;
++            }
+             // Alternate the lowest and highest legal type-3 origins
+             // across consecutive tiles. Every head must see the new table.
+             if (keys == 512) {
+@@ -200,7 +212,7 @@ static bool check_attention(ggml_backend_t backend, int keys = 1024, int queries
+     ggml_backend_tensor_set(mask, m.data(), 0, ggml_nbytes(mask));
+     ggml_backend_tensor_set(bins, indices.data(), 0, ggml_nbytes(bins));
+     std::vector<float> reference;
+-    const int runs = keys == 512 ? 25 : 2;
++    const int runs = keys == 512 ? 25 : keys > 2048 ? 9 : 2;
+     for (int run = 0; run < runs; ++run) {
+         const bool off = run == 0;
+         if (off) {
+@@ -596,6 +608,7 @@ int main() {
+         }
+     }
+     if (!backend || !check_attention(backend.get()) || !check_attention(backend.get(), 512, 513) ||
++            !check_attention(backend.get(), 37*64, 227) ||
+             !check_projection(backend.get()) ||
+             !check_experts(backend.get(), true, GGML_TYPE_NVFP4, 1) ||
+             !check_experts(backend.get(), false, GGML_TYPE_NVFP4, 1) ||

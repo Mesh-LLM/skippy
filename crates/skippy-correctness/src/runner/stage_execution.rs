@@ -102,7 +102,9 @@ pub(in crate::runner) struct BinaryStateHandoffConfig {
     pub(in crate::runner) skip_suffix_prefill_check: bool,
     pub(in crate::runner) synthetic_input_activation: bool,
     pub(in crate::runner) binary_control: bool,
-    pub(in crate::runner) cachegen_gate: bool,
+    /// Lossy KV archive codec the acceptance gate measures against the native
+    /// page, or `None` to skip the gate.
+    pub(in crate::runner) lossy_kv_gate: Option<skippy_cache::KvArchiveCodec>,
     pub(in crate::runner) cache_type_k: u32,
     pub(in crate::runner) cache_type_v: u32,
     pub(in crate::runner) cachegen_continuation_steps: usize,
