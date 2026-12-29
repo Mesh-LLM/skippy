@@ -1,0 +1,272 @@
+From 8cca63b4dadf34c52c19512b0181158c03e7afd4 Mon Sep 17 00:00:00 2001
+From: Skippy CI <ci@skippy.local>
+Date: Fri, 25 Dec 2026 05:23:41 +1300
+Subject: [PATCH] perf(metal): group routed Inkling inputs by destination lane
+
+Build a per-slot inverse map beside the forward scatter IDs. Group
+eight expert writes for each token and interleave 32-feature stripes
+within small tiles so each SIMD lane reads both halves together.
+Write the same layout from the fused gate and up projection.
+
+Leave larger tiles in row order. Keep the existing gather for cached
+panels and for prompt lengths outside 64 to 768. Cover the boundaries
+after one full tile as well as fully masked inputs.
+---
+ ggml/src/ggml-metal/ggml-metal-ops.cpp        | 35 +++++++++++----
+ ggml/src/ggml-metal/kernels/mul_mm.metal      | 20 ++++++++-
+ .../ggml-metal/kernels/mul_mm_tensor.metal    | 43 ++++++++++++++++++-
+ tests/test-skippy-prefill-metal.cpp           |  7 ++-
+ 4 files changed, 92 insertions(+), 13 deletions(-)
+
+diff --git a/ggml/src/ggml-metal/ggml-metal-ops.cpp b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+index 46d222a0c..abb9890b4 100644
+--- a/ggml/src/ggml-metal/ggml-metal-ops.cpp
++++ b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+@@ -4089,6 +4089,11 @@ int ggml_metal_op_mul_mat_id(ggml_metal_op_t ctx, int idx) {
+         // kernels share the tail list and write disjoint ranges of rows.
+         const bool medium = split_grid && !getenv("GGML_METAL_INKLING_V16_OFF") &&
+             !getenv("GGML_METAL_INKLING_MEDIUM_TILES_OFF");
++        // The private activation reserves its upper half for maps.
++        // The scatter map starts immediately after the forward row IDs.
++        const size_t row_bytes = ne20*ne21*sizeof(uint32_t);
++        const bool scatter = medium && !op->src[5] && ne21 >= 64 && ne21 <= 768 &&
++            ggml_metal_op_mul_mat_id_extra_tpe(op) + 3*row_bytes <= ggml_nbytes(dst)/2;
+         {
+             ggml_metal_kargs_mul_mm_id_map0 args = {
+                 ne10,
+@@ -4103,7 +4108,8 @@ int ggml_metal_op_mul_mat_id(ggml_metal_op_t ctx, int idx) {
+ 
+             ggml_metal_pipeline_with_params pipeline;
+             if (compact) {
+-                const char * name = medium     ? "kernel_mul_mm_id_map_split48" :
++                const char * name = scatter    ? "kernel_mul_mm_id_map_scatter" :
++                                    medium     ? "kernel_mul_mm_id_map_split48" :
+                                     split_grid ? "kernel_mul_mm_id_map_split64" : "kernel_mul_mm_id_map_128x8";
+                 if (split_grid) {
+                     args.ind_nx = (int)list_words;
+@@ -4160,7 +4166,8 @@ int ggml_metal_op_mul_mat_id(ggml_metal_op_t ctx, int idx) {
+ 
+         {
+             if (packed) {
+-                const char * name = split_grid ? "kernel_pack_expert_ranges" :
++                const char * name = scatter    ? "kernel_scatter_expert_rows" :
++                                   split_grid ? "kernel_pack_expert_ranges" :
+                                    q5_pair ? "kernel_pack_expert_half" : "kernel_pack_expert_rows_2304";
+                 auto gather = ggml_metal_library_get_pipeline(lib, name);
+                 if (!gather.pipeline) {
+@@ -4168,11 +4175,19 @@ int ggml_metal_op_mul_mat_id(ggml_metal_op_t ctx, int idx) {
+                 }
+                 ggml_metal_encoder_set_pipeline(enc, gather);
+                 ggml_metal_encoder_set_buffer(enc, bid_src1, 0);
+-                ggml_metal_encoder_set_buffer(enc, bid_tpe,  1);
+-                ggml_metal_encoder_set_buffer(enc, bid_ids,  2);
+-                ggml_metal_encoder_set_buffer(enc, scratch,  3);
+-                const int64_t groups = split_grid ? (ne21 + 1)/2 : ggml_metal_op_mul_mat_id_max_tiles(op, tile_rows);
+-                ggml_metal_encoder_dispatch_threadgroups(enc, 9, groups, 1, 64, 4, 1);
++                if (scatter) {
++                    auto locations = bid_ids;
++                    locations.offs += row_bytes;
++                    ggml_metal_encoder_set_buffer(enc, locations, 1);
++                    ggml_metal_encoder_set_buffer(enc, scratch,   2);
++                    ggml_metal_encoder_dispatch_threadgroups(enc, 18, ne21, 1, 32, 8, 1);
++                } else {
++                    ggml_metal_encoder_set_buffer(enc, bid_tpe,  1);
++                    ggml_metal_encoder_set_buffer(enc, bid_ids,  2);
++                    ggml_metal_encoder_set_buffer(enc, scratch,  3);
++                    const int64_t groups = split_grid ? (ne21 + 1)/2 : ggml_metal_op_mul_mat_id_max_tiles(op, tile_rows);
++                    ggml_metal_encoder_dispatch_threadgroups(enc, 9, groups, 1, 64, 4, 1);
++                }
+                 ggml_metal_op_concurrency_reset(ctx);
+                 bid_src1 = scratch;
+             }
+@@ -4263,7 +4278,8 @@ int ggml_metal_op_mul_mat_id(ggml_metal_op_t ctx, int idx) {
+                 dispatch(pipeline, (ne01 + 63)/64);
+                 // The Q5_K gate/up grid covers both halves in one dispatch.
+                 if (split_small_tiles && !mixed_chain) {
+-                    dispatch_small(exchange    ? "kernel_expert_exchange_pair" :
++                    dispatch_small(scatter     ? "kernel_expert_stripe_pair" :
++                                   exchange    ? "kernel_expert_exchange_pair" :
+                                    down        ? "kernel_expert_chain_pair" :
+                                    packed      ? "kernel_expert_lanes_pair" : "kernel_expert_lanes_down");
+                 }
+@@ -4292,7 +4308,8 @@ int ggml_metal_op_mul_mat_id(ggml_metal_op_t ctx, int idx) {
+                     }
+                     dispatch(pass, ne01/64);
+                     if (split_small_tiles) {
+-                        dispatch_small(mixed_chain ? "kernel_mixed_small_down" :
++                        dispatch_small(scatter     ? "kernel_expert_stripe_down" :
++                                       mixed_chain ? "kernel_mixed_small_down" :
+                                        exchange    ? "kernel_expert_exchange_down" : "kernel_expert_chain_down");
+                     }
+                 }
+diff --git a/ggml/src/ggml-metal/kernels/mul_mm.metal b/ggml/src/ggml-metal/kernels/mul_mm.metal
+index 14cb778db..4b5e25ed9 100644
+--- a/ggml/src/ggml-metal/kernels/mul_mm.metal
++++ b/ggml/src/ggml-metal/kernels/mul_mm.metal
+@@ -409,7 +409,7 @@ kernel void kernel_mul_mm_id_map0(
+ // Split maps keep the original row order for the gather. Each expert
+ // contributes at most one tile at or below the cutoff. Its prefix count
+ // also gives the number to subtract from the combined tile index.
+-template <bool Split, int Limit = 32>
++template <bool Split, int Limit = 32, bool Scatter = false>
+ kernel void kernel_mul_mm_id_map_routes(
+         constant ggml_metal_kargs_mul_mm_id_map0 & args,
+         device const char * src2,
+@@ -423,6 +423,7 @@ kernel void kernel_mul_mm_id_map_routes(
+     threadgroup uint bases[4];
+     threadgroup uint offsets[4];
+     threadgroup uint tails[4];
++    threadgroup uint2 last[Scatter ? 128 : 1];
+     if (tid < 128) {
+         atomic_store_explicit(cursor + tid, 0u, memory_order_relaxed);
+     }
+@@ -469,6 +470,9 @@ kernel void kernel_mul_mm_id_map_routes(
+                 short_off += tails[s];
+             }
+         }
++        if constexpr (Scatter) {
++            last[tid] = uint2(base + n - n%64, n%64);
++        }
+         atomic_store_explicit(cursor + tid, base, memory_order_relaxed);
+         for (uint k = 0; k < n; k += 64, ++off) {
+             const uint live = min(n - k, 64u);
+@@ -500,16 +504,30 @@ kernel void kernel_mul_mm_id_map_routes(
+     }
+     threadgroup_barrier(mem_flags::mem_threadgroup);
+ 
++    // Keep the forward map intact for the down projection. Store one
++    // destination and stripe stride per slot after it, in bfloat4 units.
+     for (uint r = tid; r < size; r += nt) {
+         const uint e = ids[(r/8)*stride + r%8];
++        uint2 at = uint2(0xffffffffu, 0);
+         if (e < 128) {
+             const uint i = atomic_fetch_add_explicit(cursor + e, 1u, memory_order_relaxed);
+             rows[i] = r;
++            if constexpr (Scatter) {
++                const uint2 tail = last[e];
++                at = i >= tail.x && tail.y <= 32
++                    ? uint2(tail.x*576 + (i - tail.x)*8, tail.y*8)
++                    : uint2(i*576, 0);
++            }
++        }
++        if constexpr (Scatter) {
++            rows[size + 2*r] = at.x;
++            rows[size + 2*r + 1] = at.y;
+         }
+     }
+ }
+ 
+ typedef decltype(kernel_mul_mm_id_map_routes<false>) route_map_t;
++template [[host_name("kernel_mul_mm_id_map_scatter")]] kernel route_map_t kernel_mul_mm_id_map_routes<true,48,true>;
+ template [[host_name("kernel_mul_mm_id_map_128x8")]] kernel route_map_t kernel_mul_mm_id_map_routes<false>;
+ template [[host_name("kernel_mul_mm_id_map_split64")]] kernel route_map_t kernel_mul_mm_id_map_routes<true>;
+ template [[host_name("kernel_mul_mm_id_map_split48")]] kernel route_map_t kernel_mul_mm_id_map_routes<true,48>;
+diff --git a/ggml/src/ggml-metal/kernels/mul_mm_tensor.metal b/ggml/src/ggml-metal/kernels/mul_mm_tensor.metal
+index 2061455f5..b318c2aec 100644
+--- a/ggml/src/ggml-metal/kernels/mul_mm_tensor.metal
++++ b/ggml/src/ggml-metal/kernels/mul_mm_tensor.metal
+@@ -966,7 +966,7 @@ kernel void kernel_pack_expert_panels(device const block_nvfp4 * src, device uch
+ // columns for SiTU. Small tiles use one or two 16-row fragments.
+ // A 33-48 row tail uses one bounded tensor to read the packed rows
+ // directly, avoiding the shared weight panel of the 64-row path.
+-template <bool Pair, bool Chain = false, bool Exchange = false, bool Medium = false, int Panel = 0>
++template <bool Pair, bool Chain = false, bool Exchange = false, bool Medium = false, int Panel = 0, bool Interleaved = false>
+ kernel void
+ kernel_expert_lanes(constant ggml_metal_kargs_mul_mm_id & args, device const char * weights, device const char * rows,
+                     device const uint * tiles, device const int * ids, device float * dst,
+@@ -1064,6 +1064,20 @@ kernel_expert_lanes(constant ggml_metal_kargs_mul_mm_id & args, device const cha
+                     break;
+                 FOR_UNROLL (int r = 0; r < 2; ++r) {
+                     const int j = part * 2 + r;
++                    if constexpr (Interleaved) {
++                        // Each lane reads k+x and k+x+16 together. A tile
++                        // has exactly live rows per 32-feature stripe.
++                        const int row = min(y + 8*j, live - 1);
++                        const int off = idb*K + k*live + row*32 + 2*x;
++                        const uint4 bits = *(device const uint4 *)((device const bfloat *)rows + off);
++                        const bfloat4 lo = as_type<bfloat4>(bits.xy);
++                        const bfloat4 hi = as_type<bfloat4>(bits.zw);
++                        FOR_UNROLL (int i = 0; i < 4; ++i) {
++                            left[4*r + i] = lo[i];
++                            left[8 + 4*r + i] = hi[i];
++                        }
++                        continue;
++                    }
+                     FOR_UNROLL (int z = 0; z < 2; ++z) {
+                         const int u = k + z * 16 + x;
+                         bfloat4 v;
+@@ -1110,7 +1124,12 @@ kernel_expert_lanes(constant ggml_metal_kargs_mul_mm_id & args, device const cha
+             const float4 s = 1 / (1 + exp(-g));
+             const float4 v = args.b1 * precise::tanh(args.s1 * u);
+             if constexpr (Chain) {
+-                device bfloat * p = (device bfloat *)dst + (ulong)(idb + y + 8*j)*(args.ne0/2) + col + (x ^ 4);
++                // Write the two 16-channel halves four elements apart
++                // for the same lane layout in the down projection.
++                const ulong offset = Interleaved
++                    ? (ulong)idb*(args.ne0/2) + (col & ~31)*live + (y + 8*j)*32 + 2*(x ^ 4) + (col & 16)/4
++                    : (ulong)(idb + y + 8*j)*(args.ne0/2) + col + (x ^ 4);
++                device bfloat * p = (device bfloat *)dst + offset;
+                 *(device bfloat4 *)p = bfloat4((l * s) * v);
+             } else {
+                 out[0] = (l * s) * v;
+@@ -1122,6 +1141,8 @@ kernel_expert_lanes(constant ggml_metal_kargs_mul_mm_id & args, device const cha
+     }
+ }
+ typedef decltype(kernel_expert_lanes<true>) expert_lanes_t;
++template [[host_name("kernel_expert_stripe_pair")]] kernel expert_lanes_t kernel_expert_lanes<true, true, true, false, 0, true>;
++template [[host_name("kernel_expert_stripe_down")]] kernel expert_lanes_t kernel_expert_lanes<false, true, true, false, 0, true>;
+ template [[host_name("kernel_panel_32_pair")]] kernel expert_lanes_t kernel_expert_lanes<true, true, true, false, 32>;
+ template [[host_name("kernel_panel_48_pair")]] kernel expert_lanes_t kernel_expert_lanes<true, true, true, true, 48>;
+ template [[host_name("kernel_panel_64_pair")]] kernel expert_lanes_t kernel_expert_lanes<true, true, true, true, 64>;
+@@ -1137,6 +1158,24 @@ template [[host_name("kernel_expert_chain_down")]] kernel expert_lanes_t kernel_
+ template [[host_name("kernel_expert_lanes_pair")]] kernel expert_lanes_t kernel_expert_lanes<true>;
+ template [[host_name("kernel_expert_lanes_down")]] kernel expert_lanes_t kernel_expert_lanes<false>;
+ 
++// Group all eight destinations for the same 128 input features.
++// Larger tiles still consume contiguous rows through the tensor API.
++kernel void kernel_scatter_expert_rows(
++        device const float4 * src,
++        device const uint * locations,
++        device bfloat4 * dst,
++        uint2 group [[threadgroup_position_in_grid]],
++        ushort2 tid [[thread_position_in_threadgroup]]) {
++    const uint i = 2*(group.y*8 + tid.y);
++    const uint2 at = uint2(locations[i], locations[i + 1]);
++    if (at.x == 0xffffffffu) {
++        return;
++    }
++    const uint col = group.x*32 + tid.x;
++    const uint offset = at.y ? (col/8)*at.y + 2*(col%4) + (col%8)/4 : col;
++    dst[at.x + offset] = bfloat4(src[group.y*576 + col]);
++}
++
+ template <typename T, bool Ranges = false>
+ kernel void kernel_pack_expert_rows(
+         device const float4 * src,
+diff --git a/tests/test-skippy-prefill-metal.cpp b/tests/test-skippy-prefill-metal.cpp
+index 2f464770e..6023f24dd 100644
+--- a/tests/test-skippy-prefill-metal.cpp
++++ b/tests/test-skippy-prefill-metal.cpp
+@@ -1485,13 +1485,18 @@ int main() {
+             !check_experts(backend.get(), true, GGML_TYPE_NVFP4, 17, true, true, "GGML_METAL_EXPERT_SCALE_OFF", route_pattern::concentrated) ||
+             !check_experts(backend.get(), true, GGML_TYPE_NVFP4, 32, true, true, "GGML_METAL_EXPERT_SCALE_OFF") ||
+             !check_experts(backend.get(), true, GGML_TYPE_NVFP4, 32, true, true, "GGML_METAL_EXPERT_SCALE_OFF", route_pattern::masked) ||
+-            // A fully masked batch leaves both grids empty.
++            // A full tile followed by one, 32 or 33 rows crosses the
++            // interleaved activation boundary for every active expert.
++            !check_experts(backend.get(), true, GGML_TYPE_NVFP4, 65, true, false, "GGML_METAL_INKLING_PREFILL_GRID_OFF", route_pattern::concentrated) ||
++            !check_experts(backend.get(), true, GGML_TYPE_NVFP4, 96, true, false, "GGML_METAL_INKLING_PREFILL_GRID_OFF", route_pattern::concentrated) ||
++            !check_experts(backend.get(), true, GGML_TYPE_NVFP4, 97, true, false, "GGML_METAL_INKLING_PREFILL_GRID_OFF", route_pattern::concentrated) ||
+             // Eight routes over 128 experts yield exactly 33, 48 and 49 rows per expert.
+             !check_experts(backend.get(), true, GGML_TYPE_NVFP4, 528, true, false, "GGML_METAL_INKLING_MEDIUM_TILES_OFF", route_pattern::uniform) ||
+             !check_experts(backend.get(), true, GGML_TYPE_NVFP4, 768, true, false, "GGML_METAL_INKLING_MEDIUM_TILES_OFF", route_pattern::uniform) ||
+             !check_experts(backend.get(), true, GGML_TYPE_NVFP4, 784, true, false, "GGML_METAL_INKLING_MEDIUM_TILES_OFF", route_pattern::uniform) ||
+             !check_experts(backend.get(), true, GGML_TYPE_NVFP4, 512, true, false, "GGML_METAL_INKLING_PREFILL_GRID_OFF", route_pattern::uniform) ||
+             !check_experts(backend.get(), true, GGML_TYPE_NVFP4, 1024, true, false, "GGML_METAL_INKLING_PREFILL_GRID_OFF", route_pattern::uniform) ||
++            // A fully masked batch leaves both grids empty.
+             !check_experts(backend.get(), true, GGML_TYPE_NVFP4, 512, true, false, "GGML_METAL_INKLING_PREFILL_GRID_OFF", route_pattern::masked) ||
+             !check_experts(backend.get(), true, GGML_TYPE_NVFP4, 33, true, false, "GGML_METAL_INKLING_MEDIUM_TILES_OFF", route_pattern::concentrated) ||
+             !check_experts(backend.get(), true, GGML_TYPE_NVFP4, 33, true, false, "GGML_METAL_INKLING_PREFILL_GRID_OFF", route_pattern::masked) ||
+-- 
+2.54.0 (Apple Git-157)
+

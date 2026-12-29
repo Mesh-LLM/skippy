@@ -1,0 +1,262 @@
+From 847ff580d47c2c7ee22712da370a3863d4a31b8c Mon Sep 17 00:00:00 2001
+From: Skippy CI <ci@skippy.local>
+Date: Thu, 24 Dec 2026 14:10:18 +1300
+Subject: [PATCH] perf(metal): read exact BF16 controller weights during
+ Inkling decode
+
+On Apple10 devices with bfloat support, prepare model-owned controller
+weights when all the original F32 values round trip exactly. Retain the
+original graph inputs for unfused operations. Fall back if any matrix is
+ineligible, a buffer cannot be allocated or the feature is disabled.
+
+Use the original F32 reduction order in both single-token kernels.
+Compare their results with and without the compact weights.
+---
+ ggml/include/ggml.h                    |  1 +
+ ggml/src/ggml-metal/ggml-metal-ops.cpp | 35 +++++++++++++++++++++++---
+ ggml/src/ggml-metal/kernels/misc.metal | 21 +++++++++++-----
+ tests/test-skippy-prefill-metal.cpp    | 34 ++++++++++++++++++++++---
+ 4 files changed, 77 insertions(+), 14 deletions(-)
+
+diff --git a/ggml/include/ggml.h b/ggml/include/ggml.h
+index c09740741..5bf7ce89a 100644
+--- a/ggml/include/ggml.h
++++ b/ggml/include/ggml.h
+@@ -283,6 +283,7 @@ extern "C" {
+     enum ggml_op_hint {
+         GGML_HINT_NONE             = 0,
+         GGML_HINT_SRC0_IS_HADAMARD = 1,
++        GGML_HINT_SRC0_BF16_COPY   = 2, // MUL_MAT src[4] holds a lossless BF16 copy of src[0]
+     };
+ 
+     // model file types
+diff --git a/ggml/src/ggml-metal/ggml-metal-ops.cpp b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+index b94a3bf7c..2f3f8f9b6 100644
+--- a/ggml/src/ggml-metal/ggml-metal-ops.cpp
++++ b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+@@ -7416,6 +7416,17 @@ int ggml_metal_op_ctl_blend_fused(ggml_metal_op_t ctx, int idx) {
+ 
+ 
+ // Controller input projection. Decode reduces a row in one pass. Prompt batches use two dispatches.
++static const ggml_tensor * ggml_metal_controller_copy(ggml_metal_op_t ctx, const ggml_tensor * mm) {
++    const auto * copy = mm->src[4];
++    if (!copy || ggml_get_op_params_i32(mm, 1) != GGML_HINT_SRC0_BF16_COPY ||
++        !ggml_metal_device_get_props(ctx->dev)->has_bfloat || copy->type != GGML_TYPE_BF16 ||
++        !ggml_are_same_shape(copy, mm->src[0]) || !ggml_is_contiguous(copy) ||
++        !copy->data || !copy->buffer || getenv("GGML_METAL_COMPACT_CTRL_OFF")) {
++        return nullptr;
++    }
++    return copy;
++}
++
+ int ggml_metal_op_ctl_down_fused(ggml_metal_op_t ctx, int idx) {
+     ggml_metal_library_t lib = ctx->lib;
+     ggml_metal_encoder_t enc = ctx->enc;
+@@ -7497,13 +7508,25 @@ int ggml_metal_op_ctl_down_fused(ggml_metal_op_t ctx, int idx) {
+     const bool fixed = args.ne == 2304 && args.nr == 64 && mm->ne[1] == 1 &&
+         ggml_metal_device_get_props(ctx->dev)->gpu_family == 10 &&
+         !getenv("GGML_METAL_INKLING_V48_OFF");
+-    auto pipeline = ggml_metal_library_get_pipeline_ctl_down(lib, fixed);
++    const auto * copy = fixed ? ggml_metal_controller_copy(ctx, mm) : nullptr;
++    ggml_metal_pipeline_with_params pipeline;
++    if (copy) {
++        const char * name = "kernel_ctl_down_2304_bf16";
++        pipeline = ggml_metal_library_get_pipeline(lib, name);
++        if (!pipeline.pipeline) {
++            pipeline = ggml_metal_library_compile_pipeline(lib, name, name, nullptr);
++        }
++        pipeline.smem = 32*4*sizeof(float);
++        args.nb_w = copy->nb[1];
++    } else {
++        pipeline = ggml_metal_library_get_pipeline_ctl_down(lib, fixed);
++    }
+ 
+     ggml_metal_encoder_set_pipeline(enc, pipeline);
+     ggml_metal_encoder_set_bytes   (enc, &args, sizeof(args), 0);
+     ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(a),  1);
+     ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(b),  2);
+-    ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(w),  3);
++    ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(copy ? copy : w), 3);
+     ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(mm), 4);
+     ggml_metal_encoder_set_threadgroup_memory_size(enc, pipeline.smem, 0);
+ 
+@@ -7575,9 +7598,13 @@ int ggml_metal_op_ctl_up_fused(ggml_metal_op_t ctx, int idx) {
+     const bool quad = args.ne == 2304 && args.nr == 64 && args.nt == 1 &&
+         ggml_metal_device_get_props(ctx->dev)->gpu_family == 10 &&
+         !getenv("GGML_METAL_INKLING_V49_OFF");
++    const auto * copy = quad ? ggml_metal_controller_copy(ctx, mm) : nullptr;
++    if (copy) {
++        args.nb_w = copy->nb[1];
++    }
+     ggml_metal_pipeline_with_params pipeline;
+     if (args.nt > 32 || quad) {
+-        const char * name = quad ? "kernel_ctl_up_quad" : "kernel_ctl_pair_apply_64";
++        const char * name = copy ? "kernel_ctl_up_quad_bf16" : quad ? "kernel_ctl_up_quad" : "kernel_ctl_pair_apply_64";
+         pipeline = ggml_metal_library_get_pipeline(lib, name);
+         if (!pipeline.pipeline) {
+             pipeline = ggml_metal_library_compile_pipeline(lib, name, name, nullptr);
+@@ -7588,7 +7615,7 @@ int ggml_metal_op_ctl_up_fused(ggml_metal_op_t ctx, int idx) {
+ 
+     ggml_metal_encoder_set_pipeline(enc, pipeline);
+     ggml_metal_encoder_set_bytes   (enc, &args, sizeof(args), 0);
+-    ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(w),   1);
++    ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(copy ? copy : w), 1);
+     ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(h),   2);
+     ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(cur), 3);
+     ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(msg), 4);
+diff --git a/ggml/src/ggml-metal/kernels/misc.metal b/ggml/src/ggml-metal/kernels/misc.metal
+index 1f0d2fd63..a292a25d3 100644
+--- a/ggml/src/ggml-metal/kernels/misc.metal
++++ b/ggml/src/ggml-metal/kernels/misc.metal
+@@ -682,7 +682,7 @@ kernel void kernel_ctl_blend_f32(
+ //   out[r] = dot(w[r], [rms_norm(a); rms_norm(b)])
+ // each norm is a scale of its whole row, so the kernel takes the two dots and the two sums of
+ // squares in one pass over a and b and scales the dots: nothing normalized is written
+-template <bool Fixed>
++template <bool Fixed, typename W = float>
+ kernel void kernel_ctl_down(
+         constant ggml_metal_kargs_ctl_down & args,
+         device const char * src_a,
+@@ -701,8 +701,8 @@ kernel void kernel_ctl_down(
+ 
+     device const float * a  = (device const float *) (src_a + it*args.nb_a);
+     device const float * b  = (device const float *) (src_b + it*args.nb_b);
+-    device const float * wa = (device const float *) (src_w + ir*args.nb_w);
+-    device const float * wb = wa + E;
++    device const W * wa = (device const W *) (src_w + ir*args.nb_w);
++    device const W * wb = wa + E;
+ 
+     // x: sum a^2, y: sum b^2, z: dot(wa, a), w: dot(wb, b)
+     float4 acc = 0.0f;
+@@ -751,7 +751,8 @@ template [[host_name("kernel_ctl_down_2304")]] kernel ctl_down_t kernel_ctl_down
+ 
+ // Single-token, rank-64 controller. Each lane accumulates one component
+ // of the original float4 dot products for both gates.
+-kernel void kernel_ctl_up_quad(
++template <typename W>
++kernel void kernel_ctl_up_quad_impl(
+         constant ggml_metal_kargs_ctl_up & args,
+         device const char * src_w,
+         device const char * src_h,
+@@ -763,8 +764,8 @@ kernel void kernel_ctl_up_quad(
+         ushort3 ntg   [[threads_per_threadgroup]]) {
+     const int i = (tgpig.x*ntg.x + tpitg.x)/4;
+     const int lane = tpitg.x % 4;
+-    device const float * wg = (device const float *) (src_w + (args.og + i)*args.nb_w);
+-    device const float * wf = (device const float *) (src_w + (args.of + i)*args.nb_w);
++    device const W * wg = (device const W *) (src_w + (args.og + i)*args.nb_w);
++    device const W * wf = (device const W *) (src_w + (args.of + i)*args.nb_w);
+     device const float * h  = (device const float *) src_h;
+ 
+     float2 acc = 0;
+@@ -794,6 +795,14 @@ kernel void kernel_ctl_up_quad(
+     ((device float *) dst)[i] = (c - f*c) + g*m;
+ }
+ 
++
++typedef decltype(kernel_ctl_up_quad_impl<float>) ctl_up_quad_t;
++template [[host_name("kernel_ctl_up_quad")]] kernel ctl_up_quad_t kernel_ctl_up_quad_impl<float>;
++#if defined(GGML_METAL_HAS_BF16)
++template [[host_name("kernel_ctl_down_2304_bf16")]] kernel ctl_down_t kernel_ctl_down<true, bfloat>;
++template [[host_name("kernel_ctl_up_quad_bf16")]] kernel ctl_up_quad_t kernel_ctl_up_quad_impl<bfloat>;
++#endif
++
+ // the gates of inkling2 control() and their blend, one output element per thread:
+ //   gain   = tanh(dot(w[og + i], h))     forget = tanh(dot(w[of + i], h))
+ //   out[i] = (cur[i] - forget*cur[i]) + gain*message[i]
+diff --git a/tests/test-skippy-prefill-metal.cpp b/tests/test-skippy-prefill-metal.cpp
+index da3914501..1a9a75098 100644
+--- a/tests/test-skippy-prefill-metal.cpp
++++ b/tests/test-skippy-prefill-metal.cpp
+@@ -87,9 +87,27 @@ static bool check(ggml_backend_t backend, int tokens, bool residual, bool dynami
+     return true;
+ }
+ 
++static ggml_tensor * controller_copy(ggml_context * c, ggml_tensor * mm) {
++    auto * w = mm->src[0];
++    auto * copy = ggml_new_tensor_2d(c, GGML_TYPE_BF16, w->ne[0], w->ne[1]);
++    mm->src[4] = copy;
++    ggml_mul_mat_set_hint(mm, GGML_HINT_SRC0_BF16_COPY);
++    return copy;
++}
++
++static void init_controller_copy(ggml_tensor * w, ggml_tensor * copy) {
++    std::vector<float> values(ggml_nelements(w));
++    std::vector<ggml_bf16_t> packed(values.size());
++    ggml_backend_tensor_get(w, values.data(), 0, ggml_nbytes(w));
++    ggml_fp32_to_bf16_row_ref(values.data(), packed.data(), values.size());
++    ggml_bf16_to_fp32_row(packed.data(), values.data(), values.size());
++    ggml_backend_tensor_set(w, values.data(), 0, ggml_nbytes(w));
++    ggml_backend_tensor_set(copy, packed.data(), 0, ggml_nbytes(copy));
++}
++
+ // Non-binary inputs distinguish the generic matmul's relaxed precision
+ // from either FP16 conversion of both inputs or a full-precision left input.
+-static bool check_controller(ggml_backend_t backend, int tokens) {
++static bool check_controller(ggml_backend_t backend, int tokens, bool compact = false) {
+     constexpr int channels = 2304;
+     ggml_context_ptr ctx(ggml_init({ 64*ggml_tensor_overhead() + ggml_graph_overhead_custom(64, false), nullptr, true }));
+     if (!ctx) {
+@@ -102,6 +120,7 @@ static bool check_controller(ggml_backend_t backend, int tokens) {
+     auto * cur = ggml_new_tensor_2d(c, GGML_TYPE_F32, channels, tokens);
+     auto * msg = ggml_dup_tensor(c, cur);
+     auto * mm = ggml_mul_mat(c, w, h);
++    auto * copy = compact ? controller_copy(c, mm) : nullptr;
+     auto * gain = ggml_tanh(c, ggml_view_2d(c, mm, channels, tokens, mm->nb[1], 0));
+     auto * forget = ggml_tanh(c, ggml_view_2d(c, mm, channels, tokens, mm->nb[1], channels*sizeof(float)));
+     ggml_build_forward_expand(graph, forget);
+@@ -113,11 +132,13 @@ static bool check_controller(ggml_backend_t backend, int tokens) {
+         return false;
+     }
+     init(w, 17, 147.33f);
++    if (copy) init_controller_copy(w, copy);
+     init(h, 3, 147.33f);
+     init(cur, 1, 147.33f);
+     init(msg, 13, 147.33f);
+     std::vector<float> baseline;
+-    const char * toggle = tokens == 1 ? "GGML_METAL_INKLING_V49_OFF" : "GGML_METAL_INKLING_V2_OFF";
++    const char * toggle = compact ? "GGML_METAL_COMPACT_CTRL_OFF" :
++                          tokens == 1 ? "GGML_METAL_INKLING_V49_OFF" : "GGML_METAL_INKLING_V2_OFF";
+     for (bool off : { true, false }) {
+         if (off) {
+             setenv(toggle, "1", 1);
+@@ -536,7 +557,7 @@ static bool check_depth_mix(ggml_backend_t backend, int states, int queries, int
+     return true;
+ }
+ 
+-static bool check_controller_input(ggml_backend_t backend, int tokens, bool keep_norm) {
++static bool check_controller_input(ggml_backend_t backend, int tokens, bool keep_norm, bool compact = false) {
+     ggml_context_ptr ctx(ggml_init({32*ggml_tensor_overhead() + ggml_graph_overhead_custom(32, false), nullptr, true}));
+     if (!ctx) {
+         return false;
+@@ -551,6 +572,7 @@ static bool check_controller_input(ggml_backend_t backend, int tokens, bool keep
+         ggml_set_output(rms);
+     }
+     auto * out = ggml_mul_mat(c, w, ggml_reshape_2d(c, rms, 4608, tokens));
++    auto * copy = compact ? controller_copy(c, out) : nullptr;
+     ggml_build_forward_expand(graph, out);
+     ggml_backend_buffer_ptr buffer(ggml_backend_alloc_ctx_tensors(c, backend));
+     if (!buffer) {
+@@ -559,10 +581,12 @@ static bool check_controller_input(ggml_backend_t backend, int tokens, bool keep
+     init(a, 17, 13.25f);
+     init(b, 19, 57.37f);
+     init(w, 7, 1023.19f);
++    if (copy) init_controller_copy(w, copy);
+     if (tokens > 1) {
+         ggml_backend_tensor_memset(a, 0, 0, 2304*sizeof(float));
+     }
+-    const char * toggle = tokens == 1 ? "GGML_METAL_INKLING_V48_OFF" : "GGML_METAL_INKLING_V21_OFF";
++    const char * toggle = compact ? "GGML_METAL_COMPACT_CTRL_OFF" :
++                          tokens == 1 ? "GGML_METAL_INKLING_V48_OFF" : "GGML_METAL_INKLING_V21_OFF";
+     const size_t n = ggml_nelements(out);
+     std::vector<float> reference(n + (keep_norm ? ggml_nelements(rms) : 0));
+     std::vector<float> result(reference.size());
+@@ -845,6 +869,8 @@ int main() {
+             !check_attention(backend.get(), 1024, 1, false, true) ||
+             !check_attention(backend.get(), 768, 1) || !check_attention(backend.get(), 4096, 1) ||
+             !check_attention(backend.get(), 37*64, 227) ||
++            !check_controller(backend.get(), 1, true) ||
++            !check_controller_input(backend.get(), 1, false, true) ||
+             !check_controller(backend.get(), 1) ||
+             !check_controller_input(backend.get(), 1, false) ||
+             !check_controller_input(backend.get(), 33, false) ||

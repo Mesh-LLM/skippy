@@ -1,0 +1,319 @@
+From ada60660592ccfaf541a9db05f288de624ff2eca Mon Sep 17 00:00:00 2001
+From: Skippy CI <ci@skippy.local>
+Date: Thu, 24 Dec 2026 17:59:44 +1300
+Subject: [PATCH] perf(metal): stage exact relative bias weights for Inkling
+ prefill
+
+Use the optional BF16 copy of the padded relative bias table for
+grouped prompt attention. Expand to FP32 for each dot product and
+keep the input queries and accumulation order unchanged. Compare
+both specializations with and without the output gate.
+---
+ ggml/src/ggml-metal/ggml-metal-device.cpp   |  4 +--
+ ggml/src/ggml-metal/ggml-metal-device.h     |  2 +-
+ ggml/src/ggml-metal/ggml-metal-ops.cpp      | 31 ++++++++++++++-------
+ ggml/src/ggml-metal/kernels/fa_tensor.metal | 26 +++++++++++------
+ tests/test-skippy-prefill-metal.cpp         | 24 ++++++++++------
+ 5 files changed, 57 insertions(+), 30 deletions(-)
+
+diff --git a/ggml/src/ggml-metal/ggml-metal-device.cpp b/ggml/src/ggml-metal/ggml-metal-device.cpp
+index c62aabaf2..867dfca1d 100644
+--- a/ggml/src/ggml-metal/ggml-metal-device.cpp
++++ b/ggml/src/ggml-metal/ggml-metal-device.cpp
+@@ -2100,7 +2100,7 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_flash_attn_ext_t
+         bool has_mask,
+         bool has_sinks,
+         bool has_bias,
+-        bool has_scap, bool project, bool grouped, bool classify, bool gated) {
++        bool has_scap, bool project, bool grouped, bool classify, bool gated, bool compact) {
+     assert(op->op == GGML_OP_FLASH_ATTN_EXT);
+ 
+     char base[256];
+@@ -2113,7 +2113,7 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_flash_attn_ext_t
+ 
+     const bool has_ibias = ggml_flash_attn_ext_has_indexed_bias(op);
+ 
+-    snprintf(base, 256, "kernel_flash_attn_ext_tensor_%s_dk%d_dv%d%s", type, dk, dv, grouped ? "_gqa3" : "");
++    snprintf(base, 256, "kernel_flash_attn_ext_tensor_%s_dk%d_dv%d%s", type, dk, dv, compact ? "_gqa3_compact" : grouped ? "_gqa3" : "");
+     const bool stage_bias = classify && !getenv("GGML_METAL_INKLING_V14_OFF");
+     const bool trim_mask = stage_bias && !getenv("GGML_METAL_INKLING_V18_OFF");
+     snprintf(name, 256, "%s_mask=%d_sinks=%d_bias=%d_scap=%d_ibias=%d_project=%d_classify=%d_stage=%d_trim=%d_gate=%d",
+diff --git a/ggml/src/ggml-metal/ggml-metal-device.h b/ggml/src/ggml-metal/ggml-metal-device.h
+index 2db2ea251..fc22e2fca 100644
+--- a/ggml/src/ggml-metal/ggml-metal-device.h
++++ b/ggml/src/ggml-metal/ggml-metal-device.h
+@@ -228,7 +228,7 @@ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_flash_att
+         bool has_mask,
+         bool has_sinks,
+         bool has_bias,
+-        bool has_scap, bool project, bool grouped, bool classify, bool gated);
++        bool has_scap, bool project, bool grouped, bool classify, bool gated, bool compact);
+ 
+ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_flash_attn_ext_mrow(
+         ggml_metal_library_t lib,
+diff --git a/ggml/src/ggml-metal/ggml-metal-ops.cpp b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+index 60faab405..994d3c23f 100644
+--- a/ggml/src/ggml-metal/ggml-metal-ops.cpp
++++ b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+@@ -4969,6 +4969,17 @@ static int ggml_metal_try_projected_attention(ggml_metal_op_t ctx, int idx) {
+     return n - 1 + ggml_metal_encode_attention(ctx, idx + 2, true);
+ }
+ 
++static const ggml_tensor * ggml_metal_exact_copy(ggml_metal_op_t ctx, const ggml_tensor * mm) {
++    const auto * copy = mm->src[4];
++    if (!copy || ggml_get_op_params_i32(mm, 1) != GGML_HINT_SRC0_BF16_COPY ||
++        !ggml_metal_device_get_props(ctx->dev)->has_bfloat || copy->type != GGML_TYPE_BF16 ||
++        !ggml_are_same_shape(copy, mm->src[0]) || !ggml_is_contiguous(copy) ||
++        !copy->data || !copy->buffer) {
++        return nullptr;
++    }
++    return copy;
++}
++
+ static int ggml_metal_encode_attention(ggml_metal_op_t ctx, int idx, bool project) {
+     ggml_tensor * op = ctx->node(idx);
+ 
+@@ -5107,6 +5118,7 @@ static int ggml_metal_encode_attention(ggml_metal_op_t ctx, int idx, bool projec
+         return bid;
+     };
+     bool gated = false;
++    const ggml_tensor * compact_rel = nullptr;
+     auto bind_projection = [&](int slot) {
+         if (project) {
+             const auto * mm = ctx->node(idx - 2);
+@@ -5119,7 +5131,7 @@ static int ggml_metal_encode_attention(ggml_metal_op_t ctx, int idx, bool projec
+                 (uint64_t) mm->src[0]->ne[0]/4,
+                 uint64_t(!getenv("GGML_METAL_INKLING_PREFILL_GRID_OFF")),
+             };
+-            ggml_metal_encoder_set_buffer(enc, ggml_metal_get_buffer_id(mm->src[0]), slot + 0);
++            ggml_metal_encoder_set_buffer(enc, ggml_metal_get_buffer_id(compact_rel ? compact_rel : mm->src[0]), slot + 0);
+             ggml_metal_encoder_set_buffer(enc, (copies & 1) ? preserved(0) : ggml_metal_get_buffer_id(r), slot + 1);
+             ggml_metal_encoder_set_buffer(enc, (copies & 2) ? preserved(1) : ggml_metal_get_buffer_id(s), slot + 2);
+             ggml_metal_encoder_set_bytes(enc, strides, sizeof(strides), slot + 3);
+@@ -5583,7 +5595,13 @@ static int ggml_metal_encode_attention(ggml_metal_op_t ctx, int idx, bool projec
+         // shared memory layout: queries (16-bit), scores (float), probabilities (16-bit), row scale (float), rescale flag (int)
+         const size_t smem = GGML_PAD(nqptg*ne00*sizeof(ggml_fp16_t) + nqptg*ncpsg*(sizeof(float) + sizeof(ggml_fp16_t)) + nqptg*sizeof(float) + sizeof(int32_t), 16);
+ 
+-        auto pipeline = ggml_metal_library_get_pipeline_flash_attn_ext_tensor(lib, op, has_mask, has_sinks, has_bias, has_scap, project, grouped, classify, gated);
++        if (classify && !getenv("GGML_METAL_INKLING_COMPACT_REL_OFF")) {
++            const auto * copy = ggml_metal_exact_copy(ctx, ctx->node(idx - 2));
++            if (copy && ggml_metal_get_buffer_id(copy).offs % 8 == 0) {
++                compact_rel = copy;
++            }
++        }
++        auto pipeline = ggml_metal_library_get_pipeline_flash_attn_ext_tensor(lib, op, has_mask, has_sinks, has_bias, has_scap, project, grouped, classify, gated, compact_rel != nullptr);
+ 
+         GGML_ASSERT((grouped ? 3 : nsg)*32 <= ggml_metal_pipeline_max_theads_per_threadgroup(pipeline));
+         GGML_ASSERT(smem <= props_dev->max_theadgroup_memory_size);
+@@ -7647,14 +7665,7 @@ int ggml_metal_op_ctl_blend_fused(ggml_metal_op_t ctx, int idx) {
+ 
+ // Controller input projection. Decode reduces a row in one pass. Prompt batches use two dispatches.
+ static const ggml_tensor * ggml_metal_controller_copy(ggml_metal_op_t ctx, const ggml_tensor * mm) {
+-    const auto * copy = mm->src[4];
+-    if (!copy || ggml_get_op_params_i32(mm, 1) != GGML_HINT_SRC0_BF16_COPY ||
+-        !ggml_metal_device_get_props(ctx->dev)->has_bfloat || copy->type != GGML_TYPE_BF16 ||
+-        !ggml_are_same_shape(copy, mm->src[0]) || !ggml_is_contiguous(copy) ||
+-        !copy->data || !copy->buffer || getenv("GGML_METAL_COMPACT_CTRL_OFF")) {
+-        return nullptr;
+-    }
+-    return copy;
++    return getenv("GGML_METAL_COMPACT_CTRL_OFF") ? nullptr : ggml_metal_exact_copy(ctx, mm);
+ }
+ 
+ int ggml_metal_op_ctl_down_fused(ggml_metal_op_t ctx, int idx) {
+diff --git a/ggml/src/ggml-metal/kernels/fa_tensor.metal b/ggml/src/ggml-metal/kernels/fa_tensor.metal
+index 92dbe8c97..28fbf1ef1 100644
+--- a/ggml/src/ggml-metal/kernels/fa_tensor.metal
++++ b/ggml/src/ggml-metal/kernels/fa_tensor.metal
+@@ -352,7 +352,8 @@ kernel void kernel_preserve_bias(device const float4 * src, device float4 * dst,
+ 
+ // Apple10 tensor layout. One SIMD group consumes a 16-row query tile.
+ // Four lanes hold each row in runs of four columns, 16 columns apart.
+-kernel void kernel_flash_attn_ext_tensor_f16_dk128_dv128_gqa3(
++template<typename Table>
++kernel void kernel_attention_gqa3(
+         constant ggml_metal_kargs_flash_attn_ext & args,
+         device const char * q,
+         device const char * k,
+@@ -363,7 +364,7 @@ kernel void kernel_flash_attn_ext_tensor_f16_dk128_dv128_gqa3(
+         device       char * dst,
+         device const char * ib_table,
+         device const char * ib_idx,
+-        device const float4 * rel_w,
++        device const Table * rel_w,
+         device const char * rel_q,
+         device const char * rel_sink,
+         constant ulong * strides,
+@@ -410,10 +411,12 @@ kernel void kernel_flash_attn_ext_tensor_f16_dk128_dv128_gqa3(
+     simdgroup_barrier(mem_flags::mem_threadgroup);
+ 
+     // A type-3 block has 16 consecutive queries against 64 keys, hence
+-    // 79 distinct distances. Share their four float4 vectors across the
++    // 79 distinct distances. Share their four vectors across the
+     // three query heads, laid out by feature for adjacent distance reads.
+     constexpr int pitch = 80;
+-    threadgroup float4 table[4*pitch];
++    // Compact weights have been checked for an exact BF16 round trip.
++    // Keep the query and each dot product in FP32 in both specializations.
++    threadgroup Table table[4*pitch];
+     // All three heads read the same immutable block map. Determine the
+     // bounds before staging any data so the barrier count agrees even
+     // for empty windows. Keep checking for holes within the window.
+@@ -460,7 +463,7 @@ kernel void kernel_flash_attn_ext_tensor_f16_dk128_dv128_gqa3(
+             if (FC_flash_attn_ext_classify && blk[b] == 4) {
+                 float bias = 0.0f;
+                 for (int z = 0; z < (int)strides[4]; ++z) {
+-                    bias += dot(rel_w[4*1024 + z], rq[z]);
++                    bias += dot(float4(rel_w[4*1024 + z]), rq[z]);
+                 }
+                 const float delta = float(half(bias - sink));
+                 FOR_UNROLL (int j = 0; j < 4; ++j) {
+@@ -477,7 +480,7 @@ kernel void kernel_flash_attn_ext_tensor_f16_dk128_dv128_gqa3(
+                     const float4 rel = rq[z];
+                     FOR_UNROLL (int j = 0; j < 4; ++j) {
+                         FOR_UNROLL (int u = 0; u < 4; ++u) {
+-                            bias[j][u] += dot(table[z*pitch + first - 16*j - u], rel);
++                            bias[j][u] += dot(float4(table[z*pitch + first - 16*j - u]), rel);
+                         }
+                     }
+                 }
+@@ -495,7 +498,7 @@ kernel void kernel_flash_attn_ext_tensor_f16_dk128_dv128_gqa3(
+                     for (int z = 0; z < (int)strides[4]; ++z) {
+                         const float4 rel = rq[z];
+                         FOR_UNROLL (int u = 0; u < 4; ++u) {
+-                            bias[u] += dot(rel_w[4*(first - 16*j - u) + z], rel);
++                            bias[u] += dot(float4(rel_w[4*(first - 16*j - u) + z]), rel);
+                         }
+                     }
+                     FOR_UNROLL (int u = 0; u < 4; ++u) {
+@@ -512,7 +515,7 @@ kernel void kernel_flash_attn_ext_tensor_f16_dk128_dv128_gqa3(
+                     for (int z = 0; z < (int)strides[4]; ++z) {
+                         const float4 rel = rq[z];
+                         FOR_UNROLL (int u = 0; u < 4; ++u) {
+-                            bias[u] += dot(rel_w[4*clamp(bin[u], 0, 1024) + z], rel);
++                            bias[u] += dot(float4(rel_w[4*clamp(bin[u], 0, 1024) + z]), rel);
+                         }
+                     }
+                     FOR_UNROLL (int u = 0; u < 4; ++u) {
+@@ -617,6 +620,13 @@ kernel void kernel_flash_attn_ext_tensor_f16_dk128_dv128_gqa3(
+     }
+ }
+ 
++typedef decltype(kernel_attention_gqa3<float4>) attention_gqa3_t;
++template [[host_name("kernel_flash_attn_ext_tensor_f16_dk128_dv128_gqa3")]] kernel attention_gqa3_t kernel_attention_gqa3<float4>;
++#ifdef GGML_METAL_HAS_BF16
++typedef decltype(kernel_attention_gqa3<bfloat4>) attention_gqa3_compact_t;
++template [[host_name("kernel_flash_attn_ext_tensor_f16_dk128_dv128_gqa3_compact")]] kernel attention_gqa3_compact_t kernel_attention_gqa3<bfloat4>;
++#endif
++
+ typedef decltype(kernel_flash_attn_ext_tensor<half, 64, 64>) flash_attn_ext_tensor_t;
+ 
+ template [[host_name("kernel_flash_attn_ext_tensor_f16_dk64_dv64"  )]]  kernel flash_attn_ext_tensor_t kernel_flash_attn_ext_tensor<half, 64,  64>;
+diff --git a/tests/test-skippy-prefill-metal.cpp b/tests/test-skippy-prefill-metal.cpp
+index a320858b9..1ab83a662 100644
+--- a/tests/test-skippy-prefill-metal.cpp
++++ b/tests/test-skippy-prefill-metal.cpp
+@@ -91,7 +91,7 @@ static bool check(ggml_backend_t backend, int tokens, bool residual, bool dynami
+     return true;
+ }
+ 
+-static ggml_tensor * controller_copy(ggml_context * c, ggml_tensor * mm) {
++static ggml_tensor * bf16_copy(ggml_context * c, ggml_tensor * mm) {
+     auto * w = mm->src[0];
+     auto * copy = ggml_new_tensor_2d(c, GGML_TYPE_BF16, w->ne[0], w->ne[1]);
+     mm->src[4] = copy;
+@@ -99,7 +99,7 @@ static ggml_tensor * controller_copy(ggml_context * c, ggml_tensor * mm) {
+     return copy;
+ }
+ 
+-static void init_controller_copy(ggml_tensor * w, ggml_tensor * copy) {
++static void init_bf16_copy(ggml_tensor * w, ggml_tensor * copy) {
+     std::vector<float> values(ggml_nelements(w));
+     std::vector<ggml_bf16_t> packed(values.size());
+     ggml_backend_tensor_get(w, values.data(), 0, ggml_nbytes(w));
+@@ -124,7 +124,7 @@ static bool check_controller(ggml_backend_t backend, int tokens, bool compact =
+     auto * cur = ggml_new_tensor_2d(c, GGML_TYPE_F32, channels, tokens);
+     auto * msg = ggml_dup_tensor(c, cur);
+     auto * mm = ggml_mul_mat(c, w, h);
+-    auto * copy = compact ? controller_copy(c, mm) : nullptr;
++    auto * copy = compact ? bf16_copy(c, mm) : nullptr;
+     auto * gain = ggml_tanh(c, ggml_view_2d(c, mm, channels, tokens, mm->nb[1], 0));
+     auto * forget = ggml_tanh(c, ggml_view_2d(c, mm, channels, tokens, mm->nb[1], channels*sizeof(float)));
+     ggml_build_forward_expand(graph, forget);
+@@ -136,7 +136,7 @@ static bool check_controller(ggml_backend_t backend, int tokens, bool compact =
+         return false;
+     }
+     init(w, 17, 147.33f);
+-    if (copy) init_controller_copy(w, copy);
++    if (copy) init_bf16_copy(w, copy);
+     init(h, 3, 147.33f);
+     init(cur, 1, 147.33f);
+     init(msg, 13, 147.33f);
+@@ -166,7 +166,7 @@ static bool check_controller(ggml_backend_t backend, int tokens, bool compact =
+ 
+ // A regular tile, a constant bucket (with a nonzero last weight row),
+ // a hole, a nonzero mask, an empty tile and a partial final query group.
+-static bool check_attention(ggml_backend_t backend, int keys = 1024, int queries = 145, bool gated = false, int cache_writes = 0, bool exchange = false) {
++static bool check_attention(ggml_backend_t backend, int keys = 1024, int queries = 145, bool gated = false, int cache_writes = 0, bool exchange = false, bool compact = false) {
+     constexpr int heads = 24;
+     ggml_context_ptr ctx(ggml_init({ 64*ggml_tensor_overhead() + ggml_graph_overhead_custom(64, false), nullptr, true }));
+     if (!ctx) {
+@@ -184,7 +184,9 @@ static bool check_attention(ggml_backend_t backend, int keys = 1024, int queries
+     auto * rel = ggml_new_tensor_3d(c, GGML_TYPE_F32, 16, heads, queries);
+     auto * offset = ggml_new_tensor_3d(c, GGML_TYPE_F32, 1, heads, queries);
+     auto * sinks = ggml_new_tensor_1d(c, GGML_TYPE_F32, heads);
+-    auto * bias = ggml_sub(c, ggml_mul_mat(c, weights, rel), offset);
++    auto * projection = ggml_mul_mat(c, weights, rel);
++    auto * copy = compact ? bf16_copy(c, projection) : nullptr;
++    auto * bias = ggml_sub(c, projection, offset);
+     auto * out = ggml_flash_attn_ext(c, q, k, v, mask, 1.0f/std::sqrt(128.0f), 0.0f, 0.0f);
+     ggml_flash_attn_ext_add_sinks(out, sinks);
+     ggml_flash_attn_ext_add_indexed_bias(out, bias, bins);
+@@ -244,6 +246,7 @@ static bool check_attention(ggml_backend_t backend, int keys = 1024, int queries
+     }
+     init(q, 13, 96.1f);
+     init(weights, 23, 97.7f);
++    if (copy) init_bf16_copy(weights, copy);
+     init(rel, 31, 80.3f);
+     init(offset, 17);
+     init(sinks, 5);
+@@ -318,7 +321,8 @@ static bool check_attention(ggml_backend_t backend, int keys = 1024, int queries
+     ggml_backend_tensor_set(bins, indices.data(), 0, ggml_nbytes(bins));
+     std::vector<float> reference;
+     std::vector<uint8_t> reference_cache;
+-    const char * flag = exchange ? "GGML_METAL_INKLING_Q8_EXCHANGE_OFF" :
++    const char * flag = compact ? "GGML_METAL_INKLING_COMPACT_REL_OFF" :
++                        exchange ? "GGML_METAL_INKLING_Q8_EXCHANGE_OFF" :
+                         gated ? "GGML_METAL_INKLING_PREFILL_GRID_OFF" :
+                         decode ? "GGML_METAL_INKLING_V36_OFF" : "GGML_METAL_INKLING_V3_OFF";
+     const int runs = keys == 512 ? 25 : keys > 2048 ? 9 : 2;
+@@ -608,7 +612,7 @@ static bool check_controller_input(ggml_backend_t backend, int tokens, bool keep
+         ggml_set_output(rms);
+     }
+     auto * out = ggml_mul_mat(c, w, ggml_reshape_2d(c, rms, 4608, tokens));
+-    auto * copy = compact ? controller_copy(c, out) : nullptr;
++    auto * copy = compact ? bf16_copy(c, out) : nullptr;
+     ggml_build_forward_expand(graph, out);
+     ggml_backend_buffer_ptr buffer(ggml_backend_alloc_ctx_tensors(c, backend));
+     if (!buffer) {
+@@ -617,7 +621,7 @@ static bool check_controller_input(ggml_backend_t backend, int tokens, bool keep
+     init(a, 17, 13.25f);
+     init(b, 19, 57.37f);
+     init(w, 7, 1023.19f);
+-    if (copy) init_controller_copy(w, copy);
++    if (copy) init_bf16_copy(w, copy);
+     if (tokens > 1) {
+         ggml_backend_tensor_memset(a, 0, 0, 2304*sizeof(float));
+     }
+@@ -1141,6 +1145,8 @@ int main() {
+             !check_token_clips(backend.get(), false) || !check_token_clips(backend.get(), true) ||
+             !check_attention(backend.get()) || !check_attention(backend.get(), 512, 513) ||
+             !check_attention(backend.get(), 2048, 257) ||
++            !check_attention(backend.get(), 1024, 145, false, 0, false, true) ||
++            !check_attention(backend.get(), 2048, 257, true, 0, false, true) ||
+             !check_attention(backend.get(), 4096, 2033, true) ||
+             !check_attention(backend.get(), 512, 33, true) ||
+             !check_attention(backend.get(), 1024, 145, true) || !check_attention(backend.get(), 37*64, 227, true) ||
+-- 
+2.54.0 (Apple Git-157)
+

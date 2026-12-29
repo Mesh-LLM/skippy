@@ -1,0 +1,219 @@
+From 78c13f63edff70386a13cf514ba075f57b7e07de Mon Sep 17 00:00:00 2001
+From: Skippy CI <ci@skippy.local>
+Date: Thu, 24 Dec 2026 20:43:17 +1300
+Subject: [PATCH] perf(metal): tile short Inkling projections
+
+Dense projections leave the matrix-vector path at 17 tokens.
+Use two 16-row Q8 windows and the existing narrow projections
+through 32 tokens. Only the second window's new rows are written.
+Keep the grouped expert path and its independent size threshold.
+
+Reuse the fixed residual kernels for small batches on Apple10.
+Cover two through 32 rows and both sides of the tile boundary.
+---
+ ggml/src/ggml-metal/ggml-metal-ops.cpp        | 22 ++++++++-----
+ .../ggml-metal/kernels/mul_mm_tensor.metal    | 31 ++++++++++---------
+ tests/test-skippy-prefill-metal.cpp           | 14 ++++++++-
+ 3 files changed, 44 insertions(+), 23 deletions(-)
+
+diff --git a/ggml/src/ggml-metal/ggml-metal-ops.cpp b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+index c62a3fa4e..7639f6c0d 100644
+--- a/ggml/src/ggml-metal/ggml-metal-ops.cpp
++++ b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+@@ -3509,8 +3509,11 @@ int ggml_metal_op_mul_mat(ggml_metal_op_t ctx, int idx) {
+             ((ne01 == 128 && op->src[0]->type == GGML_TYPE_F32) ||
+              ((ne01 == 24 || ne01 == 32) && props_dev->has_bfloat && op->src[0]->type == GGML_TYPE_BF16)) &&
+             !getenv("GGML_METAL_NARROW_PROJECT_OFF");
++        // Dense projections switch from matrix-vector to matrix-matrix at
++        // 17 rows. Keep routed experts on their own threshold.
++        const bool small = ne11 > 16 && ne11 <= 32 && !getenv("GGML_METAL_SHORT_PREFILL_OFF");
+         const bool narrow = (controller || inkling_project) && props_dev->has_tensor && props_dev->gpu_family == 10 &&
+-            ggml_metal_inkling_prefill_batch(ne11) && ne11 <= 65536 &&
++            (small || ggml_metal_inkling_prefill_batch(ne11)) && ne11 <= 65536 &&
+             op->src[1]->type == GGML_TYPE_F32 && op->type == GGML_TYPE_F32 &&
+             !ggml_get_src_scale(op, 0) && !ggml_get_src_scale(op, 1) &&
+             ggml_is_matrix(op->src[0]) && ggml_is_matrix(op->src[1]) &&
+@@ -3518,7 +3521,7 @@ int ggml_metal_op_mul_mat(ggml_metal_op_t ctx, int idx) {
+             ggml_prec_get_src(op, 1) != GGML_PREC_F32 && ggml_prec_get_src(op, 1) != GGML_PREC_BF16;
+         const bool q8_prompt = props_dev->has_tensor && props_dev->gpu_family == 10 &&
+             ((ne00 == 2304 && (ne01 == 384 || ne01 == 1024 || ne01 == 3072)) || (ne00 == 3072 && ne01 == 2304)) &&
+-            ggml_metal_inkling_prefill_batch(ne11) && ne11 <= 65536 &&
++            (small || ggml_metal_inkling_prefill_batch(ne11)) && ne11 <= 65536 &&
+             op->src[0]->type == GGML_TYPE_Q8_0 && op->src[1]->type == GGML_TYPE_F32 && op->type == GGML_TYPE_F32 &&
+             !ggml_get_src_scale(op, 0) && !ggml_get_src_scale(op, 1) &&
+             ggml_is_matrix(op->src[0]) && ggml_is_matrix(op->src[1]) &&
+@@ -3529,7 +3532,8 @@ int ggml_metal_op_mul_mat(ggml_metal_op_t ctx, int idx) {
+         if (narrow || q8_prompt) {
+             // The shared transpose pays off for short batches. Larger
+             // batches keep the original direct store to sustain occupancy.
+-            const char * name = q8_prompt && ne11 <= 512 ?
++            const char * name = q8_prompt && small ? "kernel_q8_0_prompt_16" :
++                q8_prompt && ne11 <= 512 ?
+                 (ne11 % 32 == 0 ? "kernel_q8_0_prompt_short_full" : "kernel_q8_0_prompt_short_tail") :
+                 q8_prompt ? (ne11 % 32 == 0 ? "kernel_q8_0_prompt_full" : "kernel_q8_0_prompt_tail") :
+                 controller ? "kernel_ctl_project" : ne01 == 128 ? "kernel_router_project" :
+@@ -3566,7 +3570,7 @@ int ggml_metal_op_mul_mat(ggml_metal_op_t ctx, int idx) {
+         ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(op),         3);
+ 
+         if (q8_prompt) {
+-            ggml_metal_encoder_dispatch_threadgroups(enc, (ne11 + 31)/32, ne01/128, 1, 32, 4, 1);
++            ggml_metal_encoder_dispatch_threadgroups(enc, small ? 2 : (ne11 + 31)/32, ne01/128, 1, 32, 4, 1);
+             return 1;
+         }
+         if (narrow) {
+@@ -9086,15 +9090,19 @@ int ggml_metal_op_depth_mix(ggml_metal_op_t ctx, int idx) {
+     };
+ 
+     const bool prefill = states->ne[0] == 2304 && states->ne[2] >= 32 && !getenv("GGML_METAL_PREFILL_OFF");
++    // The fixed kernels process each token independently. The generic
++    // implementation keeps its usual threshold and reduction order.
++    const bool small = states->ne[0] == 2304 && states->ne[2] > 1 && states->ne[2] < 32 &&
++        !getenv("GGML_METAL_PREFILL_OFF") && !getenv("GGML_METAL_SHORT_PREFILL_OFF");
+     const bool fixed = args.ne0 == 2304 && args.b_norm && args.n_b == 1 &&
+         args.n_a >= 1 && args.n_a <= 4 && args.n_split == 1 &&
+         ggml_metal_device_get_props(ctx->dev)->gpu_family == 10 &&
+-        !getenv("GGML_METAL_INKLING_V11_OFF") && (states->ne[2] == 1 || prefill);
++        !getenv("GGML_METAL_INKLING_V11_OFF") && (states->ne[2] == 1 || small || prefill);
+     const bool token = states->ne[0] == 2304 && states->ne[2] == 1 && !getenv("GGML_METAL_INKLING_MSG_OFF");
+-    const bool messages = (token || prefill) && !args.b_norm && args.n_a == 1 && args.n_b == 1 &&
++    const bool messages = (token || small || prefill) && !args.b_norm && args.n_a == 1 && args.n_b == 1 &&
+         args.n_split == 1 && q->ne[1] == 4 && ggml_metal_device_get_props(ctx->dev)->gpu_family == 10 &&
+         !getenv("GGML_METAL_INKLING_V27_OFF");
+-    const bool post = fixed && prefill && !tail && q->ne[1] == 1 &&
++    const bool post = fixed && (small || prefill) && !tail && q->ne[1] == 1 &&
+         ctx->can_normalize_mix(idx + n_fuse - 1, a, b, q);
+     float post_eps = 0.0f;
+     if (post) {
+diff --git a/ggml/src/ggml-metal/kernels/mul_mm_tensor.metal b/ggml/src/ggml-metal/kernels/mul_mm_tensor.metal
+index 86e55b56a..c3ed979e9 100644
+--- a/ggml/src/ggml-metal/kernels/mul_mm_tensor.metal
++++ b/ggml/src/ggml-metal/kernels/mul_mm_tensor.metal
+@@ -14,10 +14,10 @@ constant int32_t FC_mul_mm_id_nr1       [[function_constant(FC_MUL_MM + 8)]];
+ constant bool    FC_mul_mm_id_scale     [[function_constant(FC_MUL_MM + 9)]];
+ constant bool    FC_mul_mm_id_situ      [[function_constant(FC_MUL_MM + 10)]];
+ 
+-// Four SIMD groups read the same 32 input rows. Each group decodes
++// Four SIMD groups read the same input rows. Each group decodes
+ // 32 Q8_0 columns directly into its right operand. Apple10 assigns
+ // each lane four consecutive values in each 16-wide half of a block.
+-template<bool Full>
++template<bool Full, int Rows = 32>
+ kernel void kernel_q8_0_prompt(
+         constant ggml_metal_kargs_mul_mm & args,
+         device const block_q8_0 * weights,
+@@ -27,22 +27,22 @@ kernel void kernel_q8_0_prompt(
+         ushort lane [[thread_index_in_simdgroup]],
+         ushort sg [[simdgroup_index_in_threadgroup]]) {
+     using namespace mpp::tensor_ops;
+-    const int row = group.x*32;
++    const int row = group.x*Rows;
+     const int col = (group.y*4 + sg)*32;
+-    // Prompt dispatch guarantees at least 33 rows. Anchor a partial
+-    // tile at the end of the input so all products have fixed extents.
+-    const int start = Full ? row : min(row, args.ne1 - 32);
++    // Every dispatch has at least Rows tokens. Anchor a partial tile
++    // at the end of the input to keep all products at fixed extents.
++    const int start = Full ? row : min(row, args.ne1 - Rows);
+     const int x = (lane & 1)*4 + (lane & 8);
+     const int y = ((lane >> 1) & 3) + ((lane & 16) >> 2);
+     const int k = args.ne00;
+     const int n = args.ne0;
+ 
+-    matmul2d<matmul2d_descriptor(32, 32, 32, false, true, true, matmul2d_descriptor::mode::multiply_accumulate),
++    matmul2d<matmul2d_descriptor(Rows, 32, 32, false, true, true, matmul2d_descriptor::mode::multiply_accumulate),
+              execution_simdgroup> mm;
+-    auto a = mm.get_left_input_cooperative_tensor<float, half, float>();
+-    auto b = mm.get_right_input_cooperative_tensor<float, half, float>();
+-    auto acc = mm.get_destination_cooperative_tensor<decltype(a), decltype(b), float>();
+-    FOR_UNROLL (int i = 0; i < 32; ++i) {
++    auto a = mm.template get_left_input_cooperative_tensor<float, half, float>();
++    auto b = mm.template get_right_input_cooperative_tensor<float, half, float>();
++    auto acc = mm.template get_destination_cooperative_tensor<decltype(a), decltype(b), float>();
++    FOR_UNROLL (int i = 0; i < Rows; ++i) {
+         acc[i] = 0.0f;
+     }
+     for (int t = 0; t < k; t += 32) {
+@@ -56,16 +56,16 @@ kernel void kernel_q8_0_prompt(
+                 }
+             }
+         }
+-        auto rows = tensor(input + start*k + t, dextents<int, 2>(32, 32), array<int, 2>{1, k});
++        auto rows = tensor(input + start*k + t, dextents<int, 2>(32, Rows), array<int, 2>{1, k});
+         mm.run(rows, b, acc);
+     }
+     if (start == row) {
+-        auto out = tensor(dst + row*n + col, dextents<int, 2>(32, 32), array<int, 2>{1, n});
++        auto out = tensor(dst + row*n + col, dextents<int, 2>(32, Rows), array<int, 2>{1, n});
+         acc.store(out);
+     } else {
+         // The preceding tile owns the overlapping rows. Write each
+         // result exactly once, even for a single trailing token.
+-        FOR_UNROLL (int i = 0; i < 32; ++i) {
++        FOR_UNROLL (int i = 0; i < Rows; ++i) {
+             const auto coord = acc.get_multidimensional_index(i);
+             const int token = start + coord[1];
+             if (token >= row) {
+@@ -76,6 +76,7 @@ kernel void kernel_q8_0_prompt(
+ }
+ 
+ typedef decltype(kernel_q8_0_prompt<true>) q8_0_prompt_t;
++template [[host_name("kernel_q8_0_prompt_16")]] kernel q8_0_prompt_t kernel_q8_0_prompt<false, 16>;
+ template [[host_name("kernel_q8_0_prompt_full")]] kernel q8_0_prompt_t kernel_q8_0_prompt<true>;
+ template [[host_name("kernel_q8_0_prompt_tail")]] kernel q8_0_prompt_t kernel_q8_0_prompt<false>;
+ 
+@@ -94,7 +95,7 @@ kernel void kernel_q8_0_prompt_short(
+     using namespace mpp::tensor_ops;
+     const int row = group.x*32;
+     const int col = (group.y*4 + sg)*32;
+-    // Prompt dispatch guarantees at least 33 rows. Anchor a partial
++    // This transpose requires at least 33 rows. Anchor a partial
+     // tile at the end of the input so all products have fixed extents.
+     const int start = Full ? row : min(row, args.ne1 - 32);
+     const int k = args.ne00;
+diff --git a/tests/test-skippy-prefill-metal.cpp b/tests/test-skippy-prefill-metal.cpp
+index cb1683a4e..7c422669b 100644
+--- a/tests/test-skippy-prefill-metal.cpp
++++ b/tests/test-skippy-prefill-metal.cpp
+@@ -1207,12 +1207,15 @@ int main() {
+     for (int states : { 2, 3, 4, 5, 6 }) {
+         for (int queries : { 1, 3 }) {
+             if (!backend || !check_depth_mix(backend.get(), states, queries, 1) ||
++                    !check_depth_mix(backend.get(), states, queries, 2) ||
++                    !check_depth_mix(backend.get(), states, queries, 17) ||
++                    !check_depth_mix(backend.get(), states, queries, 31) ||
+                     !check_depth_mix(backend.get(), states, queries, 33)) {
+                 return 1;
+             }
+         }
+     }
+-    for (int tokens : { 1, 31, 32, 33, 512, 2033 }) {
++    for (int tokens : { 1, 2, 16, 17, 31, 32, 33, 512, 2033 }) {
+         if (!backend || !check_depth_mix(backend.get(), 2, 4, tokens, true) ||
+                 !check_depth_mix(backend.get(), 3, 4, tokens, true) ||
+                 !check_depth_mix(backend.get(), 2, 3, tokens, true)) {
+@@ -1265,6 +1268,10 @@ int main() {
+             !check_controller_input(backend.get(), 257, false) ||
+             !check_controller_input(backend.get(), 257, true) ||
+             !check_token_cache(backend.get()) ||
++            !check_projection(backend.get(), 4608, 64, 17, GGML_TYPE_F32) ||
++            !check_projection(backend.get(), 2304, 128, 18, GGML_TYPE_F32) ||
++            !check_projection(backend.get(), 2304, 24, 31, GGML_TYPE_BF16) ||
++            !check_projection(backend.get(), 2304, 32, 32, GGML_TYPE_BF16) ||
+             !check_projection(backend.get(), 4608, 64, 257, GGML_TYPE_F32) ||
+             !check_projection(backend.get(), 2304, 128, 33, GGML_TYPE_F32) ||
+             !check_projection(backend.get(), 2304, 128, 256, GGML_TYPE_F32) ||
+@@ -1276,6 +1283,11 @@ int main() {
+             !check_experts(backend.get(), false, GGML_TYPE_NVFP4, 1) ||
+             !check_q8_projection(backend.get(), 2304, 130, 1) ||
+             !check_q8_projection(backend.get(), 3072, 130, 1) ||
++            !check_q8_projection(backend.get(), 2304, 3072, 17) ||
++            !check_q8_projection(backend.get(), 2304, 384, 18) ||
++            !check_q8_projection(backend.get(), 2304, 1024, 24) ||
++            !check_q8_projection(backend.get(), 3072, 2304, 31) ||
++            !check_q8_projection(backend.get(), 3072, 2304, 32) ||
+             !check_q8_projection(backend.get(), 2304, 3072, 33) ||
+             !check_q8_projection(backend.get(), 3072, 2304, 64) ||
+             !check_q8_projection(backend.get(), 2304, 1024, 63) ||
+-- 
+2.54.0 (Apple Git-157)
+

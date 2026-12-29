@@ -21,6 +21,7 @@ use super::dflash_block_size::{
     Acceptance, BlockCost, WindowSizing, adaptive_enabled, choose_block, record_shared,
     record_shared_serial, shared_model, window_sizing,
 };
+use super::dflash_history::HistoryWindow;
 use super::dflash_verify_rows::AdaptiveRows;
 use super::token_generation::DecodeState;
 
@@ -160,6 +161,7 @@ impl NextDraft {
 /// Request-local DFlash bounds and counters.
 pub(super) struct DFlashDecodeState {
     max_draft_tokens: usize,
+    history: Option<HistoryWindow>,
     next_draft: Option<NextDraft>,
     backoff: DFlashBackoff,
     adaptive: Option<AdaptiveBlocks>,
@@ -345,6 +347,7 @@ impl DFlashDecodeState {
         let dflash = request.speculative.dflash.as_ref()?;
         (speculation_admitted && !generation_hooks_active).then(|| Self {
             max_draft_tokens: dflash.max_draft_tokens.unwrap_or(usize::MAX),
+            history: None,
             next_draft: None,
             backoff: DFlashBackoff::default(),
             adaptive: None,
@@ -379,6 +382,12 @@ impl DFlashDecodeState {
     /// draft fits, leaving the request to decode serially.
     fn capped_to_batch(mut self, batch_size: usize) -> Option<Self> {
         self.max_draft_tokens = self.max_draft_tokens.min(batch_size.saturating_sub(1));
+        self.history = HistoryWindow::configured(batch_size);
+        // Choosing the source needs the committed output. Starting a neural
+        // draft before that decision would sometimes discard a whole block.
+        if self.history.is_some() {
+            self.overlap = false;
+        }
         (self.max_draft_tokens > 0).then_some(self)
     }
 }
@@ -621,16 +630,30 @@ impl StageOpenAiBackend {
             .next_draft
             .take()
             .filter(|next| next.is_for(state.current, base_position, limit));
-        let wants_draft = match &decided {
-            Some(next) => next.block.is_some(),
-            None => limit > 0 && dflash.rows.as_mut().is_none_or(|rows| rows.wants_draft()),
+        let history = dflash.history.and_then(|window| {
+            window
+                .propose(&state.generated_token_ids, remaining)
+                .or_else(|| {
+                    window.propose_prompt(
+                        request.prompt_token_ids,
+                        &state.generated_token_ids,
+                        remaining,
+                    )
+                })
+        });
+        let from_history = history.is_some();
+        let (proposal, draft_micros) = if let Some(proposal) = history {
+            (Some(proposal), 0.0)
+        } else {
+            let wants_draft = match &decided {
+                Some(next) => next.block.is_some(),
+                None => limit > 0 && dflash.rows.as_mut().is_none_or(|rows| rows.wants_draft()),
+            };
+            if limit == 0 || !wants_draft {
+                return Ok(DFlashSpanProgress::NotUsed);
+            }
+            self.dflash_block(session_id, state.current, limit, decided)?
         };
-        // A block is drafted whole or not at all; its window is sized below.
-        if limit == 0 || !wants_draft {
-            return Ok(DFlashSpanProgress::NotUsed);
-        }
-        let (proposal, draft_micros) =
-            self.dflash_block(session_id, state.current, limit, decided)?;
         let mut verify_drafts = None;
         if let Some(dflash) = state.dflash.as_mut() {
             dflash.stats.draft_propose_ms += draft_micros / 1_000.0;
@@ -639,7 +662,9 @@ impl StageOpenAiBackend {
                     .as_ref()
                     .is_some_and(|proposal| !proposal.tokens.is_empty()),
             );
-            if let (Some(rows), Some(proposal)) = (dflash.rows.as_mut(), proposal.as_ref()) {
+            if !from_history
+                && let (Some(rows), Some(proposal)) = (dflash.rows.as_mut(), proposal.as_ref())
+            {
                 rows.drafted(draft_micros);
                 let chosen = rows.rows_for(&proposal.confidences, proposal.tokens.len());
                 verify_drafts = Some(chosen.saturating_sub(1));
@@ -715,24 +740,32 @@ impl StageOpenAiBackend {
                 verify_inputs.len(),
                 &execution,
             );
-            dflash.backoff.record_window(accepted);
-            if let Some(adaptive) = dflash.adaptive.as_mut() {
-                adaptive.record(
-                    verify_inputs.len(),
-                    window_micros,
-                    draft_micros,
-                    proposal.tokens.len(),
-                    accepted,
-                );
-            }
-            if let Some(rows) = dflash.rows.as_mut() {
-                rows.verified(
-                    verify_inputs.len(),
-                    window_micros,
-                    &proposal.confidences,
-                    proposal.tokens.len(),
-                    accepted,
-                );
+            // History has no neural confidence and can run much wider.
+            // Record its tokens above, but keep it out of neural calibration.
+            if from_history {
+                if let Some(rows) = dflash.rows.as_mut() {
+                    rows.discard_history_cycle();
+                }
+            } else {
+                dflash.backoff.record_window(accepted);
+                if let Some(adaptive) = dflash.adaptive.as_mut() {
+                    adaptive.record(
+                        verify_inputs.len(),
+                        window_micros,
+                        draft_micros,
+                        proposal.tokens.len(),
+                        accepted,
+                    );
+                }
+                if let Some(rows) = dflash.rows.as_mut() {
+                    rows.verified(
+                        verify_inputs.len(),
+                        window_micros,
+                        &proposal.confidences,
+                        proposal.tokens.len(),
+                        accepted,
+                    );
+                }
             }
         }
         apply_committed_tokens(state, &execution)?;
@@ -843,6 +876,7 @@ mod tests {
     fn blocks_fit_the_target_batch_with_the_anchor() {
         let state = |max_draft_tokens| DFlashDecodeState {
             max_draft_tokens,
+            history: None,
             next_draft: None,
             backoff: DFlashBackoff::default(),
             adaptive: None,
@@ -939,6 +973,7 @@ mod tests {
     fn admitted_state() -> DFlashDecodeState {
         DFlashDecodeState {
             max_draft_tokens: 15,
+            history: None,
             next_draft: None,
             backoff: DFlashBackoff::default(),
             adaptive: None,

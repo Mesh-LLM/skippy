@@ -79,3 +79,13 @@
 0079-perf-rocm-turbo4-two-value-rows.patch
 0080-perf-rocm-expand-turbo4-by-head.patch
 0081-perf-rocm-packed-turbo4-tile.patch
+0082-models-preserve-inkling-decode-order.patch
+0083-models-prepare-exact-inkling-controller-weights.patch
+0084-models-reuse-inkling-controller-weights-for-prefill.patch
+0085-models-keep-exact-bf16-copies-of-inkling-routers.patch
+0086-models-prepare-exact-inkling-relative-bias-copies.patch
+0087-models-share-exact-inkling-weights-for-short-prompts.patch
+0088-models-fold-short-inkling-prompt-taps.patch
+0089-models-opt-into-bounded-inkling-expert-prefill-cache.patch
+0090-models-defer-metal-mappings-for-cached-inkling-experts.patch
+0091-models-budget-optional-inkling-int8-prompt-mirrors.patch

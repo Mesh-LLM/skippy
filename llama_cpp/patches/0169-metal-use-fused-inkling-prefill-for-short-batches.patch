@@ -1,0 +1,180 @@
+From c6fd91b98fa9d50e2006fee6579093b6524a76f8 Mon Sep 17 00:00:00 2001
+From: Skippy CI <ci@skippy.local>
+Date: Thu, 24 Dec 2026 12:08:46 +1300
+Subject: [PATCH] perf(metal): use fused Inkling prefill for 33 to 127 rows
+
+Keep the grouped matrix-vector path for small verification batches.
+Use a common token cutoff for the tensor, controller and attention
+paths above it. Only gather short NVFP4 batches when the private
+activation and the down projection can be fused.
+
+Cover the lower boundary, partial tiles, masked routes and externally
+visible activations. GGML_METAL_SHORT_PREFILL_OFF restores the
+128-row cutoff for comparisons.
+---
+ ggml/src/ggml-metal/ggml-metal-common.cpp |  6 ++++++
+ ggml/src/ggml-metal/ggml-metal-common.h   |  3 +++
+ ggml/src/ggml-metal/ggml-metal-fusion.cpp |  7 ++++---
+ ggml/src/ggml-metal/ggml-metal-ops.cpp    | 14 +++++++++-----
+ tests/test-skippy-prefill-metal.cpp       | 10 ++++++++++
+ 5 files changed, 32 insertions(+), 8 deletions(-)
+
+diff --git a/ggml/src/ggml-metal/ggml-metal-common.cpp b/ggml/src/ggml-metal/ggml-metal-common.cpp
+index 3a0a77914..3333c54cb 100644
+--- a/ggml/src/ggml-metal/ggml-metal-common.cpp
++++ b/ggml/src/ggml-metal/ggml-metal-common.cpp
+@@ -42,6 +42,12 @@ bool ggml_metal_op_mul_mat_use_mm(const struct ggml_tensor * op, bool has_simdgr
+            has_simdgroup_mm && ne11 > 8 && ne00 >= 32;
+ }
+ 
++bool ggml_metal_inkling_prefill_batch(int64_t tokens) {
++    // Up to 32 rows use the grouped matrix-vector path. Above it the
++    // tensor kernels can also process a partial final prompt chunk.
++    return tokens >= 128 || (tokens > 32 && !getenv("GGML_METAL_SHORT_PREFILL_OFF"));
++}
++
+ bool ggml_metal_op_mul_mat_id_use_mm(const struct ggml_tensor * op, bool has_simdgroup_mm) {
+     const int64_t ne00 = op->src[0]->ne[0];
+     const int64_t ne02 = op->src[0]->ne[2];
+diff --git a/ggml/src/ggml-metal/ggml-metal-common.h b/ggml/src/ggml-metal/ggml-metal-common.h
+index af66178f4..1ba82c8b6 100644
+--- a/ggml/src/ggml-metal/ggml-metal-common.h
++++ b/ggml/src/ggml-metal/ggml-metal-common.h
+@@ -50,6 +50,9 @@ bool ggml_mem_ranges_check(ggml_mem_ranges_t mrs, const struct ggml_tensor * ten
+ //       if it proves to work well, we can start using it for other backends in the future
+ void ggml_graph_optimize(struct ggml_cgraph * gf);
+ 
++// Shared cutoff for the Inkling prefill fusions and their projection kernels.
++bool ggml_metal_inkling_prefill_batch(int64_t tokens);
++
+ // mat-mat vs mat-vec dispatch; used by both supports_op and ggml_metal_op_mul_mat*
+ bool ggml_metal_op_mul_mat_use_fwht (const struct ggml_tensor * op, size_t max_tg_mem);
+ bool ggml_metal_op_mul_mat_use_mm   (const struct ggml_tensor * op, bool has_simdgroup_mm);
+diff --git a/ggml/src/ggml-metal/ggml-metal-fusion.cpp b/ggml/src/ggml-metal/ggml-metal-fusion.cpp
+index 26a684e19..e3b75dba5 100644
+--- a/ggml/src/ggml-metal/ggml-metal-fusion.cpp
++++ b/ggml/src/ggml-metal/ggml-metal-fusion.cpp
+@@ -953,7 +953,7 @@ static bool ggml_metal_fusion_check_expert_chain(
+     const auto * act = nodes[9];
+     const auto * down = nodes[10];
+     const auto * ids = up->src[2];
+-    if (down->src[1] != act || down->src[2] != ids || ids->ne[0] != 8 || ids->ne[1] < 128 ||
++    if (down->src[1] != act || down->src[2] != ids || ids->ne[0] != 8 || !ggml_metal_inkling_prefill_batch(ids->ne[1]) ||
+         ids->nb[0] != sizeof(int32_t) || up->src[1]->ne[1] != 1 || !ggml_is_contiguous(up->src[1]) ||
+         up->src[0]->ne[0] != 2304 || down->src[0]->ne[0] != 1152 ||
+         node_idxs[idx + 10] != node_idxs[idx] + 12 || !ggml_is_contiguous(act) ||
+@@ -1145,7 +1145,7 @@ static bool ggml_metal_fusion_check_ctl_down(
+     static const int64_t max_tokens = getenv("GGML_METAL_CTL_DOWN_MAX_TOKENS") ? atoi(getenv("GGML_METAL_CTL_DOWN_MAX_TOKENS")) : 4;
+     const bool scaled = fusion->id == GGML_METAL_FUSION_CTL_SCALED;
+     if (scaled) {
+-        if (E != 2304 || w->ne[1] != 64 || T < 128 || T > 65536 ||
++        if (E != 2304 || w->ne[1] != 64 || !ggml_metal_inkling_prefill_batch(T) || T > 65536 ||
+             !ggml_is_contiguous(a) || !ggml_is_contiguous(b) || !ggml_is_contiguous(rms) ||
+             !ggml_is_contiguous(x) || x->view_offs != 0 ||
+             ggml_prec_get_src(mm, 1) == GGML_PREC_F32 || ggml_prec_get_src(mm, 1) == GGML_PREC_BF16 ||
+@@ -2489,7 +2489,8 @@ static bool ggml_metal_fusion_check_rel_attn(
+     }
+     if ((mode == GGML_METAL_FUSION_FULL && getenv("GGML_METAL_PREFILL_OFF")) || fa->src[6] != sub || !fa->src[7] ||
+         mm->src[1]->nb[1] % 16 || mm->src[1]->nb[2] % 16 ||
+-        !fa->src[3] || !fa->src[4] || fa->src[0]->ne[0] != 128 || (!single && fa->src[0]->ne[1] < 128) ||
++        !fa->src[3] || !fa->src[4] || fa->src[0]->ne[0] != 128 ||
++        (!single && !ggml_metal_inkling_prefill_batch(fa->src[0]->ne[1])) ||
+         fa->src[0]->ne[3] != 1 || mm->src[0]->ne[0] != 16 || mm->ne[0] != 1025 ||
+         mm->ne[1] != fa->src[0]->ne[2] || mm->ne[2] != fa->src[0]->ne[1] ||
+         !ggml_metal_fusion_check_mul_mat_sub_bcast(fusion, nodes, gf, node_idxs, idx, mode)) {
+diff --git a/ggml/src/ggml-metal/ggml-metal-ops.cpp b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+index eb0047545..425512a29 100644
+--- a/ggml/src/ggml-metal/ggml-metal-ops.cpp
++++ b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+@@ -3415,7 +3415,7 @@ int ggml_metal_op_mul_mat(ggml_metal_op_t ctx, int idx) {
+         //}
+ 
+         const bool narrow = props_dev->has_tensor && props_dev->gpu_family == 10 &&
+-            ne00 == 4608 && ne01 == 64 && ne11 >= 128 && ne11 <= 65536 &&
++            ne00 == 4608 && ne01 == 64 && ggml_metal_inkling_prefill_batch(ne11) && ne11 <= 65536 &&
+             op->src[0]->type == GGML_TYPE_F32 && op->src[1]->type == GGML_TYPE_F32 &&
+             !ggml_get_src_scale(op, 0) && !ggml_get_src_scale(op, 1) &&
+             ggml_is_matrix(op->src[0]) && ggml_is_matrix(op->src[1]) &&
+@@ -3424,7 +3424,7 @@ int ggml_metal_op_mul_mat(ggml_metal_op_t ctx, int idx) {
+             !getenv("GGML_METAL_INKLING_V5_OFF");
+         const bool q8_prompt = props_dev->has_tensor && props_dev->gpu_family == 10 &&
+             ((ne00 == 2304 && (ne01 == 384 || ne01 == 1024 || ne01 == 3072)) || (ne00 == 3072 && ne01 == 2304)) &&
+-            ne11 >= 128 && ne11 <= 65536 &&
++            ggml_metal_inkling_prefill_batch(ne11) && ne11 <= 65536 &&
+             op->src[0]->type == GGML_TYPE_Q8_0 && op->src[1]->type == GGML_TYPE_F32 && op->type == GGML_TYPE_F32 &&
+             !ggml_get_src_scale(op, 0) && !ggml_get_src_scale(op, 1) &&
+             ggml_is_matrix(op->src[0]) && ggml_is_matrix(op->src[1]) &&
+@@ -3773,7 +3773,7 @@ int ggml_metal_op_mul_mat_id(ggml_metal_op_t ctx, int idx) {
+         const bool mixed = props_dev->has_tensor && props_dev->has_bfloat && props_dev->gpu_family == 10 &&
+             ctx->use_fusion() && !scale && op->src[1]->type == GGML_TYPE_F32 &&
+             ggml_prec_get_src(op, 1) != GGML_PREC_F32 && ggml_prec_get_src(op, 1) != GGML_PREC_BF16 &&
+-            ne21 >= 128 && ne01 == 2304 && ne20 == 8 && ne02 == 128 &&
++            ggml_metal_inkling_prefill_batch(ne21) && ne01 == 2304 && ne20 == 8 && ne02 == 128 &&
+             ((op->src[0]->type == GGML_TYPE_Q5_K && ne00 == 2304 && ne11 == 1) ||
+              (op->src[0]->type == GGML_TYPE_Q8_0 && ne00 == 1152 && ne11 == 8 && ne21 >= 384)) &&
+             !getenv("GGML_METAL_INKLING_V7_OFF") && !getenv("GGML_METAL_PREFILL_OFF");
+@@ -3809,7 +3809,11 @@ int ggml_metal_op_mul_mat_id(ggml_metal_op_t ctx, int idx) {
+             (op->src[0]->type == GGML_TYPE_NVFP4 || mixed) && nb21 % sizeof(int32_t) == 0 &&
+             ne21 > 0 && nb21 <= UINT32_MAX/uint64_t(ne21) &&
+             !getenv("GGML_METAL_EXPERT_ROUTING_OFF");
+-        const bool can_vectorize = can_compact && scale_in_store && props_dev->has_bfloat && ne21 >= 128 &&
++        // Below 128 rows, only the complete chain benefits from packing.
++        // Keep the generic tile shape when the activation escapes.
++        const bool short_chain = down && ne21 < 128 && props_dev->gpu_family == 10 &&
++            !getenv("GGML_METAL_INKLING_V4_OFF") && !getenv("GGML_METAL_INKLING_V17_OFF");
++        const bool can_vectorize = can_compact && scale_in_store && props_dev->has_bfloat && (ne21 >= 128 || short_chain) &&
+             nb01 % 4 == 0 && nb02 % 4 == 0 && !getenv("GGML_METAL_PREFILL_OFF");
+         // The fused SiTU store leaves the full projection unused. Gather only
+         // live routes into its storage, preserving ids for the final scatter.
+@@ -3846,7 +3850,7 @@ int ggml_metal_op_mul_mat_id(ggml_metal_op_t ctx, int idx) {
+         // The chain validates both contiguous weight layouts, the BF16
+         // rounding contract and the private route buffer. The register
+         // kernel uses the same 64-row map for both products.
+-        const bool register_tiles = down && ne21 >= 128 && !getenv("GGML_METAL_INKLING_V17_OFF") &&
++        const bool register_tiles = down && !getenv("GGML_METAL_INKLING_V17_OFF") &&
+             !getenv("GGML_METAL_INKLING_V4_OFF");
+         const bool split_small_tiles = (small && compact) || register_tiles;
+         // The route buffer already has space for the 8-row MMA map.
+diff --git a/tests/test-skippy-prefill-metal.cpp b/tests/test-skippy-prefill-metal.cpp
+index 42362f0c2..20374e88c 100644
+--- a/tests/test-skippy-prefill-metal.cpp
++++ b/tests/test-skippy-prefill-metal.cpp
+@@ -769,11 +769,14 @@ int main() {
+         }
+     }
+     if (!backend || !check_attention(backend.get()) || !check_attention(backend.get(), 512, 513) ||
++            !check_attention(backend.get(), 512, 33, true) ||
+             !check_attention(backend.get(), 1024, 145, true) || !check_attention(backend.get(), 37*64, 227, true) ||
+             !check_attention(backend.get(), 768, 1) || !check_attention(backend.get(), 4096, 1) ||
+             !check_attention(backend.get(), 37*64, 227) ||
+             !check_controller(backend.get(), 1) ||
+             !check_controller_input(backend.get(), 1, false) ||
++            !check_controller_input(backend.get(), 33, false) ||
++            !check_controller_input(backend.get(), 64, true) ||
+             !check_controller_input(backend.get(), 127, false) ||
+             !check_controller_input(backend.get(), 128, false) ||
+             !check_controller_input(backend.get(), 257, false) ||
+@@ -783,6 +786,8 @@ int main() {
+             !check_experts(backend.get(), false, GGML_TYPE_NVFP4, 1) ||
+             !check_q8_projection(backend.get(), 2304, 130, 1) ||
+             !check_q8_projection(backend.get(), 3072, 130, 1) ||
++            !check_q8_projection(backend.get(), 2304, 3072, 33) ||
++            !check_q8_projection(backend.get(), 3072, 2304, 64) ||
+             !check_q8_projection(backend.get(), 2304, 384, 127) ||
+             !check_q8_projection(backend.get(), 2304, 384, 128) ||
+             !check_q8_projection(backend.get(), 2304, 1024, 129) ||
+@@ -791,6 +796,11 @@ int main() {
+             !check_q8_projection(backend.get(), 2304, 3072, 2048) ||
+             !check_experts(backend.get(), true, GGML_TYPE_NVFP4, 257) ||
+             !check_experts(backend.get(), false, GGML_TYPE_NVFP4, 257) ||
++            !check_experts(backend.get(), true, GGML_TYPE_NVFP4, 33, true, false, "GGML_METAL_SHORT_PREFILL_OFF") ||
++            !check_experts(backend.get(), true, GGML_TYPE_NVFP4, 64, true, false, "GGML_METAL_SHORT_PREFILL_OFF", route_pattern::masked) ||
++            !check_experts(backend.get(), true, GGML_TYPE_NVFP4, 127, true, false, "GGML_METAL_SHORT_PREFILL_OFF") ||
++            !check_experts(backend.get(), true, GGML_TYPE_NVFP4, 65, true, true, "GGML_METAL_SHORT_PREFILL_OFF") ||
++            !check_experts(backend.get(), true, GGML_TYPE_Q5_K, 33, false, false, "GGML_METAL_SHORT_PREFILL_OFF") ||
+             !check_experts(backend.get(), true, GGML_TYPE_NVFP4, 128, true, false, "GGML_METAL_INKLING_V16_OFF") ||
+             !check_experts(backend.get(), true, GGML_TYPE_NVFP4, 512, true, false, "GGML_METAL_INKLING_V16_OFF") ||
+             // Exactly 32 or 64 rows per expert leaves one grid empty.
+-- 
+2.54.0 (Apple Git-157)
+

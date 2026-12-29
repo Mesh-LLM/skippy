@@ -1,0 +1,117 @@
+From 172cf3c4014296c657dbb7a80b8c171a5f438211 Mon Sep 17 00:00:00 2001
+From: Skippy CI <ci@skippy.local>
+Date: Thu, 24 Dec 2026 23:15:13 +1300
+Subject: [PATCH] perf(metal): opt into FP32 Inkling projections at 17 to 32
+ rows
+
+Allow the short controller and router to use the split-K FP32
+kernel already used at smaller batch sizes. This keeps the inputs
+in FP32 and can change expert selection, so require an explicit
+GGML_METAL_INKLING_SHORT_F32=1. Leave other shapes, unsupported
+hardware, precision overrides and all defaults untouched.
+
+Compare the new path with double-precision products and exercise
+both row boundaries, BF16 weights and the fallback.
+---
+ ggml/src/ggml-metal/ggml-metal-ops.cpp | 10 +++++++
+ tests/test-skippy-prefill-metal.cpp    | 41 ++++++++++++++++++++++++++
+ 2 files changed, 51 insertions(+)
+
+diff --git a/ggml/src/ggml-metal/ggml-metal-ops.cpp b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+index 1c87ca6df..bbb512b9d 100644
+--- a/ggml/src/ggml-metal/ggml-metal-ops.cpp
++++ b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+@@ -14,6 +14,7 @@
+ #include <algorithm>
+ #include <atomic>
+ #include <cstdlib>
++#include <cstring>
+ #include <limits>
+ #include <cmath>
+ #include <tuple>
+@@ -3572,6 +3573,15 @@ int ggml_metal_op_mul_mat(ggml_metal_op_t ctx, int idx) {
+             ggml_is_matrix(op->src[0]) && ggml_is_matrix(op->src[1]) &&
+             ggml_is_contiguous(op->src[0]) && ggml_is_contiguous(op->src[1]) && ggml_is_contiguous(op) &&
+             ggml_prec_get_src(op, 1) != GGML_PREC_F32 && ggml_prec_get_src(op, 1) != GGML_PREC_BF16;
++        // The short FP32 controller and router both have 64-aligned K
++        // and contiguous matrix operands. Split K as for 3-16 rows only
++        // on request: keeping FP32 inputs changes the reduction result.
++        if (small && narrow && ggml_metal_op_mul_mat_mma_short(op->src[0])) {
++            const char * f32 = getenv("GGML_METAL_INKLING_SHORT_F32");
++            if (f32 && std::strcmp(f32, "1") == 0) {
++                return ggml_metal_op_mul_mat_mma(ctx, idx);
++            }
++        }
+         const bool q8_prompt = props_dev->has_tensor && props_dev->gpu_family == 10 &&
+             ((ne00 == 2304 && (ne01 == 384 || ne01 == 1024 || ne01 == 3072)) || (ne00 == 3072 && ne01 == 2304)) &&
+             (small || ggml_metal_inkling_prefill_batch(ne11)) && ne11 <= 65536 &&
+diff --git a/tests/test-skippy-prefill-metal.cpp b/tests/test-skippy-prefill-metal.cpp
+index 4a8ade064..4f51d850a 100644
+--- a/tests/test-skippy-prefill-metal.cpp
++++ b/tests/test-skippy-prefill-metal.cpp
+@@ -819,6 +819,43 @@ static bool check_projection(ggml_backend_t backend, int inner, int width, int t
+         std::fprintf(stderr, "Metal narrow projection mismatch for %d x %d at %d rows\n", inner, width, tokens);
+         return false;
+     }
++    // The opt-in FP32 path splits K across SIMD groups and changes
++    // rounding. Check the product directly against a double accumulator.
++    ggml_metal_hw_props props = {};
++    if (!ggml_backend_metal_get_hw_props(backend, &props)) {
++        return false;
++    }
++    setenv("GGML_METAL_INKLING_SHORT_F32", "1", 1);
++    ggml_backend_tensor_memset(out, 0xff, 0, ggml_nbytes(out));
++    const auto status = ggml_backend_graph_compute(backend, graph);
++    unsetenv("GGML_METAL_INKLING_SHORT_F32");
++    if (status != GGML_STATUS_SUCCESS) {
++        return false;
++    }
++    ggml_backend_tensor_get(out, result.data(), 0, ggml_nbytes(out));
++    if (type != GGML_TYPE_F32 || tokens <= 16 || tokens > 32 || !props.has_tensor || props.gpu_family != 10 ||
++        getenv("GGML_METAL_SHORT_PREFILL_OFF") || getenv("GGML_METAL_MMA_F32_SHORT_OFF")) {
++        return result == reference;
++    }
++    std::vector<float> weights(ggml_nelements(w)), input(ggml_nelements(x));
++    ggml_backend_tensor_get(w, weights.data(), 0, ggml_nbytes(w));
++    ggml_backend_tensor_get(x, input.data(), 0, ggml_nbytes(x));
++    double error = 0.0, norm = 0.0;
++    for (int i = 0; i < tokens; ++i) {
++        for (int j = 0; j < width; ++j) {
++            double dot = 0.0;
++            for (int k = 0; k < inner; ++k) {
++                dot += double(input[i*inner + k])*weights[j*inner + k];
++            }
++            const double delta = dot - result[i*width + j];
++            error += delta*delta;
++            norm += dot*dot;
++        }
++    }
++    if (!(error <= 1e-10*norm)) {
++        std::fprintf(stderr, "Short FP32 projection mismatch for %d x %d at %d rows\n", inner, width, tokens);
++        return false;
++    }
+     return true;
+ }
+ 
+@@ -1224,6 +1261,7 @@ static bool check_token_cache(ggml_backend_t backend) {
+ }
+ 
+ int main() {
++    unsetenv("GGML_METAL_INKLING_SHORT_F32");
+     ggml_backend_ptr backend(ggml_backend_metal_init());
+     for (int states : {2, 3, 4, 5}) {
+         if (!backend || !check_depth_mix(backend.get(), states, 1, 33, false, true) ||
+@@ -1298,7 +1336,10 @@ int main() {
+             !check_controller_input(backend.get(), 257, false) ||
+             !check_controller_input(backend.get(), 257, true) ||
+             !check_token_cache(backend.get()) ||
++            !check_projection(backend.get(), 4608, 64, 16, GGML_TYPE_F32) ||
+             !check_projection(backend.get(), 4608, 64, 17, GGML_TYPE_F32) ||
++            !check_projection(backend.get(), 4608, 64, 32, GGML_TYPE_F32) ||
++            !check_projection(backend.get(), 2304, 128, 32, GGML_TYPE_F32) ||
+             !check_projection(backend.get(), 2304, 128, 18, GGML_TYPE_F32) ||
+             !check_projection(backend.get(), 2304, 24, 31, GGML_TYPE_BF16) ||
+             !check_projection(backend.get(), 2304, 32, 32, GGML_TYPE_BF16) ||
+-- 
+2.54.0 (Apple Git-157)
+

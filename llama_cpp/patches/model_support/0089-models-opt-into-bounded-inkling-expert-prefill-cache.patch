@@ -1,0 +1,189 @@
+From 267f94bd8aa7342b67314ce80725558dc7188ebd Mon Sep 17 00:00:00 2001
+From: Skippy CI <ci@skippy.local>
+Date: Fri, 25 Dec 2026 04:10:56 +1300
+Subject: [PATCH] perf(models): opt into a bounded cache for Inkling expert
+ prefill
+
+INKLING2_PREFILL_CACHE_MIB sets a per-model weight budget, off by
+default. Build complete pairs for the repeated core first. Preserve
+the original tensors for decode, short prompts and other backends.
+---
+ src/llama-graph.cpp          |  9 ++++
+ src/llama-graph.h            |  1 +
+ src/models/inkling2-loop.cpp | 85 ++++++++++++++++++++++++++++++++++++
+ src/models/models.h          |  3 ++
+ 4 files changed, 98 insertions(+)
+
+diff --git a/src/llama-graph.cpp b/src/llama-graph.cpp
+index 4e116c715..839d38f0a 100644
+--- a/src/llama-graph.cpp
++++ b/src/llama-graph.cpp
+@@ -2611,6 +2611,15 @@ ggml_tensor * llm_graph_context::build_lora_mm_id(
+             ggml_mul_mat_id(ctx0, cached ? moe_cache->get_experts(w) : w, cur_mm, slots);
+     }
+ 
++    // MUL_MAT_ID reserves sources 3 and 4 for scales. Source 5 is an
++    // optional immutable Metal copy, never a substitute for source 0.
++    if (expert_panels && !slots && ids->ne[1] > 32 && res->op == GGML_OP_MUL_MAT_ID && res->src[0] == w) {
++        auto it = expert_panels->find(w);
++        if (it != expert_panels->end()) {
++            res->src[5] = it->second;
++        }
++    }
++
+     if (w->type == GGML_TYPE_NVFP4) {
+         ggml_prec_set_acc(res, GGML_PREC_BF16);
+     }
+diff --git a/src/llama-graph.h b/src/llama-graph.h
+index dd2777f48..d8fd840df 100644
+--- a/src/llama-graph.h
++++ b/src/llama-graph.h
+@@ -1314,6 +1314,7 @@ struct llm_graph_amax_src1 {
+ };
+ 
+ struct llm_graph_context {
++    const std::unordered_map<const ggml_tensor *, ggml_tensor *> * expert_panels = nullptr;
+     const llama_model & model;
+ 
+     const llama_hparams & hparams;
+diff --git a/src/models/inkling2-loop.cpp b/src/models/inkling2-loop.cpp
+index 9728e2a5c..e46b4ffb1 100644
+--- a/src/models/inkling2-loop.cpp
++++ b/src/models/inkling2-loop.cpp
+@@ -5,6 +5,7 @@ void inkling2_ensure_attn_batch(const llama_model_inkling2 & m);
+ void inkling2_ensure_rel_pad(const llama_model_inkling2 & m);
+ void inkling2_ensure_conv_taps(const llama_model_inkling2 & m);
+ 
++#include <charconv>
+ #include <mutex>
+ #include <vector>
+ 
+@@ -95,6 +96,8 @@ void llama_model_inkling2_loop::post_arch_tensors(llama_model_loader &) {
+ }
+ 
+ llama_model_inkling2_loop::~llama_model_inkling2_loop() {
++    if (panels_buf) ggml_backend_buffer_free(panels_buf);
++    if (panels_ctx) ggml_free(panels_ctx);
+     if (rel_copy_buf) ggml_backend_buffer_free(rel_copy_buf);
+     if (rel_copy_ctx) ggml_free(rel_copy_ctx);
+     if (router_buf) ggml_backend_buffer_free(router_buf);
+@@ -163,6 +166,84 @@ static void inkling2_pack_exact(std::vector<inkling2_copy_entry> & entries, ggml
+     LLAMA_LOG_INFO("inkling2: %zu lossless BF16 %s matrices prepared\n", entries.size(), name);
+ }
+ 
++// Cache complete gate/up and down pairs only. The repeated core gets
++// priority since its weights are revisited on every loop pass.
++static void inkling2_prepare_panels(const llama_model_inkling2_loop & m, ggml_backend_dev_t dev) {
++    const char * value = getenv("INKLING2_PREFILL_CACHE_MIB");
++    if (!value || !*value) {
++        return;
++    }
++    size_t mib = 0;
++    const char * end = value + strlen(value);
++    const auto parsed = std::from_chars(value, end, mib);
++    if (parsed.ec != std::errc() || parsed.ptr != end || mib == 0 || mib > SIZE_MAX/(1024*1024)) {
++        return;
++    }
++
++    using pack_fn = bool (*)(ggml_backend_dev_t, const ggml_tensor **, ggml_tensor **, size_t);
++    auto pack = (pack_fn) ggml_backend_reg_get_proc_address(
++        ggml_backend_dev_backend_reg(dev), "ggml_backend_metal_pack_expert_panels");
++    if (!pack || !pack(dev, nullptr, nullptr, 0)) {
++        return;
++    }
++    const int64_t start = ggml_time_us();
++    const size_t budget = mib*1024*1024;
++    size_t used = 0;
++    std::vector<const ggml_tensor *> src;
++    auto eligible = [dev](const ggml_tensor * w, int k) {
++        return w && w->data && w->buffer && !w->view_src && w->type == GGML_TYPE_NVFP4 &&
++            w->ne[0] == k && w->ne[1] == 2304 && w->ne[2] == 128 && w->ne[3] == 1 &&
++            ggml_is_contiguous(w) && ggml_backend_dev_supports_buft(dev, ggml_backend_buffer_get_type(w->buffer));
++    };
++    for (int pass = 0; pass < 2; ++pass) {
++        for (int ip = 0; ip < m.n_phys; ++ip) {
++            const bool core = ip >= int(m.core_start) && ip < int(m.core_end);
++            if (core != (pass == 0)) {
++                continue;
++            }
++            const auto & layer = m.layers[ip];
++            auto * g = layer.ffn_gate_up_exps;
++            auto * d = layer.ffn_down_exps;
++            if (!eligible(g, 2304) || !eligible(d, 1152) || ggml_nbytes(g) + ggml_nbytes(d) > budget - used) {
++                continue;
++            }
++            used += ggml_nbytes(g) + ggml_nbytes(d);
++            src.push_back(g);
++            src.push_back(d);
++        }
++    }
++    if (src.empty()) {
++        return;
++    }
++    auto * ctx = ggml_init({ggml_tensor_overhead()*(src.size() + 2), nullptr, true});
++    if (!ctx) {
++        return;
++    }
++    std::vector<ggml_tensor *> dst;
++    for (auto * w : src) {
++        auto * t = ggml_new_tensor_3d(ctx, GGML_TYPE_I8, 576, 72*w->ne[0]/32, 128);
++        ggml_format_name(t, "panels.%s", w->name);
++        dst.push_back(t);
++    }
++    auto * buf = ggml_backend_alloc_ctx_tensors_from_buft(ctx, ggml_backend_dev_buffer_type(dev));
++    if (!buf || !pack(dev, src.data(), dst.data(), src.size())) {
++        if (buf) {
++            ggml_backend_buffer_free(buf);
++        }
++        ggml_free(ctx);
++        LLAMA_LOG_WARN("inkling2: could not prepare expert panels, using original weights\n");
++        return;
++    }
++    ggml_backend_buffer_set_usage(buf, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
++    m.panels_ctx = ctx;
++    m.panels_buf = buf;
++    for (size_t i = 0; i < src.size(); ++i) {
++        m.panels.emplace(src[i], dst[i]);
++    }
++    LLAMA_LOG_INFO("inkling2: cached %zu expert pairs (%.2f MiB) in %.1f ms\n",
++                   src.size()/2, used/1048576.0, (ggml_time_us() - start)/1000.0);
++}
++
+ // Store only exact BF16 values. Leave the original F32 weights in the graph
+ // so the generic matmul and adapters keep their arithmetic.
+ static void inkling2_compact_controllers(const llama_model_inkling2_loop & m, ggml_backend_dev_t dev) {
+@@ -278,6 +359,7 @@ static void inkling2_ensure_ctrl_gf(const llama_model_inkling2_loop & m) {
+         }
+     }
+     inkling2_compact_controllers(m, dev);
++    inkling2_prepare_panels(m, dev);
+     LLAMA_LOG_INFO("inkling2: batched ctrl gain/forget: %zu weights, %.1f MB in one buffer\n", n_comb, bytes/1024.0/1024.0);
+ }
+ 
+@@ -291,6 +373,9 @@ llama_model_inkling2_loop::graph::graph(const llm_graph_params & params) : llama
+     // Prepare the padded tables before looking for exact copies.
+     inkling2_ensure_rel_pad(m);
+     inkling2_ensure_ctrl_gf(m);
++    if (!m.panels.empty()) {
++        expert_panels = &m.panels;
++    }
+     inkling2_ensure_conv_taps(m);
+     const int start = m.core_start;
+     const int end   = m.core_end;
+diff --git a/src/models/models.h b/src/models/models.h
+index 50192653c..a098a04c5 100644
+--- a/src/models/models.h
++++ b/src/models/models.h
+@@ -2862,6 +2862,9 @@ struct llama_model_inkling2 : public llama_model_base {
+     // Optional copies for prefill attention and decode routing, indexed by physical layer.
+     mutable std::vector<ggml_tensor *> compact_rel;
+     mutable std::vector<ggml_tensor *> compact_router;
++    mutable std::unordered_map<const ggml_tensor *, ggml_tensor *> panels;
++    mutable ggml_context * panels_ctx = nullptr;
++    mutable ggml_backend_buffer_t panels_buf = nullptr;
+ 
+     // wq/attn_rel/attn_sink_proj rows stacked per physical layer (same input): one mm
+     // covers the three projections; filled lazily at first graph build, a null entry
+-- 
+2.54.0 (Apple Git-157)
+
