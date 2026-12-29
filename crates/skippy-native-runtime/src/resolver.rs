@@ -338,8 +338,9 @@ impl NativeRuntimeResolver {
                 )
         });
         if cuda_gpu_coverage(best, &self.profile) == Some(true) && full_coverage_source_obtainable {
-            sourced
-                .retain(|(candidate, _)| cuda_gpu_coverage(candidate, &self.profile) == Some(true));
+            sourced.retain(|(candidate, _)| {
+                cuda_gpu_coverage(candidate, &self.profile) != Some(false)
+            });
         }
         let local = |wanted: fn(&NativeRuntimeSource) -> bool| {
             sourced.iter().position(|(_, source)| wanted(source))
@@ -2348,6 +2349,60 @@ mod tests {
                 url: "https://example.invalid/cuda12.tar.gz".to_string()
             }
         );
+    }
+
+    #[test]
+    fn a_local_non_cuda_runtime_wins_over_an_equally_ranked_full_coverage_download() {
+        let bundle = tempfile::tempdir().unwrap();
+        let cache_root = tempfile::tempdir().unwrap();
+        let mut cpu = artifact(
+            "meshllm-runtime-linux-x86_64-cpu",
+            NativeRuntimeBackend::cpu(),
+        );
+        cpu.rank = 550;
+        write_bundle_runtime(bundle.path(), cpu.clone());
+        let cache = NativeRuntimeCache::new(cache_root.path());
+        cache.install_from_dir(bundle.path()).unwrap();
+
+        let mut host = cuda12_and_13_host();
+        host.cuda
+            .as_mut()
+            .unwrap()
+            .gpu_arches
+            .insert("sm_61".to_string());
+        let mut catalog = cuda12_and_13_catalog(0);
+        catalog.artifacts[0]
+            .backend
+            .cuda
+            .as_mut()
+            .unwrap()
+            .gpu_arches
+            .push("sm_61".to_string());
+
+        let bundled = NativeRuntimeResolver::new(
+            "0.68.0",
+            host.clone(),
+            catalog.clone(),
+            NativeRuntimeCache::new(cache_root.path()),
+        )
+        .with_bundle_dirs(vec![bundle.path().to_path_buf()])
+        .with_skippy_abi_version("0.1.25")
+        .resolve(&RuntimeSelection::Recommended)
+        .unwrap();
+
+        assert_eq!(bundled.selected.id, cpu.id);
+        assert!(matches!(bundled.source, NativeRuntimeSource::Bundle { .. }));
+
+        let installed = NativeRuntimeResolver::new("0.68.0", host, catalog, cache)
+            .with_skippy_abi_version("0.1.25")
+            .resolve(&RuntimeSelection::Recommended)
+            .unwrap();
+
+        assert_eq!(installed.selected.id, cpu.id);
+        assert!(matches!(
+            installed.source,
+            NativeRuntimeSource::Installed { .. }
+        ));
     }
 
     #[test]
