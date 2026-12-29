@@ -73,15 +73,31 @@ impl KvStageIntegration {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut sequences = lock_resident_sequences(&self.resident_sequences);
-        if let Some(existing) = radix.resident_exact(&identity.namespace, tokens) {
-            return Ok(ResidentRecordOutcome::Recorded(resident_record(
-                existing.value,
-                false,
-                radix.stats(),
-                (0, 0),
-            )));
-        }
         let mut evicted = (0_usize, 0_u64);
+        if let Some(existing) = radix.resident_exact(&identity.namespace, tokens) {
+            // Restores refuse a copy that can no longer be opened for a
+            // receipt, so the one this request computed takes its place.
+            let receiptable = runtime.prefix_is_receiptable(existing.value.seq_id, tokens.len());
+            if receiptable
+                || !evict_unreceiptable_resident(
+                    &mut radix,
+                    &mut sequences,
+                    &identity.namespace,
+                    tokens,
+                    existing.value.seq_id,
+                    |seq_id| runtime.drop_resident_prefix_sequence(session_id, seq_id),
+                )?
+            {
+                return Ok(ResidentRecordOutcome::Recorded(resident_record(
+                    existing.value,
+                    false,
+                    radix.stats(),
+                    (0, 0),
+                )));
+            }
+            evicted.0 = evicted.0.saturating_add(1);
+            evicted.1 = evicted.1.saturating_add(existing.value.token_count);
+        }
         // Attention cells are shared; recurrent state is copied. Evict against
         // the measured checkpoint size and reserve host headroom before that
         // copy, rather than relying on a post-allocation size check.
@@ -277,6 +293,25 @@ impl KvStageIntegration {
         );
         Ok(Ok((count, layers)))
     }
+}
+
+fn evict_unreceiptable_resident(
+    radix: &mut skippy_cache::UnifiedRadixCache<RadixResidentEntry, super::super::RadixExactEntry>,
+    sequences: &mut ResidentSequencePool,
+    namespace: &str,
+    tokens: &[i32],
+    seq_id: i32,
+    drop_native: impl FnOnce(i32) -> Result<()>,
+) -> Result<bool> {
+    if radix.evict_resident_candidate(namespace, tokens).is_none() {
+        return Ok(false);
+    }
+    if let Err(error) = drop_native(seq_id) {
+        sequences.quarantine(seq_id)?;
+        return Err(error);
+    }
+    sequences.release(seq_id)?;
+    Ok(true)
 }
 
 fn resident_record(
@@ -762,5 +797,73 @@ mod checkpoint_budget_tests {
                 assert!(radix.release_resident("model", &hit.stored_tokens));
             }
         }
+    }
+
+    #[test]
+    fn unreceiptable_exact_resident_entry_is_evicted_for_replacement() {
+        let (mut radix, mut sequences) = tiered_cache(&[(&[1, 2, 3], 0)]);
+        let seq_id = radix
+            .resident_exact("model", &[1, 2, 3])
+            .unwrap()
+            .value
+            .seq_id;
+        let mut dropped = Vec::new();
+
+        // A pinned unreceiptable entry cannot be evicted yet.
+        let pin = radix
+            .acquire_resident_checkpoint("model", &[1, 2, 3])
+            .unwrap();
+        let evicted = evict_unreceiptable_resident(
+            &mut radix,
+            &mut sequences,
+            "model",
+            &[1, 2, 3],
+            seq_id,
+            |seq| {
+                dropped.push(seq);
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert!(!evicted);
+        assert!(dropped.is_empty());
+        assert!(radix.resident_exact("model", &[1, 2, 3]).is_some());
+        assert!(radix.release_resident("model", &pin.stored_tokens));
+
+        // Once unpinned, an unreceiptable entry is evicted so a fresh copy replaces it.
+        let evicted = evict_unreceiptable_resident(
+            &mut radix,
+            &mut sequences,
+            "model",
+            &[1, 2, 3],
+            seq_id,
+            |seq| {
+                dropped.push(seq);
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert!(evicted);
+        assert_eq!(dropped, [seq_id]);
+        assert!(radix.resident_exact("model", &[1, 2, 3]).is_none());
+        assert_eq!(sequences.stats(), (0, 1, 0));
+    }
+
+    #[test]
+    fn failed_drop_of_unreceiptable_resident_entry_quarantines_its_sequence() {
+        let (mut radix, mut sequences) = tiered_cache(&[(&[4, 5], 0)]);
+        let seq_id = radix.resident_exact("model", &[4, 5]).unwrap().value.seq_id;
+        let err = evict_unreceiptable_resident(
+            &mut radix,
+            &mut sequences,
+            "model",
+            &[4, 5],
+            seq_id,
+            |_| anyhow::bail!("native drop failed"),
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("native drop failed"));
+        assert!(radix.resident_exact("model", &[4, 5]).is_none());
+        assert_eq!(sequences.stats(), (0, 0, 1));
     }
 }
