@@ -211,15 +211,18 @@ def effective_tolerance(noise_config, node, backend, model, point, metric, serie
 def extract_nightly_history(prior_reports):
     """Derive same-host series changes and machine-invariant prior Skippy regressions.
 
-    `prior_reports` is newest-first prior `nightly.json` records.
+    `prior_reports` is newest-first prior `nightly.json` records (with `None` marking a
+    prior run whose report could not be loaded).
     - `series_changes` keys consecutive relative changes by `(lane_id, ran_on, model, server, point, metric)`
-      so absolute levels from two different physical hosts are never mixed into one noise band.
+      using only noise-comparable states (`noise`, `within`, `uncertain`) so absolute levels from
+      different physical hosts and systematic commit regressions/improvements never widen the band.
     - `previous_regressions` keys Skippy `regressed`/`unconfirmed` cells from the immediately preceding
-      nightly by `(lane_id, model, server, point, metric)` because within-run interleaved A/B is
-      machine-invariant.
+      nightly (`prior_reports[0]`) by `(lane_id, model, server, point, metric)` because within-run
+      interleaved A/B is machine-invariant; a `None` gap at index 0 blocks confirmation from older runs.
     """
     series_changes, previous_value = {}, {}
-    for report in reversed(prior_reports[:inference_noise_band.NOISE_RUNS]):
+    valid_reports = [report for report in prior_reports if isinstance(report, dict)]
+    for report in reversed(valid_reports[:inference_noise_band.NOISE_RUNS]):
         for lane in report.get("lanes") or []:
             if lane.get("checks"):
                 continue
@@ -230,10 +233,13 @@ def extract_nightly_history(prior_reports):
                 metric = cell.get("metric")
                 if metric not in HEADLINE:
                     continue
+                key = (lane["id"], ran_on, cell["model"], cell["server"], cell["point"], metric)
+                if cell.get("state") not in ("noise", "within", "uncertain"):
+                    previous_value.pop(key, None)
+                    continue
                 cand = ((cell.get("arms") or {}).get("candidate") or {}).get("median")
                 if not _finite_number(cand) or cand <= 0:
                     continue
-                key = (lane["id"], ran_on, cell["model"], cell["server"], cell["point"], metric)
                 value = Decimal(str(cand))
                 prior = previous_value.get(key)
                 if prior:
@@ -241,8 +247,9 @@ def extract_nightly_history(prior_reports):
                 previous_value[key] = value
 
     previous_regressions = set()
-    if prior_reports:
-        for lane in prior_reports[0].get("lanes") or []:
+    latest = prior_reports[0] if prior_reports else None
+    if isinstance(latest, dict):
+        for lane in latest.get("lanes") or []:
             if lane.get("checks"):
                 continue
             for cell in lane.get("cells") or []:
@@ -294,6 +301,14 @@ def lanes():
                 raise ValueError(f"{name}: an unpinned lane must declare hardware")
             if BACKENDS[backend]["pin_required"]:
                 raise ValueError(f"{name}: backend {backend!r} requires a pinned node or node pool")
+            selector_models = (
+                (BACKENDS[backend].get("selector") or {}).get("accelerator", {}).get("model", {}).get("in")
+            )
+            if selector_models != [hardware]:
+                raise ValueError(
+                    f"{name}: unpinned lane hardware {hardware!r} is not enforced by backend {backend!r}'s "
+                    "selector; specify node or nodes"
+                )
             pool = []
         for item in pool:
             if item in pinned:
@@ -464,7 +479,7 @@ def cells(record, mode, *, noise_config=None, series_changes=None, previous_regr
                          and worse(metric, delta["percent"]) - worse(metric, llama["percent"])
                          <= float(cell_tolerance) * 100)
             owner = "llama.cpp" if inherited else "skippy"
-            if previous_regressions is not None and inference_noise_band.CONFIRM:
+            if owner == "skippy" and previous_regressions is not None and inference_noise_band.CONFIRM:
                 confirmed = (lane_id, row["model"], row["server"], row["point"], metric) in previous_regressions
                 if not confirmed:
                     state = "unconfirmed"

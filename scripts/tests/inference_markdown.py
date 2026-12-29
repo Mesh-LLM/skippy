@@ -173,6 +173,33 @@ class InferenceMarkdownTests(unittest.TestCase):
             "+1.25 pp", r"Change only · value \| &lt;tag&gt;",
         ])
 
+    def test_persisted_promotion_recovers_conservative_promoted_value(self):
+        fp = "f" * 64
+        promoted_run = {
+            "id": "20-1", "profile": "nightly", "source_sha": "b" * 40,
+            "started_at": "2026-12-20T00:00:00Z", "outcome": "passed", "published": True,
+            "configurations": [{
+                "id": "m3-ultra/qwen35-4b", "outcome": "passed", "evidence": None,
+                "metrics": [{
+                    "workload": "c4-short", "metric": "decode_tok_s", "measured": 125.0,
+                    "contract_sha256": fp, "verdict": "improved", "baseline_update": "promoted",
+                    "reference": {"source_sha": "a" * 40, "value": 100.0},
+                }],
+            }],
+        }
+        report = {
+            "schema_version": 1,
+            "runs": [promoted_run],
+            "active_baselines": [{
+                "workload": "c4-short", "configuration": "m3-ultra/qwen35-4b",
+                "metric": "decode_tok_s", "value": 120.0, "source_sha": "b" * 40,
+                "contract_sha256": fp,
+            }],
+        }
+        for rendered in (run_summary(report, "20-1"), dataset_card(report)):
+            self.assertIn("| Promoted | 120 tok/s |", rendered)
+            self.assertNotIn("| Promoted | 125 tok/s |", rendered)
+
     def test_review_examples_match_the_renderer(self):
         for example in sorted(EXAMPLES.glob("*.md")):
             if example.name != "README.md":

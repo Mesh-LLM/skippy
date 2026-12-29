@@ -208,6 +208,16 @@ class FallbackAndMonitorTests(unittest.TestCase):
             m2.stop()
         self.assertEqual(len(calls), 2)
 
+        with patch.object(hr.threading.Thread, "start", side_effect=RuntimeError("no threads")):
+            with hr.HostResourceMonitor(
+                interval=10.0,
+                sampler=lambda: {"captured_at": "t", "cpu": {"util_pct": 10.0}, "memory": {}, "gpu": None},
+            ) as m3:
+                self.assertIsNone(m3._thread)
+            summary = m3.summary()
+        self.assertIsNotNone(summary)
+        self.assertEqual(summary["sample_count"], 2)
+
 
 class NightlyIntegrationTests(unittest.TestCase):
     def _fixture(self):

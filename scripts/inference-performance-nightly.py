@@ -121,9 +121,10 @@ def fetch_prior_reports(current_run_id, run_ids=None):
             print(f"prior nightly history unavailable ({type(error).__name__}): {error}", file=sys.stderr)
             return None
     reports = []
+    loaded = 0
     seen = set()
     for run_id in run_ids:
-        if len(reports) >= inference_noise_band.NOISE_RUNS:
+        if loaded >= inference_noise_band.NOISE_RUNS:
             break
         if isinstance(run_id, bool) or not isinstance(run_id, int) or run_id <= 0:
             continue
@@ -134,8 +135,10 @@ def fetch_prior_reports(current_run_id, run_ids=None):
             payload = fetch_run_report(run_id)
             if payload is not None:
                 reports.append(payload)
+                loaded += 1
         except (OSError, ValueError, KeyError, zipfile.BadZipFile, subprocess.SubprocessError) as error:
             print(f"skipping prior run {run_id}: {error}", file=sys.stderr)
+            reports.append(None)
     return reports
 
 
@@ -188,7 +191,7 @@ def report(root):
         prior_ids = None
     prior_reports = fetch_prior_reports(run_id, run_ids=prior_ids)
     series_changes, previous_regressions = (
-        extract_nightly_history(prior_reports) if prior_reports is not None else (None, None)
+        extract_nightly_history(prior_reports) if prior_reports is not None else (None, set())
     )
     result = night(candidate, baseline, mode, [
         lane_report(lane, found.get(lane["id"]), candidate, baseline, mode,

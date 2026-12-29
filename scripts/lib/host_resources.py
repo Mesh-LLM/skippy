@@ -642,8 +642,13 @@ class HostResourceMonitor:
 
     def start(self):
         self._record("before")
-        self._thread = threading.Thread(target=self._poll, daemon=True)
-        self._thread.start()
+        thread = threading.Thread(target=self._poll, daemon=True)
+        try:
+            thread.start()
+        except RuntimeError:
+            self._thread = None
+        else:
+            self._thread = thread
         return self
 
     def stop(self):

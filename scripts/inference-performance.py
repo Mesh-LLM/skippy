@@ -28,7 +28,7 @@ from lib.inference_checks import ENDPOINT, memory_figures, offload
 from lib.inference_inputs import admit as admit_model
 from lib.inference_inputs import fixture
 from lib.jy_qualification import (CONTROL_ERRORS, ORIGIN, Pilot, PilotHTTPError, book_first_available,
-                                    release_booking, transient)
+                                    find_booking_by_note, release_booking, transient)
 from lib.performance_arms import (build, capabilities, may_reject, require_split_capabilities,
                                     server_args, server_flags, supports)
 from lib.performance_backends import BACKENDS
@@ -206,34 +206,46 @@ def cancel(pilot, ledger, observed=None, evidence=None):
     failures = []
     entries = read_json(ledger)
     for entry in entries:
-        identifier = entry if isinstance(entry, str) else entry.get("id")
-        is_formation = _is_formation(entry)
-        route = "/v1/formations" if is_formation else "/v1/jobs"
-        try:
-            if identifier is None:
-                # JY replays the existing job or formation for a project-scoped idempotency key.
-                recovered = pilot.api("POST", route, {
-                    "spec": entry["spec"], "idempotency_key": entry["idempotency_key"]}, replayable=True)
-                identifier = resource_id(recovered["id"])
-                entry["id"] = identifier
-                save_ledger(ledger, entries)
-            path = f"{route}/{resource_id(identifier)}"
-            resource = pilot.api("GET", path)
-            if resource.get("status") not in TERMINAL:
-                try:
-                    pilot.api("POST", f"{path}/cancel", replayable=True)
-                except PilotHTTPError as error:
-                    if error.status != 409 or "already_terminal" not in str(error):
-                        raise
-                    resource = pilot.api("GET", path)
-            if observed is not None and resource.get("status") in TERMINAL:
-                observed[identifier] = (
-                    _resolve_formation(pilot, identifier, resource, evidence)
-                    if is_formation else resource
-                )
-        except CONTROLLER_ERRORS as error:
-            failures.append(f"{identifier or entry.get('idempotency_key')}: {error}")
+        is_booking_only = isinstance(entry, dict) and entry.get("kind") == "booking"
+        if not is_booking_only:
+            identifier = entry if isinstance(entry, str) else entry.get("id")
+            is_formation = _is_formation(entry)
+            route = "/v1/formations" if is_formation else "/v1/jobs"
+            try:
+                if identifier is None:
+                    # JY replays the existing job or formation for a project-scoped idempotency key.
+                    recovered = pilot.api("POST", route, {
+                        "spec": entry["spec"], "idempotency_key": entry["idempotency_key"]}, replayable=True)
+                    identifier = resource_id(recovered["id"])
+                    entry["id"] = identifier
+                    save_ledger(ledger, entries)
+                path = f"{route}/{resource_id(identifier)}"
+                resource = pilot.api("GET", path)
+                if resource.get("status") not in TERMINAL:
+                    try:
+                        pilot.api("POST", f"{path}/cancel", replayable=True)
+                    except PilotHTTPError as error:
+                        if error.status != 409 or "already_terminal" not in str(error):
+                            raise
+                        resource = pilot.api("GET", path)
+                if observed is not None and resource.get("status") in TERMINAL:
+                    observed[identifier] = (
+                        _resolve_formation(pilot, identifier, resource, evidence)
+                        if is_formation else resource
+                    )
+            except CONTROLLER_ERRORS as error:
+                failures.append(f"{identifier or entry.get('idempotency_key')}: {error}")
         booking_id = entry.get("booking_id") if isinstance(entry, dict) else None
+        booking_note = entry.get("booking_note") if isinstance(entry, dict) else None
+        if not booking_id and booking_note:
+            try:
+                recovered = find_booking_by_note(pilot, booking_note)
+                if recovered is not None:
+                    booking_id = recovered[1]
+                    entry["booking_id"] = booking_id
+                    save_ledger(ledger, entries)
+            except CONTROLLER_ERRORS as error:
+                failures.append(f"booking {booking_note}: {error}")
         if booking_id:
             try:
                 release_booking(pilot, booking_id)
@@ -361,12 +373,15 @@ def dispatch(evidence):
     deadline = time.monotonic() + 20700
     finished_by_id, polling_error = {}, None
     bookings = []
+    booking_release_errors = []
     try:
         for job in plan["jobs"]:
             kind = job.get("kind", "job")
             route = "/v1/formations" if kind == "formation" else "/v1/jobs"
             spec = job["spec"]
             booking_id = None
+            booking_note = None
+            pending_booking = None
             if book and kind != "formation":
                 target = spec.get("target") or {}
                 pool = target.get("nodes") or []
@@ -374,19 +389,29 @@ def dispatch(evidence):
                 budget = spec.get("budget") or {}
                 raw_duration_s = int(budget.get("max_duration_s", 18000)) + int(budget.get("grace_s", 300))
                 duration_s = max(300, min(86400, raw_duration_s))
-                note = f'skippy-inference-performance-{run}-{job["label"]}'
-                if len(pool) == 1 and book_fallback_similar and selector:
-                    booked_node, booking_id = book_first_available(
-                        pilot, duration_s=duration_s, note=note,
-                        selector=selector, prefer_node=prefer_node or pool[0], require_available=True)
-                elif pool:
-                    booked_node, booking_id = book_first_available(
-                        pilot, nodes=pool, selector=selector, duration_s=duration_s, note=note,
-                        prefer_node=prefer_node, require_available=True)
-                elif selector:
-                    booked_node, booking_id = book_first_available(
-                        pilot, selector=selector, duration_s=duration_s, note=note,
-                        prefer_node=prefer_node, require_available=True)
+                booking_note = f'skippy-inference-performance-{run}-{job["label"]}'
+                if pool or selector:
+                    pending_booking = {"kind": "booking", "booking_note": booking_note}
+                    submissions.append(pending_booking)
+                    save_ledger(ledger, submissions)
+                try:
+                    if len(pool) == 1 and book_fallback_similar and selector:
+                        booked_node, booking_id = book_first_available(
+                            pilot, duration_s=duration_s, note=booking_note,
+                            selector=selector, prefer_node=prefer_node or pool[0], require_available=True)
+                    elif pool:
+                        booked_node, booking_id = book_first_available(
+                            pilot, nodes=pool, selector=selector, duration_s=duration_s, note=booking_note,
+                            prefer_node=prefer_node, require_available=True)
+                    elif selector:
+                        booked_node, booking_id = book_first_available(
+                            pilot, selector=selector, duration_s=duration_s, note=booking_note,
+                            prefer_node=prefer_node, require_available=True)
+                except RuntimeError:
+                    if pending_booking is not None and pending_booking in submissions:
+                        submissions.remove(pending_booking)
+                        save_ledger(ledger, submissions)
+                    raise
                 if booking_id is not None:
                     bookings.append(booking_id)
                     spec = {**spec, "target": {**target, "nodes": [booked_node]}}
@@ -394,9 +419,14 @@ def dispatch(evidence):
                      "id": None}
             if booking_id is not None:
                 entry["booking_id"] = booking_id
+            if booking_note is not None and booking_id is not None:
+                entry["booking_note"] = booking_note
             if kind == "formation":
                 entry["kind"] = "formation"
-            submissions.append(entry)
+            if pending_booking is not None and pending_booking in submissions:
+                submissions[submissions.index(pending_booking)] = entry
+            else:
+                submissions.append(entry)
             save_ledger(ledger, submissions)
             created = pilot.api("POST", route, {key: entry[key] for key in ("spec", "idempotency_key")},
                                 replayable=True)
@@ -432,7 +462,9 @@ def dispatch(evidence):
                 print(f"Could not read ledger during cleanup: {cleanup}", file=sys.stderr)
             else:
                 for entry in submissions:
-                    if entry["id"] is None and entry["idempotency_key"] in recovered_by_key:
+                    if entry.get("kind") == "booking":
+                        continue
+                    if entry.get("id") is None and entry.get("idempotency_key") in recovered_by_key:
                         entry["id"] = recovered_by_key[entry["idempotency_key"]]
         polling_error = error
     finally:
@@ -442,12 +474,15 @@ def dispatch(evidence):
                 release_booking(pilot, booking_id)
             except CONTROLLER_ERRORS as cleanup:
                 print(f"Could not release booking {booking_id}: {cleanup}", file=sys.stderr)
+                booking_release_errors.append(f"booking {booking_id}: release failed: {cleanup}")
             except KeyboardInterrupt as interrupt:
                 deferred_interrupt = interrupt
         if deferred_interrupt is not None and polling_error is None:
             raise deferred_interrupt
     reports, failures = [], []
     for entry, spec in zip(submissions, plan["jobs"]):
+        if entry.get("kind") == "booking":
+            continue
         identifier = entry.get("id")
         job = finished_by_id.get(identifier) if identifier else None
         if job is None:
@@ -478,6 +513,7 @@ def dispatch(evidence):
             failures.append(f'{spec["label"]}: collection failed: {error}')
     if polling_error is not None:
         failures.append(f"Controller interrupted: {polling_error}")
+    failures.extend(booking_release_errors)
     report = off_main(plan.get("pull_requests", {}), plan.get("branches")) + "\n".join(reports)
     if failures:
         report += "\n## Incomplete jobs or evidence\n\n" + "\n".join("- " + error for error in failures) + "\n"

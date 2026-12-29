@@ -250,6 +250,30 @@ def book_machine(pilot, node, duration_s, note=None, *, require_available=False)
     return pilot.api("POST", "/v1/bookings", body)
 
 
+def _parse_booking_pair(record):
+    booked_node = record.get("node") if isinstance(record, dict) else None
+    booking_id = record.get("id") if isinstance(record, dict) else None
+    if not isinstance(booked_node, str) or not BOOKING_NODE.fullmatch(booked_node):
+        raise ValueError(f"JY booking response missing valid node: {booked_node!r}")
+    if not isinstance(booking_id, str) or not BOOKING_ID.fullmatch(booking_id):
+        raise ValueError(f"JY booking response missing valid id for {booked_node!r}")
+    return booked_node, booking_id
+
+
+def find_booking_by_note(pilot, note):
+    """Look up an active JY booking matching `note` via GET /v1/bookings, or return None."""
+    if not isinstance(note, str) or not note.strip() or len(note) > MAX_BOOKING_NOTE_LEN:
+        raise ValueError("booking note must be a non-empty string of at most 500 characters")
+    listing = pilot.api("GET", "/v1/bookings")
+    items = listing.get("bookings") if isinstance(listing, dict) else None
+    if not isinstance(items, list):
+        return None
+    for item in items:
+        if isinstance(item, dict) and item.get("note") == note:
+            return _parse_booking_pair(item)
+    return None
+
+
 def book_first_available(pilot, nodes=None, duration_s=None, note=None, *,
                          selector=None, prefer_node=None, require_available=True):
     """Reserve one available JY node atomically via POST /v1/bookings, returning (node, booking_id)."""
@@ -293,14 +317,24 @@ def book_first_available(pilot, nodes=None, duration_s=None, note=None, *,
         if error.status in (404, 409):
             target = ", ".join(candidates) if candidates else "selector"
             raise RuntimeError(f"no node available to book ({target}): {error}") from None
+        if note is not None and transient(error):
+            try:
+                recovered = find_booking_by_note(pilot, note)
+            except CONTROL_ERRORS:
+                recovered = None
+            if recovered is not None:
+                return recovered
         raise
-    booked_node = created.get("node") if isinstance(created, dict) else None
-    booking_id = created.get("id") if isinstance(created, dict) else None
-    if not isinstance(booked_node, str) or not BOOKING_NODE.fullmatch(booked_node):
-        raise ValueError(f"JY booking response missing valid node: {booked_node!r}")
-    if not isinstance(booking_id, str) or not BOOKING_ID.fullmatch(booking_id):
-        raise ValueError(f"JY booking response missing valid id for {booked_node!r}")
-    return booked_node, booking_id
+    except CONTROL_ERRORS:
+        if note is not None:
+            try:
+                recovered = find_booking_by_note(pilot, note)
+            except CONTROL_ERRORS:
+                recovered = None
+            if recovered is not None:
+                return recovered
+        raise
+    return _parse_booking_pair(created)
 
 
 def release_booking(pilot, booking_id):

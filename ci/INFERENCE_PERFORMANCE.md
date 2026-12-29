@@ -59,11 +59,11 @@ successful nightly measured, with `llama-server` at each one's pin, by calling
 
 A lane is one model on either a single pinned `"node"`, an ordered `"nodes"` pool of
 interchangeable hosts (dispatched as one `node_pool: true` JY job with `num_nodes: 1`), or an
-unpinned `"node": null` target guarded by `"hardware"` (such as `"Apple M5 Pro"` or
-`"NVIDIA GB10"`). Any lane may also declare `"hardware"` as an explicit audit guard, and no
-hostname may appear in more than one lane's pinned `node`/`nodes` so two lanes never contend for
-the same host inside a single controller's deadline. A lane can name its `servers` and add a
-`trace` pass; `rounds` is shared by all of them.
+unpinned `"node": null` target whose `"hardware"` is already enforced by the backend's JY selector
+(such as `"NVIDIA GB10"` on `cuda`). Any lane may also declare `"hardware"` as an explicit audit
+guard, and no hostname may appear in more than one lane's pinned `node`/`nodes` so two lanes never
+contend for the same host inside a single controller's deadline. A lane can name its `servers` and
+add a `trace` pass; `rounds` is shared by all of them.
 
 | night | baseline | measured |
 |---|---|---|

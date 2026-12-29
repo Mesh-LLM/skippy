@@ -721,6 +721,119 @@ class ControllerTests(unittest.TestCase):
         self.assertIn("BOOK: ${{ inputs.book }}", perf_wf)
         self.assertIn("book: ${{ inputs.book || false }}", nightly_wf)
 
+    def test_booking_release_failure_still_collects_evidence_and_raises(self):
+        dispatch = self.functions["dispatch"]
+        work = self.root / "release-fail"
+        work.mkdir()
+        write_json(work / "plan.json", {
+            "pull_requests": {},
+            "jobs": [{
+                "label": "pool",
+                "spec": {
+                    "target": {"executor": "lab", "num_nodes": 1, "nodes": ["macmini-a", "macmini-b"]},
+                    "budget": {"max_duration_s": 18000, "grace_s": 300},
+                },
+            }],
+        })
+        pilot = Mock()
+        pilot.api.side_effect = [
+            {"id": "bkg_leak", "node": "macmini-a"},
+            {"id": "job_ok", "status": "queued"},
+            TimeoutError("release timed out"),
+        ]
+        with (patch.dict(dispatch.__globals__, Pilot=lambda: pilot,
+                         wait=Mock(return_value={"id": "job_ok", "status": "succeeded"}),
+                         collect=Mock(return_value="collected-ok")),
+              patch.dict("os.environ", {"BOOK": "true"})):
+            with self.assertRaisesRegex(RuntimeError, "bkg_leak"):
+                dispatch(work)
+        summary = (work / "summary.md").read_text(encoding="utf-8")
+        self.assertIn("collected-ok", summary)
+        self.assertIn("booking bkg_leak: release failed", summary)
+
+    def test_booking_response_timeout_reconciles_by_note_in_dispatch_and_cancel(self):
+        dispatch, cancel = self.functions["dispatch"], self.functions["cancel"]
+        # Case 1: POST /v1/bookings times out after JY created the booking; GET /v1/bookings recovers it.
+        work1 = self.root / "book-recover"
+        work1.mkdir()
+        write_json(work1 / "plan.json", {
+            "pull_requests": {},
+            "jobs": [{
+                "label": "pool",
+                "spec": {
+                    "target": {"executor": "lab", "num_nodes": 1, "nodes": ["macmini-a", "macmini-b"]},
+                    "budget": {"max_duration_s": 18000, "grace_s": 300},
+                },
+            }],
+        })
+        pilot1 = Mock()
+        pilot1.api.side_effect = [
+            TimeoutError("POST timed out"),
+            {"bookings": [{"id": "bkg_rec", "node": "macmini-b",
+                           "note": "skippy-inference-performance-local-1-pool"}]},
+            {"id": "job_rec", "status": "queued"},
+            {},
+        ]
+        with (patch.dict(dispatch.__globals__, Pilot=lambda: pilot1,
+                         wait=Mock(return_value={"id": "job_rec", "status": "succeeded"}),
+                         collect=Mock(return_value="ok")),
+              patch.dict("os.environ", {"BOOK": "true"})):
+            dispatch(work1)
+        self.assertEqual(pilot1.api.call_args_list[1].args, ("GET", "/v1/bookings"))
+        self.assertEqual(pilot1.api.call_args_list[2].args[2]["spec"]["target"]["nodes"], ["macmini-b"])
+        self.assertEqual(pilot1.api.call_args_list[3].args, ("DELETE", "/v1/bookings/bkg_rec"))
+
+        # Case 2: Both POST and immediate GET fail; ledger retains pending booking_note for cancel() to release.
+        work2 = self.root / "book-cancel-recover"
+        work2.mkdir()
+        write_json(work2 / "plan.json", {
+            "pull_requests": {},
+            "jobs": [{
+                "label": "pool",
+                "spec": {
+                    "target": {"executor": "lab", "num_nodes": 1, "nodes": ["macmini-a"]},
+                    "budget": {"max_duration_s": 18000, "grace_s": 300},
+                },
+            }],
+        })
+        pilot2 = Mock()
+        pilot2.api.side_effect = [
+            TimeoutError("POST timed out"),
+            TimeoutError("GET timed out during dispatch"),
+            {"bookings": [{"id": "bkg_late", "node": "macmini-a",
+                           "note": "skippy-inference-performance-local-1-pool"}]},
+            {},
+        ]
+        with (patch.dict(dispatch.__globals__, Pilot=lambda: pilot2),
+              patch.dict("os.environ", {"BOOK": "true"})):
+            with self.assertRaises(TimeoutError):
+                dispatch(work2)
+        # No spurious POST /v1/jobs was ever attempted; cancel() reconciled and deleted bkg_late.
+        methods_paths = [(call.args[0], call.args[1]) for call in pilot2.api.call_args_list]
+        self.assertEqual(methods_paths, [
+            ("POST", "/v1/bookings"),
+            ("GET", "/v1/bookings"),
+            ("GET", "/v1/bookings"),
+            ("DELETE", "/v1/bookings/bkg_late"),
+        ])
+        ledger_entries = read_json(work2 / "jobs.json")
+        self.assertEqual(ledger_entries[0]["booking_id"], "bkg_late")
+
+        # Standalone cancel() also releases a pending booking without submitting any job.
+        cancel_pilot = Mock()
+        cancel_pilot.api.side_effect = [
+            {"bookings": [{"id": "bkg_retry", "node": "macmini-a",
+                           "note": "skippy-inference-performance-local-1-pool"}]},
+            {},
+        ]
+        write_json(work2 / "jobs.json", [{"kind": "booking",
+                                          "booking_note": "skippy-inference-performance-local-1-pool"}])
+        cancel(cancel_pilot, work2 / "jobs.json")
+        self.assertEqual([(c.args[0], c.args[1]) for c in cancel_pilot.api.call_args_list], [
+            ("GET", "/v1/bookings"),
+            ("DELETE", "/v1/bookings/bkg_retry"),
+        ])
+
 
 if __name__ == "__main__":
     unittest.main()
