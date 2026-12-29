@@ -75,6 +75,7 @@ impl SchedulerWorker {
                     return true;
                 }
                 let limits = self.batch_limits();
+                let _turn = self.local_execution.turn();
                 let _ = step_prefix_capture(
                     self.step_planner.as_mut(),
                     &mut runtime,
@@ -89,6 +90,7 @@ impl SchedulerWorker {
     fn advance_prefix_capture(&mut self) -> Option<CaptureStepOutcome> {
         let mut runtime = try_lock_runtime(&self.runtime)?;
         let limits = self.batch_limits();
+        let _turn = self.local_execution.turn();
         step_prefix_capture(
             self.step_planner.as_mut(),
             &mut runtime,
