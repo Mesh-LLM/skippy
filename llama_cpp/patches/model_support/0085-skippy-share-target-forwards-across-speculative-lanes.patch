@@ -962,7 +962,7 @@ index 36a9b54c4aa1fc7aaed7015c935a515aeda2515c..e715b53485953bd862190c7e5e09610c
      return 0;
  }
 diff --git a/src/skippy/tests/verify_rollback.cpp b/src/skippy/tests/verify_rollback.cpp
-index e8f6f777fe2fdc338a23c56d970316f63534f542..7e604c2b9b25c42b1734c74754e256cccb0f762c 100644
+index 0fb7db9be266d9468721ca3907ca3827e101cfd0..1a210831c8b52c2335b103cceaef5cb10d24bb42 100644
 --- a/src/skippy/tests/verify_rollback.cpp
 +++ b/src/skippy/tests/verify_rollback.cpp
 @@ -20,6 +20,10 @@
@@ -976,7 +976,7 @@ index e8f6f777fe2fdc338a23c56d970316f63534f542..7e604c2b9b25c42b1734c74754e256cc
  
  #include "llama-context.h"
  #include "llama-kv-cache-iswa.h"
-@@ -43,6 +47,7 @@ constexpr size_t WINDOW = 5;
+@@ -46,6 +50,7 @@ constexpr size_t WINDOW = 5;
  constexpr size_t GENERATED = 48;
  // Proposal index rejected in successive windows; -1 accepts every row.
  constexpr int REJECTIONS[] = {-1, 0, 3, 1, -1, 2};
@@ -984,9 +984,9 @@ index e8f6f777fe2fdc338a23c56d970316f63534f542..7e604c2b9b25c42b1734c74754e256cc
  
  void ok(skippy_status status, skippy_error * error) {
      if (status != SKIPPY_STATUS_OK) {
-@@ -54,7 +59,8 @@ void ok(skippy_status status, skippy_error * error) {
- 
- skippy_model * open(const char * path, uint32_t rollback_tokens, int32_t swa_full, int32_t lanes = 1) {
+@@ -58,7 +63,8 @@ void ok(skippy_status status, skippy_error * error) {
+ skippy_status try_open(const char * path, uint32_t rollback_tokens, int32_t swa_full, int32_t lanes,
+         skippy_model ** model, skippy_error ** error) {
      auto config = skippy_runtime_config_default();
 -    config.selected_backend_device = "CPU";
 +    config.selected_backend_device = test_device;
@@ -994,7 +994,7 @@ index e8f6f777fe2fdc338a23c56d970316f63534f542..7e604c2b9b25c42b1734c74754e256cc
      config.ctx_size = 256;
      config.recurrent_rollback_tokens = rollback_tokens;
      config.swa_full = swa_full;
-@@ -73,6 +79,7 @@ skippy_session * create(skippy_model * model) {
+@@ -81,6 +87,7 @@ skippy_session * create(skippy_model * model) {
  }
  
  void prefill(skippy_session * session, const std::vector<llama_token> & tokens) {
@@ -1002,7 +1002,7 @@ index e8f6f777fe2fdc338a23c56d970316f63534f542..7e604c2b9b25c42b1734c74754e256cc
      size_t bytes = 0;
      skippy_error * error = nullptr;
      ok(skippy_prefill_chunk(session, tokens.data(), tokens.size(), nullptr, 0, nullptr, 0, &bytes, &error), error);
-@@ -124,12 +131,12 @@ struct Reference {
+@@ -132,12 +139,12 @@ struct Reference {
      }
  };
  
@@ -1018,7 +1018,7 @@ index e8f6f777fe2fdc338a23c56d970316f63534f542..7e604c2b9b25c42b1734c74754e256cc
      while (result.tokens.size() < generated) {
          current = decode(session, current);
          result.tokens.push_back(current);
-@@ -789,9 +796,386 @@ void release(skippy_model * model) {
+@@ -876,9 +883,386 @@ void release(skippy_model * model) {
      ok(skippy_model_free(model, &error), error);
  }
  
@@ -1405,10 +1405,10 @@ index e8f6f777fe2fdc338a23c56d970316f63534f542..7e604c2b9b25c42b1734c74754e256cc
      // `sliding-window`: the fixture's attention slides over a windowed SWA
      // cache, so no window may roll back in place and every one takes a host
      // checkpoint.
-@@ -838,6 +1222,12 @@ int main(int argc, char ** argv) {
-         speculate_pipelined(shallow, shallow_reference);
+@@ -931,6 +1315,12 @@ int main(int argc, char ** argv) {
      }
      release(shallow);
+     depth_must_cover_the_plan(argv[1], deep_reference, swa_full, deep_rollback);
 +    if (!native_rollback) {
 +        speculate_shared(argv[1], WINDOW + 2);
 +        speculate_shared(argv[1], 1);
