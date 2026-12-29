@@ -66,6 +66,21 @@ pub(super) struct DispatchedEmbeddedStage {
     forward_receipt: Option<AsyncForwardReceipt>,
 }
 
+pub(in crate::frontend) struct EmbeddedStageChannel<'a> {
+    pub(in crate::frontend) downstream: &'a mut TcpStream,
+    pub(in crate::frontend) prediction_return: Option<&'a PredictionReturnReceiver>,
+}
+
+impl EmbeddedStageChannel<'_> {
+    #[must_use]
+    pub(in crate::frontend) fn reborrow(&mut self) -> EmbeddedStageChannel<'_> {
+        EmbeddedStageChannel {
+            downstream: self.downstream,
+            prediction_return: self.prediction_return,
+        }
+    }
+}
+
 impl StageOpenAiBackend {
     pub(super) fn retire_verify_window(
         &self,
@@ -152,7 +167,7 @@ impl StageOpenAiBackend {
     pub(super) fn execute_embedded_stage_message(
         &self,
         request: &EmbeddedStageZeroGeneration<'_>,
-        downstream: &mut TcpStream,
+        channel: EmbeddedStageChannel<'_>,
         session_key: &str,
         message: &StageWireMessage,
         token_ids: &[i32],
@@ -160,13 +175,19 @@ impl StageOpenAiBackend {
     ) -> InferenceResult<EmbeddedStageExecution> {
         let dispatched = self.dispatch_embedded_stage_message(
             request,
-            downstream,
+            channel.downstream,
             session_key,
             message,
             token_ids,
             None,
         )?;
-        self.complete_dispatched_stage_message(request, downstream, dispatched, expected_reply)
+        self.complete_dispatched_stage_message(
+            request,
+            channel.downstream,
+            channel.prediction_return,
+            dispatched,
+            expected_reply,
+        )
     }
 
     pub(super) fn dispatch_embedded_stage_message(
@@ -338,12 +359,14 @@ impl StageOpenAiBackend {
         &self,
         request: &EmbeddedStageZeroGeneration<'_>,
         downstream: &mut TcpStream,
+        prediction_return: Option<&PredictionReturnReceiver>,
         dispatched: DispatchedEmbeddedStage,
         expected_reply: WireReplyKind,
     ) -> InferenceResult<EmbeddedStageExecution> {
         self.complete_dispatched_stage_message_with_return(
             request,
             downstream,
+            prediction_return,
             dispatched,
             expected_reply,
             false,
@@ -354,12 +377,14 @@ impl StageOpenAiBackend {
         &self,
         request: &EmbeddedStageZeroGeneration<'_>,
         downstream: &mut TcpStream,
+        prediction_return: Option<&PredictionReturnReceiver>,
         dispatched: DispatchedEmbeddedStage,
         expected_reply: WireReplyKind,
     ) -> InferenceResult<EmbeddedStageExecution> {
         self.complete_dispatched_stage_message_with_return(
             request,
             downstream,
+            prediction_return,
             dispatched,
             expected_reply,
             true,
@@ -370,6 +395,7 @@ impl StageOpenAiBackend {
         &self,
         request: &EmbeddedStageZeroGeneration<'_>,
         downstream: &mut TcpStream,
+        prediction_return: Option<&PredictionReturnReceiver>,
         mut dispatched: DispatchedEmbeddedStage,
         expected_reply: WireReplyKind,
         require_direct_return: bool,
@@ -381,14 +407,14 @@ impl StageOpenAiBackend {
         let wait_timer = PhaseTimer::start();
         let reply = if require_direct_return {
             receive_direct_prediction_return(
-                request.prediction_return.as_ref(),
+                prediction_return,
                 expected_reply,
                 request.cancellation,
             )?
         } else {
             receive_embedded_stage_reply(
                 downstream,
-                request.prediction_return.as_ref(),
+                prediction_return,
                 expected_reply,
                 request.cancellation,
             )?
@@ -542,7 +568,8 @@ fn poll_direct_or_downstream_reply_with_timeouts(
     reply_timeout: Duration,
     cancellation: Option<&CancellationToken>,
 ) -> InferenceResult<StageReply> {
-    let mut timeout_restore = DirectReturnFallbackTimeout::install(downstream, peek_timeout)?;
+    let downstream: &TcpStream = downstream;
+    let mut timeout_restore: Option<DirectReturnFallbackTimeout<'_>> = None;
     let started = Instant::now();
     let timeout_error = || {
         InferenceError::backend(format!(
@@ -580,9 +607,15 @@ fn poll_direct_or_downstream_reply_with_timeouts(
         if remaining.is_zero() {
             break Err(timeout_error());
         }
-        downstream
-            .set_read_timeout(Some(remaining.min(peek_timeout)))
-            .map_err(openai_io_error)?;
+        let peek_budget = remaining.min(peek_timeout);
+        if let Some(restore) = timeout_restore.as_mut() {
+            restore.set_peek_timeout(peek_budget)?;
+        } else {
+            timeout_restore = Some(DirectReturnFallbackTimeout::install(
+                downstream,
+                peek_budget,
+            )?);
+        }
         if downstream_reply_available(downstream)? {
             // `peek` only proves that the first byte has arrived. Tunnelled
             // replies may be fragmented, so decode the complete frame under
@@ -602,7 +635,9 @@ fn poll_direct_or_downstream_reply_with_timeouts(
             );
         }
     };
-    timeout_restore.restore()?;
+    if let Some(mut timeout_restore) = timeout_restore {
+        timeout_restore.restore()?;
+    }
     result
 }
 
@@ -635,9 +670,7 @@ fn poll_downstream_reply_with_timeouts(
         if remaining.is_zero() {
             break Err(timeout_error());
         }
-        downstream
-            .set_read_timeout(Some(remaining.min(slice)))
-            .map_err(openai_io_error)?;
+        timeout_restore.set_peek_timeout(remaining.min(slice))?;
         if downstream_reply_available(downstream)? {
             // The first byte is here; decode the whole frame under what is
             // left of the deadline, since a reply may arrive fragmented.
@@ -768,6 +801,7 @@ const DIRECT_RETURN_PEEK_TIMEOUT: Duration = Duration::from_millis(1);
 struct DirectReturnFallbackTimeout<'a> {
     downstream: &'a TcpStream,
     previous_timeout: Option<Duration>,
+    current_timeout: Duration,
     restored: bool,
 }
 
@@ -783,8 +817,19 @@ impl<'a> DirectReturnFallbackTimeout<'a> {
         Ok(Self {
             downstream,
             previous_timeout,
+            current_timeout: peek_timeout,
             restored: false,
         })
+    }
+
+    fn set_peek_timeout(&mut self, peek_timeout: Duration) -> InferenceResult<()> {
+        if self.current_timeout != peek_timeout {
+            self.downstream
+                .set_read_timeout(Some(peek_timeout))
+                .map_err(openai_io_error)?;
+            self.current_timeout = peek_timeout;
+        }
+        Ok(())
     }
 
     fn restore(&mut self) -> InferenceResult<()> {
@@ -821,7 +866,6 @@ fn receive_downstream_stage_reply_one_of(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::binary_transport::PredictionReturnHub;
     use skippy_protocol::binary::StageStateHeader;
     use std::net::TcpListener;
     use std::sync::Arc;
@@ -851,8 +895,15 @@ mod tests {
     ) -> WireReplyKind {
         let request_id = 17;
         let session_id = 23;
-        let hub = Arc::new(PredictionReturnHub::default());
-        let receiver = hub.register(request_id, session_id).unwrap();
+        let listener =
+            crate::binary_transport::PredictionReturnListener::start_unlistening().unwrap();
+        let hub = listener.hub();
+        let receiver = hub
+            .register(crate::binary_transport::PredictionReturnKey::new(
+                crate::binary_transport::RequestId::new(request_id),
+                crate::binary_transport::WireSessionId::new(session_id),
+            ))
+            .unwrap();
         let (mut direct_client, direct_server) = tcp_pair();
         let hub_thread = {
             let hub = hub.clone();
@@ -1007,15 +1058,25 @@ mod tests {
         const WIDE_FALLBACK_POLL: Duration = Duration::from_millis(1000);
         let request_id = 71;
         let session_id = 73;
-        let hub = Arc::new(PredictionReturnHub::default());
-        let receiver = hub.register(request_id, session_id).unwrap();
+        let listener =
+            crate::binary_transport::PredictionReturnListener::start_unlistening().unwrap();
+        let hub = listener.hub();
+        let mut receiver = hub
+            .register(crate::binary_transport::PredictionReturnKey::new(
+                crate::binary_transport::RequestId::new(request_id),
+                crate::binary_transport::WireSessionId::new(session_id),
+            ))
+            .unwrap();
         let (mut downstream, _peer) = connected_stream_pair();
 
         // Feed replies through the real return-stream reader: the sink writer
         // half sends framed replies, the attached reader delivers them to the
         // hub channel the wait blocks on.
         let (sink_writer, sink_reader) = connected_stream_pair();
-        receiver.attach_opened_stream(sink_reader);
+        assert_eq!(
+            receiver.attach_opened_stream(sink_reader),
+            crate::binary_transport::SpeculativeStreamAttachment::Attached
+        );
         let sink_writer = Arc::new(std::sync::Mutex::new(sink_writer));
 
         let mut max_wake_ms = 0.0_f64;
@@ -1109,8 +1170,15 @@ mod tests {
     /// A cancelled request stops waiting for a stage that will never reply.
     #[test]
     fn cancelled_request_stops_waiting_for_a_stage_reply() {
-        let hub = Arc::new(PredictionReturnHub::default());
-        let receiver = hub.register(91, 93).unwrap();
+        let listener =
+            crate::binary_transport::PredictionReturnListener::start_unlistening().unwrap();
+        let hub = listener.hub();
+        let receiver = hub
+            .register(crate::binary_transport::PredictionReturnKey::new(
+                crate::binary_transport::RequestId::new(91),
+                crate::binary_transport::WireSessionId::new(93),
+            ))
+            .unwrap();
         // The peer stays open and silent, like a stage whose node is gone
         // but whose connection has not been torn down yet.
         let (mut downstream, _peer) = connected_stream_pair();
@@ -1157,8 +1225,15 @@ mod tests {
         // peek by the remaining budget keeps the whole wait near REPLY_TIMEOUT.
         const SHORT_FALLBACK_POLL: Duration = Duration::from_millis(10);
         const WIDE_PEEK_POLL: Duration = Duration::from_secs(2);
-        let hub = Arc::new(PredictionReturnHub::default());
-        let receiver = hub.register(81, 83).unwrap();
+        let listener =
+            crate::binary_transport::PredictionReturnListener::start_unlistening().unwrap();
+        let hub = listener.hub();
+        let receiver = hub
+            .register(crate::binary_transport::PredictionReturnKey::new(
+                crate::binary_transport::RequestId::new(81),
+                crate::binary_transport::WireSessionId::new(83),
+            ))
+            .unwrap();
         let (mut downstream, _peer) = connected_stream_pair();
 
         let started = Instant::now();
@@ -1190,8 +1265,15 @@ mod tests {
 
         let request_id = 91;
         let session_id = 92;
-        let hub = Arc::new(PredictionReturnHub::default());
-        let receiver = hub.register(request_id, session_id).unwrap();
+        let listener =
+            crate::binary_transport::PredictionReturnListener::start_unlistening().unwrap();
+        let hub = listener.hub();
+        let receiver = hub
+            .register(crate::binary_transport::PredictionReturnKey::new(
+                crate::binary_transport::RequestId::new(request_id),
+                crate::binary_transport::WireSessionId::new(session_id),
+            ))
+            .unwrap();
         let (mut downstream, mut downstream_peer) = connected_stream_pair();
         let mut bytes = Vec::new();
         skippy_protocol::binary::send_reply_message(
@@ -1435,5 +1517,87 @@ mod tests {
             "reply wait took {elapsed:?} with a {REPLY_TIMEOUT:?} deadline; the slice is not bounded by the remaining budget"
         );
         assert_eq!(downstream.read_timeout().unwrap(), None);
+    }
+
+    #[test]
+    fn direct_return_fast_path_leaves_downstream_timeout_untouched_while_fallback_restores_it() {
+        let listener =
+            crate::binary_transport::PredictionReturnListener::start_unlistening().unwrap();
+        let hub = listener.hub();
+        let key = crate::binary_transport::PredictionReturnKey::new(
+            crate::binary_transport::RequestId::new(91),
+            crate::binary_transport::WireSessionId::new(92),
+        );
+        let receiver = hub.register(key).unwrap();
+        let (mut direct_client, direct_server) = tcp_pair();
+        let hub_thread = {
+            let hub = hub.clone();
+            std::thread::spawn(move || {
+                hub.handle_return_connection(
+                    StageWireMessage {
+                        kind: WireMessageKind::PredictionReturnOpen,
+                        pos_start: 0,
+                        token_count: 0,
+                        state: StageStateHeader::new(WireMessageKind::PredictionReturnOpen),
+                        request_id: 91,
+                        session_id: 92,
+                        sampling: None,
+                        chat_sampling_metadata: None,
+                        tokens: Vec::new(),
+                        positions: Vec::new(),
+                        activation: Vec::new(),
+                        readout_tokens: Vec::new(),
+                        raw_bytes: Vec::new(),
+                        trace_context: None,
+                    },
+                    direct_server,
+                )
+            })
+        };
+        skippy_protocol::binary::send_reply_predicted_with_stats(
+            &mut direct_client,
+            314,
+            StageReplyStats::default(),
+        )
+        .unwrap();
+
+        let (mut downstream, mut downstream_peer) = connected_stream_pair();
+        let steady_timeout = Duration::from_secs(17);
+        downstream.set_read_timeout(Some(steady_timeout)).unwrap();
+
+        let fast_reply = poll_direct_or_downstream_reply_with_timeouts(
+            &mut downstream,
+            &receiver,
+            &[WireReplyKind::PredictedToken],
+            Duration::from_millis(200),
+            Duration::from_millis(1),
+            Duration::from_secs(2),
+            None,
+        )
+        .unwrap();
+        assert_eq!(fast_reply.predicted, 314);
+        assert_eq!(downstream.read_timeout().unwrap(), Some(steady_timeout));
+
+        skippy_protocol::binary::send_reply_predicted_with_stats(
+            &mut downstream_peer,
+            271,
+            StageReplyStats::default(),
+        )
+        .unwrap();
+        let fallback_reply = poll_direct_or_downstream_reply_with_timeouts(
+            &mut downstream,
+            &receiver,
+            &[WireReplyKind::PredictedToken],
+            Duration::from_millis(5),
+            Duration::from_millis(1),
+            Duration::from_secs(2),
+            None,
+        )
+        .unwrap();
+        assert_eq!(fallback_reply.predicted, 271);
+        assert_eq!(downstream.read_timeout().unwrap(), Some(steady_timeout));
+
+        drop(direct_client);
+        hub_thread.join().unwrap().unwrap();
     }
 }

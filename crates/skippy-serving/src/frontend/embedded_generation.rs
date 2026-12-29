@@ -57,9 +57,12 @@ use lifecycle::{
     DirectPredictionReturnPath, EmbeddedDecodeSummary, PipelinedCompositeWindow,
     begin_generation_lifecycle, can_seed_pipeline, compose_target_predictions,
     decode_uses_context_sideband, finish_generation_lifecycle, lifecycle_on_token,
-    mark_epoch_stale, pipelined_window_layout, prepare_direct_prediction_return,
-    queued_active_tokens, refill_pipeline_ngram_candidates, speculation_after_prefix_restore,
-    stale_window_id_range,
+    mark_epoch_stale, pipelined_window_layout, queued_active_tokens,
+    refill_pipeline_ngram_candidates, speculation_after_prefix_restore, stale_window_id_range,
+};
+pub(in crate::frontend) use lifecycle::{
+    PredictionReturnAttempt, ScopedPredictionReturn, begin_prediction_return_attempt,
+    register_scoped_prediction_return,
 };
 use serde_json::json;
 use skippy_inference_api::{InferenceError, InferenceResult};
@@ -91,33 +94,40 @@ impl StageOpenAiBackend {
 
         let wire_sampling = wire_sampling_config(request.sampling);
         let session_key = request.ids.session_id.to_string();
-        let lane_pool = request.lane_pool.as_ref().ok_or_else(|| {
+        let lane_pool = request.lane_pool.clone().ok_or_else(|| {
             InferenceError::backend("embedded stage 0 has no downstream lane pool")
         })?;
         let mut lane = lane_pool.checkout(request.ids)?;
-        let direct_prediction_return = prepare_direct_prediction_return(&request);
         let mut cache_stats = GenerationCacheStats::default();
         let mut lifecycle = begin_generation_lifecycle(self, &request);
         let mut progress = GenerationProgress::default();
 
         let result = (|| {
-            let mut on_token = lifecycle_on_token(&mut lifecycle, &request, on_token);
-            let downstream = &mut lane.stream;
+            let (lane_scope, downstream) = lane.split_mut();
             let Some(prefill_phase::CompletedPrefill {
                 token_count: prefill_token_count,
                 chain_cache_restored: prefill_chain_cache_restored,
                 mut fused_first_decode,
+                prediction_return_attempt,
             }) = (prefill_phase::EmbeddedPrefill {
                 backend: self,
                 request: &request,
                 session_key: &session_key,
-                lane_pool,
+                lane_pool: &lane_pool,
                 wire_sampling: &wire_sampling,
+                lane_scope,
             })
             .run(downstream, &mut cache_stats, &mut progress.cancelled)?
             else {
                 return Ok(());
             };
+            let direct_prediction_return = prediction_return_attempt
+                .as_ref()
+                .map(|attempt| attempt.path);
+            let prediction_return = prediction_return_attempt
+                .as_ref()
+                .map(|attempt| &attempt.receiver);
+            let mut on_token = lifecycle_on_token(&mut lifecycle, &request, on_token);
 
             progress.prefill_completed = true;
             decode::run_embedded_decode(
@@ -125,6 +135,7 @@ impl StageOpenAiBackend {
                 decode::EmbeddedDecodeInput {
                     request: &request,
                     downstream,
+                    prediction_return,
                     session_key: &session_key,
                     wire_sampling: &wire_sampling,
                     prefill_token_count,

@@ -1112,17 +1112,12 @@ fn lane_checkout_connect_failure_emits_connect_event() {
         crate::telemetry::TelemetryLevel::Summary,
     );
 
-    let pool = crate::frontend::generation::PersistentStageLanePool {
-        config: config.clone(),
-        timeout_secs: 1,
+    let pool = crate::frontend::generation::PersistentStageLanePool::empty_for_test(
+        config.clone(),
+        1,
+        1,
         telemetry,
-        lanes: std::sync::Mutex::new(Vec::new()),
-        prefill_transport: std::sync::Mutex::new(
-            crate::frontend::generation::PrefillTransportEstimate::default(),
-        ),
-        next_lane_id: std::sync::atomic::AtomicU64::new(0),
-        capacity: 1,
-    };
+    );
 
     let result = pool.checkout(&ids);
 
@@ -1131,7 +1126,7 @@ fn lane_checkout_connect_failure_emits_connect_event() {
     let error = match result {
         Ok(lane) => panic!(
             "checkout must fail against the refused endpoint, got lane {}",
-            lane.id
+            lane.serial()
         ),
         Err(error) => error,
     };

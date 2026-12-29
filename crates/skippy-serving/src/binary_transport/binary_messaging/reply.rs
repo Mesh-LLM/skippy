@@ -1,6 +1,6 @@
 use crate::binary_transport::direct_return;
 use crate::binary_transport::direct_return::{
-    PredictionReturnKey, PredictionReturnSinks, SessionReturnChannels,
+    FinalStageReturnChannels, PredictionReturnKey, PredictionReturnSinks,
 };
 use anyhow::Context;
 use anyhow::Result;
@@ -37,25 +37,20 @@ pub(super) fn drain_deferred_prefill_replies(
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(in crate::binary_transport) fn configure_prediction_return_stream(
     config: &StageConfig,
     topology: Option<&StageTopology>,
-    request_id: u64,
-    session_id: u64,
+    key: PredictionReturnKey,
     downstream_connect_timeout_secs: u64,
-    prediction_return_sinks: &PredictionReturnSinks,
-    return_channels: &mut SessionReturnChannels<'_>,
+    return_channels: &mut FinalStageReturnChannels<'_>,
 ) {
-    let key = PredictionReturnKey::new(request_id, session_id);
     if return_channels.contains(key) {
         return;
     }
     // Stage 0's speculative upstream open only targets its direct downstream
     // (stage 1); later final stages skip the 250 ms wait and dial back directly.
     if config.stage_index == 1
-        && let Some(stream) =
-            take_prediction_return_sink(prediction_return_sinks, request_id, session_id)
+        && let Some(stream) = take_prediction_return_sink(return_channels.pending_sinks(), key)
     {
         return_channels.insert(key, stream);
         return;
@@ -64,8 +59,7 @@ pub(in crate::binary_transport) fn configure_prediction_return_stream(
     match direct_return::open_prediction_return_stream(
         config,
         topology,
-        request_id,
-        session_id,
+        key,
         downstream_connect_timeout_secs,
     ) {
         Ok(stream) => {
@@ -81,10 +75,9 @@ pub(in crate::binary_transport) fn configure_prediction_return_stream(
 
 fn take_prediction_return_sink(
     sinks: &PredictionReturnSinks,
-    request_id: u64,
-    session_id: u64,
+    key: PredictionReturnKey,
 ) -> Option<TcpStream> {
-    match sinks.take_wait(request_id, session_id, Duration::from_millis(250)) {
+    match sinks.take_wait(key, Duration::from_millis(250)) {
         Ok(Some(stream)) => {
             tracing::debug!("direct prediction return using upstream-opened sink");
             Some(stream)
@@ -101,6 +94,7 @@ pub(super) fn send_stage_reply(stream: &mut TcpStream, reply: StageReply) -> Res
     send_reply_message(stream, &reply).context("send stage reply")
 }
 
+#[must_use]
 pub(super) fn reply_window_for_message(
     message: &skippy_protocol::binary::StageWireMessage,
 ) -> StageReplyWindow {
@@ -118,6 +112,7 @@ pub(super) fn reply_window_for_message(
 /// merged upstream. A stage without cache integration returns neutral stats;
 /// after an upstream stage restored successfully, that neutral response means
 /// the chain is incomplete and must be reported as a miss.
+#[must_use]
 pub(super) fn normalize_downstream_prefix_restore_reply(
     kind: WireMessageKind,
     stats: &mut StageReplyStats,
@@ -206,16 +201,20 @@ mod tests {
             stage_index: 2,
             ..StageConfig::default()
         };
-        let sinks = PredictionReturnSinks::default();
-        let mut return_channels = SessionReturnChannels::new(Some(&sinks));
+        let (sinks, _drive) = PredictionReturnSinks::channel_for_test();
+        let mut return_channels = FinalStageReturnChannels::new(&sinks);
         let started = std::time::Instant::now();
+        let key = PredictionReturnKey::new(
+            crate::binary_transport::RequestId::new(11),
+            crate::binary_transport::WireSessionId::new(13),
+        );
 
-        configure_prediction_return_stream(&config, None, 11, 13, 1, &sinks, &mut return_channels);
+        configure_prediction_return_stream(&config, None, key, 1, &mut return_channels);
 
         assert!(
             started.elapsed() < Duration::from_millis(100),
             "stage_index >= 2 must skip the 250 ms take_wait"
         );
-        assert!(!return_channels.contains(PredictionReturnKey::new(11, 13)));
+        assert!(!return_channels.contains(key));
     }
 }

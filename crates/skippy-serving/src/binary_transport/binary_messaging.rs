@@ -26,7 +26,9 @@ use super::stage_execution::{
 };
 use super::{
     WireCondition,
-    direct_return::{PredictionReturnHub, PredictionReturnSinks},
+    direct_return::{
+        PredictionReturnHub, PredictionReturnListener, PredictionReturnSinks, SinkRendezvousDrive,
+    },
     options::BinaryStageOptions,
     preconnect::{PreconnectDrive, WarmDownstreamSlot},
     stage_drive::{ActiveDrive, DrainDrive},
@@ -463,6 +465,7 @@ struct PreparedBinaryStage {
     listener: TcpListener,
     handler: Arc<BinaryConnectionHandler>,
     frontend_launch: public_frontend::PublicFrontendLaunch,
+    sink_drive: Option<SinkRendezvousDrive>,
 }
 
 struct StageShutdownGuard {
@@ -510,12 +513,14 @@ async fn run_binary_stage(
         listener,
         handler,
         frontend_launch,
+        sink_drive,
     } = prepared?;
     let _stage_guard = StageShutdownGuard {
         handler: Arc::clone(&handler),
     };
     if shutdown_fired {
         frontend_shutdown_cancel.cancel();
+        ActiveDrive::stop(sink_drive).await;
         handler.prediction_return_role.shutdown();
         return Ok(());
     }
@@ -529,8 +534,11 @@ async fn run_binary_stage(
             shutdown.as_mut(),
             &stage_shutdown_cancel,
             &frontend_shutdown_cancel,
-            &mut frontend_task,
-            &mut frontend_exit,
+            AcceptFrontend {
+                task: &mut frontend_task,
+                exit: &mut frontend_exit,
+            },
+            sink_drive,
         )
         .await;
     stage_shutdown_cancel.cancel();
@@ -668,7 +676,7 @@ fn prepare_binary_stage(
     )
     .map_err(|error| anyhow!("create binary iteration scheduler: {error}"))?;
     let kv = select_binary_stage_kv(&config, &runtime, l3_manager.clone(), &telemetry)?;
-    let prediction_return_role = PredictionReturnRole::for_stage(&config);
+    let (prediction_return_role, sink_drive) = PredictionReturnRole::for_stage(&config)?;
     // Connections may outnumber native lanes. Reserve each logical session
     // globally before its first runtime operation, without holding the runtime
     // lock while another connection finishes and releases its lane.
@@ -738,6 +746,7 @@ fn prepare_binary_stage(
         listener,
         handler,
         frontend_launch,
+        sink_drive,
     })
 }
 
@@ -840,27 +849,28 @@ fn prewarm_binary_stage(
 }
 
 pub(crate) enum PredictionReturnRole {
-    Driver(Arc<PredictionReturnHub>),
+    Driver(PredictionReturnListener),
     Intermediate,
     FinalStage(PredictionReturnSinks),
 }
 
 impl PredictionReturnRole {
-    #[must_use]
-    pub(crate) fn for_stage(config: &StageConfig) -> Self {
+    pub(crate) fn for_stage(config: &StageConfig) -> Result<(Self, Option<SinkRendezvousDrive>)> {
         if config.stage_index == 0 {
-            Self::Driver(Arc::new(PredictionReturnHub::default()))
+            let listener = PredictionReturnListener::start_unlistening()?;
+            Ok((Self::Driver(listener), None))
         } else if config.downstream.is_some() {
-            Self::Intermediate
+            Ok((Self::Intermediate, None))
         } else {
-            Self::FinalStage(PredictionReturnSinks::default())
+            let (sinks, drive) = PredictionReturnSinks::channel();
+            Ok((Self::FinalStage(sinks), Some(drive)))
         }
     }
 
     #[must_use]
     pub(crate) fn driver_hub(&self) -> Option<Arc<PredictionReturnHub>> {
         match self {
-            Self::Driver(hub) => Some(hub.clone()),
+            Self::Driver(listener) => Some(listener.hub()),
             Self::Intermediate | Self::FinalStage(_) => None,
         }
     }
@@ -873,9 +883,17 @@ impl PredictionReturnRole {
         }
     }
 
+    #[must_use]
+    pub(crate) fn stage_return_egress(
+        &self,
+        config: &StageConfig,
+    ) -> super::direct_return::StageReturnEgress<'_> {
+        super::direct_return::StageReturnEgress::for_stage(config, self.final_stage_sinks())
+    }
+
     pub(crate) fn shutdown(&self) {
-        if let Self::Driver(hub) = self {
-            hub.shutdown();
+        if let Self::Driver(listener) = self {
+            listener.hub().shutdown();
         }
     }
 
@@ -885,7 +903,9 @@ impl PredictionReturnRole {
         upstream: TcpStream,
     ) -> Result<()> {
         match self {
-            Self::Driver(hub) => hub.handle_return_connection(first_message, upstream),
+            Self::Driver(listener) => listener
+                .hub()
+                .handle_return_connection(first_message, upstream),
             Self::Intermediate => {
                 let _ = upstream.shutdown(std::net::Shutdown::Both);
                 Ok(())
@@ -925,6 +945,11 @@ async fn wait_embedded_frontend(frontend_task: &mut Option<EmbeddedFrontendTask>
     }
 }
 
+struct AcceptFrontend<'a> {
+    task: &'a mut Option<EmbeddedFrontendTask>,
+    exit: &'a mut Option<Result<()>>,
+}
+
 impl BinaryConnectionHandler {
     async fn accept<F>(
         self: &Arc<Self>,
@@ -932,8 +957,8 @@ impl BinaryConnectionHandler {
         shutdown: Pin<&mut F>,
         stage_shutdown: &StickyCancel,
         frontend_shutdown: &StickyCancel,
-        frontend_task: &mut Option<EmbeddedFrontendTask>,
-        frontend_exit: &mut Option<Result<()>>,
+        frontend: AcceptFrontend<'_>,
+        sink_drive: Option<SinkRendezvousDrive>,
     ) -> Result<()>
     where
         F: Future<Output = ()>,
@@ -944,9 +969,9 @@ impl BinaryConnectionHandler {
                 &listener,
                 shutdown,
                 frontend_shutdown,
-                frontend_task,
-                frontend_exit,
+                frontend,
                 &mut connection_workers,
+                sink_drive,
             )
             .await;
         stage_shutdown.cancel();
@@ -959,24 +984,29 @@ impl BinaryConnectionHandler {
         listener: &tokio::net::TcpListener,
         mut shutdown: Pin<&mut F>,
         frontend_shutdown: &StickyCancel,
-        frontend_task: &mut Option<EmbeddedFrontendTask>,
-        frontend_exit: &mut Option<Result<()>>,
+        frontend: AcceptFrontend<'_>,
         connection_workers: &mut ConnectionWorkers,
+        sink_drive: Option<SinkRendezvousDrive>,
     ) -> Result<()>
     where
         F: Future<Output = ()>,
     {
+        let AcceptFrontend {
+            task: frontend_task,
+            exit: frontend_exit,
+        } = frontend;
         // Each accepted connection gets a dedicated worker task plus a reader
         // thread; admit them against a bounded permit so one peer cannot
         // exhaust the process. Covers the main and the prediction-return
         // connections of every in-flight request, plus headroom.
         let connection_limit = 2 * self.max_inflight.max(1) + 8;
         let mut connection_admission = ConnectionAdmission::new(connection_limit);
-        let mut drivers = PreconnectDrive::new(
+        let preconnect = PreconnectDrive::new(
             warm_downstream_preconnect_policy(),
             &self.config,
             Arc::clone(&self.warm_downstream),
         );
+        let mut drivers = (preconnect, sink_drive);
         loop {
             tokio::select! {
                 biased;
@@ -1234,7 +1264,7 @@ impl BinaryConnectionHandler {
             *downstream_connect_timeout_secs,
             *native_mtp_enabled,
             *last_stage_decode_batch,
-            prediction_return_role.final_stage_sinks(),
+            prediction_return_role.stage_return_egress(config),
             session_ownership.clone(),
             task_control.clone(),
             first_message,
@@ -1551,7 +1581,8 @@ mod shutdown_tests {
             }),
             ..skippy_protocol::StageConfig::default()
         };
-        let role = super::PredictionReturnRole::for_stage(&config);
+        let (role, sink_drive) = super::PredictionReturnRole::for_stage(&config).unwrap();
+        assert!(sink_drive.is_none());
         assert!(role.driver_hub().is_none());
         assert!(role.final_stage_sinks().is_none());
 
@@ -1599,9 +1630,49 @@ mod shutdown_tests {
             ..skippy_protocol::StageConfig::default()
         };
 
-        let stage0_role = super::PredictionReturnRole::for_stage(&stage0_config);
-        let stage1_role = super::PredictionReturnRole::for_stage(&stage1_config);
-        let stage2_role = super::PredictionReturnRole::for_stage(&stage2_config);
+        let (stage0_role, stage0_drive) =
+            super::PredictionReturnRole::for_stage(&stage0_config).unwrap();
+        let (stage1_role, stage1_drive) =
+            super::PredictionReturnRole::for_stage(&stage1_config).unwrap();
+        let (stage2_role, stage2_drive) =
+            super::PredictionReturnRole::for_stage(&stage2_config).unwrap();
+        assert!(stage0_drive.is_none());
+        assert!(stage1_drive.is_none());
+        let mut stage2_drive = stage2_drive.expect("stage 2 owns sink rendezvous drive");
+        let stage2_shutdown = crate::binary_transport::StickyCancel::new();
+        let mut stage2_shutdown_watch = stage2_shutdown.subscribe();
+        let stage2_driver_thread = thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            runtime.block_on(async move {
+                loop {
+                    tokio::select! {
+                        biased;
+                        () = stage2_shutdown_watch.wait() => break,
+                        () = super::ActiveDrive::step_active(&mut stage2_drive) => {}
+                    }
+                }
+                super::DrainDrive::stop(stage2_drive).await;
+            });
+        });
+        struct Stage2DriveStop {
+            cancel: crate::binary_transport::StickyCancel,
+            thread: Option<std::thread::JoinHandle<()>>,
+        }
+        impl Drop for Stage2DriveStop {
+            fn drop(&mut self) {
+                self.cancel.cancel();
+                if let Some(thread) = self.thread.take() {
+                    let _ = thread.join();
+                }
+            }
+        }
+        let _stage2_guard = Stage2DriveStop {
+            cancel: stage2_shutdown,
+            thread: Some(stage2_driver_thread),
+        };
         let hub = stage0_role.driver_hub().expect("stage 0 owns hub");
         assert!(stage1_role.final_stage_sinks().is_none());
         let stage2_sinks = stage2_role
@@ -1621,10 +1692,15 @@ mod shutdown_tests {
         // 65 failed/disconnected requests speculatively targeting stage 1 must
         // neither fill a sink table on stage 1 nor leak into stage 2.
         for i in 1_u64..=65 {
-            let receiver = hub.register(i, i).unwrap();
+            let mut receiver = hub
+                .register(crate::binary_transport::PredictionReturnKey::new(
+                    crate::binary_transport::RequestId::new(i),
+                    crate::binary_transport::WireSessionId::new(i),
+                ))
+                .unwrap();
             let spec_client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
             let (spec_server, _) = listener.accept().unwrap();
-            receiver.attach_opened_stream(spec_client);
+            let _ = receiver.attach_opened_stream(spec_client);
             stage1_role
                 .handle_prediction_return_open(make_open(i, i), spec_server)
                 .unwrap();
@@ -1634,17 +1710,21 @@ mod shutdown_tests {
         // Subsequent requests on the same 3-stage pipeline still succeed via
         // stage 2's reverse-connected return stream without stage-1 poisoning.
         for i in 66_u64..=70 {
-            let receiver = hub.register(i, i).unwrap();
+            let key = crate::binary_transport::PredictionReturnKey::new(
+                crate::binary_transport::RequestId::new(i),
+                crate::binary_transport::WireSessionId::new(i),
+            );
+            let mut receiver = hub.register(key).unwrap();
             let spec_client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
             let (spec_server, _) = listener.accept().unwrap();
-            receiver.attach_opened_stream(spec_client);
+            let _ = receiver.attach_opened_stream(spec_client);
             stage1_role
                 .handle_prediction_return_open(make_open(i, i), spec_server)
                 .unwrap();
 
             assert!(
                 stage2_sinks
-                    .take_wait(i, i, Duration::from_millis(1))
+                    .take_wait(key, Duration::from_millis(1))
                     .unwrap()
                     .is_none()
             );

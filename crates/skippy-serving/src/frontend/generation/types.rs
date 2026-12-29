@@ -1,5 +1,4 @@
 use crate::binary_transport::PredictionReturnHub;
-use crate::binary_transport::PredictionReturnReceiver;
 use crate::binary_transport::WireCondition;
 use crate::frontend::GenerationLifecycleConfig;
 use crate::frontend::GenerationReceiptConfig;
@@ -247,7 +246,7 @@ pub(in crate::frontend) struct EmbeddedStageZeroGeneration<'a> {
     pub(in crate::frontend) downstream_wire_condition: WireCondition,
     pub(in crate::frontend) prefill_reply_credit_limit: usize,
     pub(in crate::frontend) lane_pool: Option<Arc<PersistentStageLanePool>>,
-    pub(in crate::frontend) prediction_return: Option<PredictionReturnReceiver>,
+    pub(in crate::frontend) prediction_returns: Option<&'a Arc<PredictionReturnHub>>,
     pub(in crate::frontend) upstream_return_target:
         crate::binary_transport::direct_return::UpstreamReturnTarget,
     pub(in crate::frontend) draft: Option<Arc<Mutex<DraftRunner>>>,
@@ -436,7 +435,7 @@ pub(in crate::frontend) struct SplitMultimodalGeneration<'a> {
     pub(in crate::frontend) activation_width: i32,
     pub(in crate::frontend) downstream_wire_condition: WireCondition,
     pub(in crate::frontend) lane_pool: Arc<PersistentStageLanePool>,
-    pub(in crate::frontend) prediction_return: Option<PredictionReturnReceiver>,
+    pub(in crate::frontend) prediction_returns: Option<&'a Arc<PredictionReturnHub>>,
     pub(in crate::frontend) emulation_active: bool,
 }
 

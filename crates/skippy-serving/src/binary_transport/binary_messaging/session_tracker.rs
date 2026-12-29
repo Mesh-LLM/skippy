@@ -1,7 +1,7 @@
 use super::telemetry::insert_runtime_session_stats;
 use crate::{
     binary_transport::{
-        binary_kv::take_shared_prefill_tokens, direct_return::SessionReturnChannels,
+        WireSessionId, binary_kv::take_shared_prefill_tokens, direct_return::StageReturnEgress,
     },
     frontend::iteration_scheduler::IterationScheduler,
     kv_integration::KvStageIntegration,
@@ -260,7 +260,7 @@ pub(super) struct ConnectionSessionTracker {
     pub(super) connection_id: u64,
     ownership: Arc<ConnectionSessionOwnership>,
     active: BTreeMap<String, SessionLease>,
-    return_session_ids: BTreeMap<String, u64>,
+    return_session_ids: BTreeMap<String, WireSessionId>,
 }
 
 impl ConnectionSessionTracker {
@@ -275,13 +275,17 @@ impl ConnectionSessionTracker {
 
     #[cfg(test)]
     pub(super) fn touch(&mut self, session_key: &str) -> Result<()> {
-        self.touch_with_return_session_id(session_key, session_key.parse::<u64>().ok(), || false)
+        self.touch_with_return_session_id(
+            session_key,
+            session_key.parse::<u64>().ok().map(WireSessionId::new),
+            || false,
+        )
     }
 
     pub(super) fn touch_wire_session_interruptible(
         &mut self,
         session_key: &str,
-        wire_session_id: u64,
+        wire_session_id: WireSessionId,
         cancelled: impl Fn() -> bool,
     ) -> Result<()> {
         self.touch_with_return_session_id(session_key, Some(wire_session_id), cancelled)
@@ -290,7 +294,7 @@ impl ConnectionSessionTracker {
     fn touch_with_return_session_id(
         &mut self,
         session_key: &str,
-        return_session_id: Option<u64>,
+        return_session_id: Option<WireSessionId>,
         cancelled: impl Fn() -> bool,
     ) -> Result<()> {
         if self.active.contains_key(session_key) {
@@ -316,19 +320,19 @@ impl ConnectionSessionTracker {
     pub(super) fn finish_stopped(
         &mut self,
         session_key: &str,
-        return_channels: &mut SessionReturnChannels<'_>,
+        return_egress: &mut StageReturnEgress<'_>,
     ) {
         self.active.remove(session_key);
-        self.release_session_return_channels(session_key, return_channels);
+        self.release_session_return_channels(session_key, return_egress);
     }
 
     fn release_session_return_channels(
         &mut self,
         session_key: &str,
-        return_channels: &mut SessionReturnChannels<'_>,
+        return_egress: &mut StageReturnEgress<'_>,
     ) {
         if let Some(session_id) = self.return_session_ids.remove(session_key) {
-            return_channels.release_session(session_id);
+            return_egress.release_session(session_id);
         }
     }
 
@@ -365,14 +369,14 @@ pub(super) fn release_tracked_connection_sessions(
     kv: Option<&Arc<KvStageIntegration>>,
     telemetry: &Telemetry,
     session_tracker: &mut ConnectionSessionTracker,
-    return_channels: &mut SessionReturnChannels<'_>,
+    return_egress: &mut StageReturnEgress<'_>,
 ) -> Result<()> {
     let orphaned = session_tracker.drain();
     if orphaned.is_empty() {
         return Ok(());
     }
     for session_key in orphaned.keys() {
-        session_tracker.release_session_return_channels(session_key, return_channels);
+        session_tracker.release_session_return_channels(session_key, return_egress);
     }
     let orphaned_count = orphaned.len();
     let accumulated = kv.map(|kv| kv.split_prefill_tokens.clone());
