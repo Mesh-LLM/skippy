@@ -7,7 +7,7 @@ use std::{
 };
 
 use crate::adapters::pixels::{inverted_padded_gray, resize_gray_triangle};
-use crate::ane_scheduler::{AneModelKey, AneScheduler, AneWorkload};
+use crate::ane_scheduler::{AneModelKey, AneScheduler, AneWorkload, ProgramResidency};
 use crate::execution::Graph as Session;
 use anyhow::{Context, Result, bail};
 use image::GrayImage;
@@ -140,7 +140,11 @@ impl Recognizers {
             AneWorkload::OcrLineBatch,
             &costs,
             max_workers,
-            !parallel.workers.is_empty(),
+            if parallel.workers.is_empty() {
+                ProgramResidency::Cold
+            } else {
+                ProgramResidency::Warm
+            },
         );
         let workers = batches.len();
         if workers <= 1 {
