@@ -36,6 +36,8 @@ pub(super) struct HuggingFaceSourceFiles {
     pub files: Vec<SkippyPackageSourceFile>,
     pub identity_sha256: String,
     pub verified_fingerprint: Option<Vec<crate::source_registry::VerifiedFileFingerprint>>,
+    /// Whether a digest comes from reading a local file, not from the Hub.
+    pub hashed_locally: bool,
 }
 
 #[derive(Serialize)]
@@ -175,6 +177,7 @@ pub(super) fn huggingface_source_files(
         files,
         identity_sha256,
         verified_fingerprint,
+        hashed_locally: matches!(hub, Hub::Unreachable),
     })
 }
 

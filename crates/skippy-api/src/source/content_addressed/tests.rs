@@ -1,4 +1,5 @@
 use super::*;
+use crate::source_registry::VerifiedIdentityProof;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -52,14 +53,14 @@ fn hugging_face_identity_is_stable_across_local_cache_paths() {
         vec![source_file(first_path)],
         None,
         Some(identity_sha256.clone()),
-        true,
+        Some(VerifiedIdentityProof::ImmutableSourceMetadata),
     )
     .unwrap();
     let second = super::super::synthetic_gguf_package_from_source_files(
         vec![source_file(second_path)],
         None,
         Some(identity_sha256),
-        true,
+        Some(VerifiedIdentityProof::ImmutableSourceMetadata),
     )
     .unwrap();
 
@@ -237,6 +238,45 @@ fn unlinked_hf_source_is_hashed_only_when_the_hub_is_unreachable() {
         format!("{refused:#}").contains("fetch Hugging Face file metadata"),
         "{refused:#}"
     );
+}
+
+/// FAT and exFAT keep no change time, so a file there has no fingerprint.
+#[test]
+fn an_offline_identity_without_fingerprint_is_checked_against_the_file() {
+    let cache = tempfile::tempdir().unwrap();
+    let repo = cache.path().join("models--owner--model");
+    // A revision of its own: the registry is shared with the other tests.
+    let snapshot = repo.join("snapshots").join("d".repeat(40));
+    std::fs::create_dir_all(&snapshot).unwrap();
+    std::fs::create_dir_all(repo.join("blobs")).unwrap();
+    let mut identity = hf_identity("owner/model", &"d".repeat(40));
+    identity.file = "model.gguf".to_string();
+    let weights = snapshot.join(&identity.file);
+    write_test_metadata_gguf(&weights, 4096);
+    let mut source = huggingface_source_files(&identity, &snapshot, || {
+        Ok(hub_answering("503 Service Unavailable").0)
+    })
+    .unwrap();
+    source.verified_fingerprint = None;
+    let package = super::super::huggingface_package_from_source_files(source).unwrap();
+    let reuse = || {
+        crate::source_registry::verify_registered_content_source(
+            "model",
+            &package.package_ref,
+            &package.manifest_sha256,
+            &package.source_model_sha256,
+        )
+    };
+
+    // The Hugging Face identity, not that of the same file outside a repository.
+    let reused = reuse().unwrap();
+    assert_eq!(reused.source_model_sha256, package.source_model_sha256);
+    assert_ne!(reused.source_model_sha256, reused.source_files[0].sha256);
+
+    let bytes = weights.metadata().unwrap().len();
+    write_test_metadata_gguf(&weights, 8192);
+    assert_eq!(weights.metadata().unwrap().len(), bytes);
+    assert!(reuse().is_err());
 }
 
 #[test]
