@@ -1101,7 +1101,10 @@ fn width_1024_batched_propose_b2_places_on_ane_and_matches_isolated_lanes() {
     };
 
     let temp = tempfile::tempdir().unwrap();
-    let (width, context, rows, ingest_rows) = (1024usize, 32usize, 4usize, 8usize);
+    // Exercise the converter’s default ingest bucket. Tiny eight-row ingest
+    // graphs can fail Core ML kernel selection before placement on macOS 27.
+    let (width, context, rows, ingest_rows) =
+        (1024usize, 512usize, 4usize, graph::DEFAULT_INGEST_ROWS);
     let (compiled, pair) =
         build_width_1024_batched_compiled(temp.path(), width, context, rows, ingest_rows);
 

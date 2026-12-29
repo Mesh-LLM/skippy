@@ -106,7 +106,12 @@ pub(crate) fn inspect_function_placement_report(
     let target_function = function_name.unwrap_or("main").to_string();
     let callback = RcBlock::new(move |plan: *mut MLComputePlan, error: *mut NSError| {
         let result = unsafe { plan.as_ref() }
-            .ok_or_else(|| anyhow!("Core ML compute plan failed: {}", format_ns_error(error)))
+            .ok_or_else(|| {
+                anyhow!(
+                    "Core ML compute plan for {owned_label} failed: {}",
+                    format_ns_error(error)
+                )
+            })
             .and_then(|plan| count_placement(plan, &target_function, &owned_label));
         let _ = tx.send(result);
     });
