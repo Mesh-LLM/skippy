@@ -32,13 +32,14 @@ mod tests {
 
     #[test]
     fn downstream_marker_requires_explicit_opt_in() {
-        use crate::binary_transport::stage_execution::{
-            prefix_cache_test_config, take_ready_downstream,
+        use crate::binary_transport::{
+            StickyCancel,
+            stage_execution::{prefix_cache_test_config, take_ready_downstream},
         };
         use skippy_protocol::binary::{
             StageWireMessage, read_stage_message, send_ready, write_stage_message,
         };
-        use std::sync::{Arc, Mutex, atomic::AtomicBool};
+        use std::sync::{Arc, Mutex};
 
         for enabled in [false, true] {
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -64,14 +65,12 @@ mod tests {
                 read_stage_message(&mut server, 0)
             });
 
-            let mut downstream = take_ready_downstream(
-                &config,
-                &Arc::new(Mutex::new(None)),
-                2,
-                &AtomicBool::new(false),
-            )
-            .unwrap()
-            .unwrap();
+            let _shutdown_cancel = StickyCancel::new();
+            let shutdown = _shutdown_cancel.subscribe();
+            let mut downstream =
+                take_ready_downstream(&config, &Arc::new(Mutex::new(None)), 2, &shutdown)
+                    .unwrap()
+                    .unwrap();
             write_stage_message(
                 &mut downstream,
                 &StageWireMessage::stop_with_identity(7, 11),

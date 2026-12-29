@@ -243,3 +243,37 @@ fn speculative_run_loop_exits_cleanly_after_prefix_capture_check() {
     assert!(draft_rx.recv().unwrap().unwrap().value.is_none());
     assert!(worker.drafts.is_empty());
 }
+
+#[test]
+fn local_clock_covers_speculative_batches_until_the_worker_finishes() {
+    fn check_turn(mut worker: SchedulerWorker, run: fn(&mut SchedulerWorker)) {
+        let runtime = Arc::clone(&worker.runtime);
+        let clock = worker.local_execution.clone();
+        // Hold the local runtime to keep the worker inside its batch until observed.
+        let guard = lock_runtime(&runtime);
+        assert!(clock.busy_for().is_none());
+        let task = std::thread::spawn(move || run(&mut worker));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while clock.busy_for().is_none() && Instant::now() < deadline {
+            std::thread::yield_now();
+        }
+        let busy = clock.busy_for();
+        drop(guard);
+        task.join().unwrap();
+        assert!(busy.is_some());
+        assert!(clock.busy_for().is_none());
+    }
+
+    let mut drafting = worker();
+    let (stale, _reply) = operation("stale", 3);
+    drafting.drafts.push_back(stale);
+    check_turn(drafting, SchedulerWorker::run_draft_batch);
+
+    let mut verifying = worker();
+    verifying
+        .verifications
+        .push_back(super::super::shared_verification::tests::operation(
+            "stale", 3,
+        ));
+    check_turn(verifying, SchedulerWorker::run_verification_batch);
+}

@@ -102,6 +102,7 @@ impl SchedulerWorker {
                     }
                     let limits = self.batch_limits();
                     let engine = self.capture_engine_facts(&runtime);
+                    let _turn = self.local_execution.turn();
                     let _ = step_prefix_capture(
                         self.step_planner.as_mut(),
                         &mut runtime,
@@ -119,6 +120,7 @@ impl SchedulerWorker {
         let mut runtime = try_lock_runtime(&self.runtime)?;
         let limits = self.batch_limits();
         let engine = self.capture_engine_facts(&runtime);
+        let _turn = self.local_execution.turn();
         step_prefix_capture(
             self.step_planner.as_mut(),
             &mut runtime,
