@@ -9,7 +9,6 @@ use skippy_cache::{L2Hit, L2Origin, L2Stats, L2Tier, l2_cache_key};
 use skippy_runtime::RuntimeKvPageDesc;
 
 use crate::runtime_state::RuntimeState;
-use crate::telemetry::log_events::KvTier;
 
 use super::{
     ExactStateExtra, ExactStateRecordAdmission, ExactStateRestore, KvStageIntegration,
@@ -188,22 +187,14 @@ impl KvStageIntegration {
         runtime: &mut RuntimeState,
         session_id: &str,
         identity: &PrefillKvIdentity,
-        location: &skippy_cache::L3Location,
-        lookup_started: Instant,
+        key: String,
+        hit: L2Hit,
+        fill_ms: f64,
     ) -> Result<Option<ExactStateRestore>> {
         let Some(l2) = &self.l2 else {
             return Ok(None);
         };
-        let Some((key, hit)) = l2.get(identity, location) else {
-            super::tier_metrics::record_lookup(KvTier::L2, None);
-            return Ok(None);
-        };
-        super::tier_metrics::record_lookup(KvTier::L2, Some(hit.token_count));
         let token_count = hit.token_count;
-        if token_count == 0 || token_count != location.token_count {
-            l2.remove(&key);
-            return Ok(None);
-        }
         let payload = hit.to_payload();
         let kv_desc = match hit.payload.kv_desc_json() {
             Some(json) => match serde_json::from_str::<RuntimeKvPageDesc>(json) {
@@ -215,7 +206,6 @@ impl KvStageIntegration {
             },
             None => None,
         };
-        let fill_ms = lookup_started.elapsed().as_secs_f64() * 1000.0;
         let mut reconstruct_ms = 0.0;
         let mut reconstruct_bytes = 0u64;
         let mut reconstruct_blocks = 0usize;

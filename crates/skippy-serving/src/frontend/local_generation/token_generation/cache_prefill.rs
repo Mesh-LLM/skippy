@@ -288,7 +288,7 @@ impl StageOpenAiBackend {
         let scheduler_prefill_tokens = Arc::clone(prefill_tokens);
         let mut scheduler_cache_stats = std::mem::take(cache_stats);
         let prefill_deadline = self.prefill_deadline(request.prompt_token_ids.len());
-        // Disk metadata probes must not occupy the iteration worker or runtime.
+        // Read checkpoint bytes on the request thread before queueing the import.
         // Keep the original deadline: time spent here still consumes its budget.
         if request
             .cancellation
@@ -299,7 +299,7 @@ impl StageOpenAiBackend {
         let prepared_restore = self
             .kv
             .as_ref()
-            .map(|kv| kv.prepare_exact_state_restore(lookup_identities.as_ref(), false));
+            .map(|kv| kv.prepare_local_restore(lookup_identities.as_ref()));
         let outcome = self.iteration_scheduler.execute_cache_aware_runtime_timed(
             "feature-kv-restore-prefill-record",
             crate::frontend::iteration_scheduler::cache_runtime::CacheAwareRuntimeRequest {

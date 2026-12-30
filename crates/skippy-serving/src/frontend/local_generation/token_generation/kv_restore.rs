@@ -185,14 +185,15 @@ impl StageOpenAiBackend {
             Err(error) => self.emit_kv_restore_error(ids, "exact_error", &error),
         }
         if cache_stats.cached_prompt_tokens > 0 {
-            cache_stats.restore_ms = kv_restore_started.elapsed().as_secs_f64() * 1_000.0;
+            cache_stats.restore_ms =
+                kv_restore_started.elapsed().as_secs_f64() * 1_000.0 + prepared.load_ms();
         }
         if let Some(kv_restore_timer) = kv_restore_timer {
             let mut attrs = self.openai_attrs(ids);
             attrs.insert("skippy.kv.identity_ms".to_string(), json!(kv_identity_ms));
             attrs.insert(
                 "skippy.kv.restore_ms".to_string(),
-                json!(kv_restore_timer.elapsed_ms()),
+                json!(kv_restore_timer.elapsed_ms() + prepared.load_ms()),
             );
             attrs.insert(
                 "skippy.kv.identity_count".to_string(),

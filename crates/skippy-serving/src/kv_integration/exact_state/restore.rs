@@ -25,7 +25,7 @@ impl KvStageIntegration {
         self.restore_prepared_exact_state(runtime, session_id, &prepared, cold_prefill_cost)
     }
 
-    /// Recheck resident preference and import prepared durable metadata within
+    /// Recheck resident preference and import prepared bytes within
     /// the existing rollback transaction; never repeat a completed disk lookup.
     pub(crate) fn restore_prepared_exact_state(
         &self,
