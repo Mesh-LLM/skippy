@@ -1,6 +1,7 @@
 //! Multimodal stage-zero prefill, downstream decode, and lane settlement.
 
 use super::*;
+use crate::frontend::generation::PersistentStageLane;
 use skippy_protocol::binary::{StageReply, StageSamplingConfig, StageWireMessage};
 use skippy_runtime::MediaPrefillFrame;
 use std::net::TcpStream;
@@ -68,21 +69,9 @@ impl StageOpenAiBackend {
             request.ids.frontend_request_id,
             &lifecycle_prompt_token_ids,
         );
-        if let (Some(config), Some(prompt_token_ids)) = (
-            self.generation_receipt.as_ref(),
-            receipt_prompt_token_ids.as_ref(),
-        ) {
-            config.begin(GenerationStart {
-                request_id,
-                session_id,
-                agent_session_id: request.ids.agent_session_id.clone(),
-                prompt_token_ids: Arc::clone(prompt_token_ids),
-                frontend_request_id: request.ids.frontend_request_id,
-            });
-        }
-
         let mut prompt_tokens = 0usize;
         let mut receipt = MultimodalReceipt::default();
+        let mut receipt_started = false;
         let result = (|| {
             let prefill = self.prefill_split_media(&request, &session_key)?;
             prompt_tokens = prefill.token_count;
@@ -96,6 +85,19 @@ impl StageOpenAiBackend {
                         .expect("supported targets represent u32 token budgets as usize"),
                 )
             });
+            if let (Some(config), Some(prompt_token_ids)) = (
+                self.generation_receipt.as_ref(),
+                receipt_prompt_token_ids.as_ref(),
+            ) {
+                config.begin(GenerationStart {
+                    request_id,
+                    session_id,
+                    agent_session_id: request.ids.agent_session_id.clone(),
+                    prompt_token_ids: Arc::clone(prompt_token_ids),
+                    frontend_request_id: request.ids.frontend_request_id,
+                });
+                receipt_started = true;
+            }
 
             let reply = self.forward_split_media_prefill(
                 &request,
@@ -119,38 +121,45 @@ impl StageOpenAiBackend {
             )
         })();
 
-        let generation_succeeded = result.is_ok();
-        if receipt.cancelled {
+        let pre_stop_cancelled = receipt.cancelled || is_cancelled_error(&result);
+        let receipt_result = if receipt_started {
+            self.finalize_generation_receipt(
+                LocalGenerationReceiptFinalization {
+                    session_label: &session_key,
+                    request_id,
+                    session_id,
+                    agent_session_id: request.ids.agent_session_id.as_deref(),
+                    prompt_token_ids: receipt_prompt_token_ids.unwrap_or_default(),
+                    observation: receipt.observation,
+                    cancelled: pre_stop_cancelled,
+                    model_generation_elapsed: receipt
+                        .model_generation_elapsed
+                        .or_else(|| pre_stop_cancelled.then_some(std::time::Duration::ZERO)),
+                    frontend_request_id: request.ids.frontend_request_id,
+                },
+                result.is_ok() || pre_stop_cancelled,
+            )
+        } else {
+            Ok(())
+        };
+
+        let stop_result = self.finish_split_media_session(
+            &request,
+            lane,
+            &result,
+            pre_stop_cancelled,
+            &session_key,
+        );
+        let final_result = result.and(stop_result);
+        let cancelled = pre_stop_cancelled || is_cancelled_error(&final_result);
+        if cancelled {
             lifecycle.mark_cancelled();
         }
-        lifecycle.finish(generation_succeeded);
-        let receipt_result = self.finalize_generation_receipt(
-            LocalGenerationReceiptFinalization {
-                session_label: &session_key,
-                request_id,
-                session_id,
-                agent_session_id: request.ids.agent_session_id.as_deref(),
-                prompt_token_ids: receipt_prompt_token_ids.unwrap_or_default(),
-                observation: receipt.observation,
-                cancelled: receipt.cancelled,
-                model_generation_elapsed: receipt.model_generation_elapsed,
-                frontend_request_id: request.ids.frontend_request_id,
-            },
-            generation_succeeded,
-        );
-
-        let stop_result = self.stop_split_media_session(&request, &session_key, &mut lane.stream);
-        let lane_id = lane.id;
-        let stop_result = stop_result.map_err(openai_io_error);
-        match (&result, &stop_result) {
-            (Ok(_), Ok(_)) => request.lane_pool.return_lane(lane),
-            _ => request.lane_pool.replace_lane(lane_id),
-        }
-        if result.is_ok() {
+        lifecycle.finish(final_result.is_ok() || cancelled);
+        if final_result.is_ok() {
             receipt_result?;
-            stop_result?;
         }
-        result?;
+        final_result?;
         collector.finish(prompt_tokens, GenerationCacheStats::default())
     }
     fn prefill_split_media(
@@ -158,6 +167,12 @@ impl StageOpenAiBackend {
         request: &SplitMultimodalGeneration<'_>,
         session_key: &str,
     ) -> InferenceResult<MediaPrefillFrame> {
+        if request
+            .cancellation
+            .is_some_and(skippy_inference_api::CancellationToken::is_cancelled)
+        {
+            return Err(InferenceError::cancelled("request cancelled"));
+        }
         let prefill_timer = PhaseTimer::start();
         let scheduler_session_key = session_key.to_owned();
         let scheduler_prompt = request.prompt.clone();
@@ -224,13 +239,19 @@ impl StageOpenAiBackend {
         Ok(prefill)
     }
 
-    fn forward_split_media_prefill(
+    pub(in crate::frontend) fn forward_split_media_prefill(
         &self,
         request: &SplitMultimodalGeneration<'_>,
         prefill: &MediaPrefillFrame,
         wire_sampling: &Option<StageSamplingConfig>,
         stream: &mut TcpStream,
     ) -> InferenceResult<StageReply> {
+        if request
+            .cancellation
+            .is_some_and(skippy_inference_api::CancellationToken::is_cancelled)
+        {
+            return Err(InferenceError::cancelled("request cancelled"));
+        }
         let request_id = request.ids.request_id;
         let session_id = request.ids.session_id;
         let message = generation_config_message(
@@ -242,13 +263,12 @@ impl StageOpenAiBackend {
         )?;
         write_stage_message_conditioned(&mut *stream, &message, request.downstream_wire_condition)
             .map_err(openai_io_error)?;
-        let reply = recv_reply(&mut *stream).map_err(openai_io_error)?;
-        if reply.kind != WireReplyKind::Ack {
-            return Err(InferenceError::backend(format!(
-                "expected multimodal generation config ACK from downstream, got {:?}",
-                reply.kind
-            )));
-        }
+        crate::frontend::embedded_execution::receive_embedded_stage_reply(
+            &mut *stream,
+            None,
+            WireReplyKind::Ack,
+            request.cancellation,
+        )?;
 
         let media_chunks = if prefill.chunks.is_empty() {
             return Err(InferenceError::backend(
@@ -265,6 +285,12 @@ impl StageOpenAiBackend {
         let mut forward_write_ms = 0.0;
         let mut downstream_wait_ms = 0.0;
         for (chunk_index, chunk) in media_chunks.iter().enumerate() {
+            if request
+                .cancellation
+                .is_some_and(skippy_inference_api::CancellationToken::is_cancelled)
+            {
+                return Err(InferenceError::cancelled("request cancelled"));
+            }
             let is_final_chunk = chunk_index + 1 == media_chunks.len();
             let message = multimodal_prefill_message(MultimodalPrefillArgs {
                 request_id,
@@ -294,19 +320,18 @@ impl StageOpenAiBackend {
             .map_err(openai_io_error)?;
             forward_write_ms += write_timer.elapsed_ms();
             let wait_timer = PhaseTimer::start();
-            let reply = recv_reply(&mut *stream).map_err(openai_io_error)?;
-            downstream_wait_ms += wait_timer.elapsed_ms();
             let expected = if is_final_chunk {
                 WireReplyKind::PredictedToken
             } else {
                 WireReplyKind::Ack
             };
-            if reply.kind != expected {
-                return Err(InferenceError::backend(format!(
-                    "expected multimodal prefill {expected:?} reply from downstream chunk {chunk_index}, got {:?}",
-                    reply.kind
-                )));
-            }
+            let reply = crate::frontend::embedded_execution::receive_embedded_stage_reply(
+                &mut *stream,
+                None,
+                expected,
+                request.cancellation,
+            )?;
+            downstream_wait_ms += wait_timer.elapsed_ms();
             forward_activation_bytes += forwarded.message.activation.len();
             activation_encode_ms += forwarded.activation_encode_ms;
             if is_final_chunk {
@@ -380,47 +405,52 @@ impl StageOpenAiBackend {
             request_class: request.ids.request_class(),
         })?;
 
-        while decoded_tokens < execution.max_tokens as usize {
-            if request
-                .cancellation
-                .is_some_and(skippy_inference_api::CancellationToken::is_cancelled)
-            {
-                receipt.cancelled = true;
-                break;
-            }
-            if let Some(observation) = receipt.observation.as_mut() {
-                observation.record_token(current, request.ids.request_started_at.elapsed());
-            }
-            commit_batcher.commit(current, request.ids.request_started_at.elapsed());
-            lifecycle.commit(current, request.ids.request_started_at.elapsed());
-            self.generation_limit.record_output_token();
-            if collector.push_token(current)? == TokenControl::Stop {
-                if let Some(observation) = receipt.observation.as_mut() {
-                    observation.mark_callback_stop();
+        let decode_result = (|| -> InferenceResult<()> {
+            while decoded_tokens < execution.max_tokens as usize {
+                if request
+                    .cancellation
+                    .is_some_and(skippy_inference_api::CancellationToken::is_cancelled)
+                {
+                    receipt.cancelled = true;
+                    break;
                 }
-                lifecycle.mark_callback_stop();
+                if let Some(observation) = receipt.observation.as_mut() {
+                    observation.record_token(current, request.ids.request_started_at.elapsed());
+                }
+                commit_batcher.commit(current, request.ids.request_started_at.elapsed());
+                lifecycle.commit(current, request.ids.request_started_at.elapsed());
+                self.generation_limit.record_output_token();
+                if collector.push_token(current)? == TokenControl::Stop {
+                    if let Some(observation) = receipt.observation.as_mut() {
+                        observation.mark_callback_stop();
+                    }
+                    lifecycle.mark_callback_stop();
+                    decoded_tokens += 1;
+                    break;
+                }
                 decoded_tokens += 1;
-                break;
-            }
-            decoded_tokens += 1;
-            if decoded_tokens >= execution.max_tokens as usize {
-                break;
-            }
+                if decoded_tokens >= execution.max_tokens as usize {
+                    break;
+                }
 
-            let decode_input_index = decoded_tokens - 1;
-            let message = decode_message.update(decode_input_index, current)?;
-            current = self.decode_split_media_step(
-                &execution,
-                stream,
-                message,
-                current,
-                decode_input_index,
-                &mut metrics,
-            )?;
-        }
+                let decode_input_index = decoded_tokens - 1;
+                let message = decode_message.update(decode_input_index, current)?;
+                current = self.decode_split_media_step(
+                    &execution,
+                    stream,
+                    message,
+                    current,
+                    decode_input_index,
+                    &mut metrics,
+                )?;
+            }
+            Ok(())
+        })();
 
         // Before any terminal -- see the streaming loop's flush above.
         commit_batcher.flush();
+        receipt.model_generation_elapsed = Some(decode_timer.start_instant.elapsed());
+        decode_result?;
         let mut decode_attrs = self.openai_attrs(&request.ids);
         decode_attrs.insert(
             "llama_stage.decode_token_count".to_string(),
@@ -466,7 +496,6 @@ impl StageOpenAiBackend {
             "llama_stage.forward_activation_bytes".to_string(),
             json!(metrics.decode_forward_activation_bytes),
         );
-        receipt.model_generation_elapsed = Some(decode_timer.start_instant.elapsed());
         self.emit_openai_summary("stage.openai_decode", decode_timer, decode_attrs);
         Ok(())
     }
@@ -597,29 +626,41 @@ impl StageOpenAiBackend {
         Ok(predicted)
     }
 
-    fn stop_split_media_session(
+    pub(in crate::frontend) fn finish_split_media_session(
+        &self,
+        request: &SplitMultimodalGeneration<'_>,
+        mut lane: PersistentStageLane,
+        result: &InferenceResult<()>,
+        cancelled: bool,
+        session_key: &str,
+    ) -> InferenceResult<()> {
+        if result.is_err() || cancelled {
+            self.end_split_media_runtime_session(request, session_key);
+            let lane_id = lane.id;
+            drop(lane);
+            request.lane_pool.replace_lane_in_background(lane_id);
+            return Ok(());
+        }
+
+        let stop_result = stop_split_media_wire_session(request, &mut lane.stream);
+        self.end_split_media_runtime_session(request, session_key);
+
+        let lane_id = lane.id;
+        match &stop_result {
+            Ok(_) => request.lane_pool.return_lane(lane),
+            Err(_) => {
+                drop(lane);
+                request.lane_pool.replace_lane_in_background(lane_id);
+            }
+        }
+        stop_result
+    }
+
+    fn end_split_media_runtime_session(
         &self,
         request: &SplitMultimodalGeneration<'_>,
         session_key: &str,
-        stream: &mut TcpStream,
-    ) -> std::io::Result<()> {
-        let request_id = request.ids.request_id;
-        let session_id = request.ids.session_id;
-        let stop_result = write_stage_message(
-            &mut *stream,
-            &stop_message(request_id, session_id, request.ids.request_class()),
-        )
-        .and_then(|_| recv_reply(&mut *stream).map(|reply| reply.kind))
-        .and_then(|kind| {
-            if kind == WireReplyKind::Ack {
-                Ok(())
-            } else {
-                Err(std::io::Error::new(
-                    std::io::ErrorKind::InvalidData,
-                    format!("expected stop ACK, got {kind:?}"),
-                ))
-            }
-        });
+    ) {
         let scheduler_session_key = session_key.to_owned();
         if let Ok(outcome) = self.iteration_scheduler.execute_runtime_timed(
             "openai-embedded-session-stop",
@@ -666,6 +707,27 @@ impl StageOpenAiBackend {
             self.telemetry
                 .emit_debug("stage.openai_session_stop", attrs);
         }
-        stop_result
     }
+}
+
+fn stop_split_media_wire_session(
+    request: &SplitMultimodalGeneration<'_>,
+    stream: &mut TcpStream,
+) -> InferenceResult<()> {
+    write_stage_message(
+        &mut *stream,
+        &stop_message(
+            request.ids.request_id,
+            request.ids.session_id,
+            request.ids.request_class(),
+        ),
+    )
+    .map_err(openai_io_error)?;
+    crate::frontend::embedded_execution::receive_embedded_stage_reply(
+        &mut *stream,
+        None,
+        WireReplyKind::Ack,
+        request.cancellation,
+    )
+    .map(|_| ())
 }
