@@ -85,6 +85,22 @@ test('only the protected workflow_run producer title binds main-based runs to fo
   }
 });
 
+test('the admission job names the PR it admitted for the retry controller', () => {
+  const workflow = readFileSync(join(__dirname, '../workflows/fork-native.yml'), 'utf8');
+  const steps = workflow.split('\n  admission:\n')[1].split('\n  ci:\n')[0].split('\n      - ').slice(1);
+  assert.match(steps.at(-2), /^id: admit\n/);
+  const name = steps.at(-1).match(/^name: (.+)\n/)[1].replace('${{ steps.admit.outputs.number }}', '12');
+  const run = { status: 'completed' };
+  const job = { id: 1, name: 'admission', status: 'completed', conclusion: 'success', steps: [{ name }] };
+  assert.equal(forkRuns.admittedPR(run, [job]), 12);
+  // A re-run's admission is the one that counts.
+  assert.equal(forkRuns.admittedPR(run, [job, { ...job, id: 2, conclusion: 'failure' }]), null);
+  assert.equal(forkRuns.admittedPR(run, [{ ...job, steps: [] }]), null);
+  // Only the wrapper's own job admits: a called workflow's jobs have a prefix.
+  assert.equal(forkRuns.admittedPR(run, [{ ...job, name: 'ci / admission' }]), null);
+  assert.equal(forkRuns.admittedPR(run, [{ ...job, status: 'in_progress', conclusion: null }]), undefined);
+});
+
 test('wrapper uses protected reusable pipelines, receives no fork artifacts and keeps dispatch secrets out of CI', () => {
   const workflow = readFileSync(join(__dirname, '../workflows/fork-native.yml'), 'utf8');
   assert.match(workflow, /workflow_run:\n +workflows: \[CI\]/);
