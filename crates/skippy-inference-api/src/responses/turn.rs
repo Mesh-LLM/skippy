@@ -21,7 +21,7 @@ use super::stream::obfuscation::ObfuscationPolicy;
 use super::terminal::{chat_completion_output, malformed_tool_call};
 use super::tools::{ToolOutputViolation, ToolPolicy};
 use super::{continuation::ResponseContinuation, store::StoredResponse};
-use crate::errors::InferenceError;
+use crate::{errors::InferenceError, generation::OrderedJson};
 
 #[derive(Debug, Clone)]
 enum TurnKind {
@@ -45,6 +45,7 @@ pub struct ResponsesTurn {
     obfuscation_policy: ObfuscationPolicy,
     input: Vec<Value>,
     parent: Option<Arc<StoredResponse>>,
+    reply_schema: Option<OrderedJson>,
     continuation: ResponseContinuation,
     kind: TurnKind,
 }
@@ -211,9 +212,25 @@ impl ResponsesTurn {
             obfuscation_policy,
             input,
             parent,
+            reply_schema: None,
             continuation,
             kind: TurnKind::Response,
         })
+    }
+
+    /// Keep the schema of the reply in client order. A turn that sends none
+    /// may inherit its format, so it takes the order from its parent too.
+    pub(super) fn with_reply_schema(mut self, schema: Option<OrderedJson>) -> Self {
+        self.reply_schema = schema.or_else(|| {
+            self.parent
+                .as_ref()
+                .and_then(|parent| parent.reply_schema.clone())
+        });
+        self
+    }
+
+    pub(super) fn reply_schema(&self) -> Option<&OrderedJson> {
+        self.reply_schema.as_ref()
     }
 
     /// Prepare `/v1/responses/compact` as one non-streaming model summary.
@@ -236,6 +253,7 @@ impl ResponsesTurn {
             obfuscation_policy: ObfuscationPolicy::enabled(),
             input: prepared.input,
             parent: prepared.parent,
+            reply_schema: None,
             continuation: ResponseContinuation::disabled(),
             kind: TurnKind::Compaction {
                 user_messages: prepared.user_messages,
@@ -477,7 +495,8 @@ impl ResponsesTurn {
             self.configuration.clone(),
             self.input.clone(),
             output.to_vec(),
-        );
+        )
+        .with_reply_schema(self.reply_schema.clone());
         let shared = store.is_some_and(|(store, _)| store.accepts(&snapshot));
         Some(PendingResponseStorage {
             continuation: self.continuation.clone(),

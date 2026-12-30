@@ -16,7 +16,7 @@ use std::{
 
 use serde_json::{Map, Value};
 
-use crate::errors::InferenceError;
+use crate::{errors::InferenceError, generation::OrderedJson};
 
 /// The identity whose responses a lookup may see. It comes from the
 /// transport, never from request headers or body fields.
@@ -128,6 +128,8 @@ pub struct StoredResponse {
     /// Per-response controls such as `store`, `stream`, metadata and
     /// instructions are deliberately excluded.
     pub configuration: Map<String, Value>,
+    /// The schema of the reply in client order; `configuration` sorts it.
+    pub(super) reply_schema: Option<OrderedJson>,
     /// Input items this response added after its parent's history.
     pub input: Vec<Value>,
     pub output: Vec<Value>,
@@ -167,10 +169,21 @@ impl StoredResponse {
             parent,
             instructions,
             configuration,
+            reply_schema: None,
             input,
             output,
             transcript_bytes,
         }
+    }
+
+    pub(super) fn with_reply_schema(mut self, schema: Option<OrderedJson>) -> Self {
+        let bytes = schema
+            .as_ref()
+            .and_then(|schema| serde_json::to_vec(schema).ok())
+            .map_or(0, |schema| schema.len());
+        self.transcript_bytes = self.transcript_bytes.saturating_add(bytes);
+        self.reply_schema = schema;
+        self
     }
 
     /// The conversation this response ended: every ancestor's input and
