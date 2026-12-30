@@ -76,11 +76,30 @@ Re-exported at `skippy_coordinator::resource_plan`.
   `skippy_protocol::CachePersistencePolicy` (`StageKvCacheConfig.persistence`),
   never as scattered bare flags.
 
+## Barrier, lock, and atomic invariants
+
+- **Strict command barrier scope:** Any scheduler command that mutates KV,
+  prefix-cache, or lane execution state must be classified as
+  `SessionExclusive` or `GlobalMutation`, never `ReadOnly`. Misclassifying a
+  mutating command lets coalesced verification reorder ahead of a pending trim
+  or cancellation.
+- **No locks across foreign calls or blocking joins:** Release scheduler and
+  offload `Mutex` guards before invoking user-supplied `Policy` / `CostModel`
+  traits, callbacks, or I/O, and never call blocking thread joins on Tokio
+  worker threads.
+- **Prove multi-word lock-free scans:** Any lock-free scan combining a bitmask
+  with an epoch counter must establish a real synchronizes-with / `SeqCst`
+  ordering between updates and loads so a concurrent release cannot produce a
+  spurious `Exhausted` result.
+- **No `unsafe` or ambient `env::var` in scheduler crates:** `skippy-scheduler`
+  and peer pure-Rust domain crates enforce `#![forbid(unsafe_code)]` and zero
+  `std::env::var` reads.
+
 ## Verification gates
 
 Mirroring `crates/skippy-scheduler/AGENTS.md`, run serially from the repo root:
 
-- `cargo fmt --all -- --check`
+- `cargo fmt --all --check`
 - `cargo clippy -p skippy-scheduler -p skippy-coordinator -p skippy-protocol -p skippy-cache --all-targets --no-deps -- -D warnings`
 - `cargo test -p skippy-scheduler`
 - `just with-lld cargo bench -p skippy-scheduler --features scheduler-lab --bench scheduler_lab`
