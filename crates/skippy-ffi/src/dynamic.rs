@@ -1,3 +1,5 @@
+mod compatibility;
+
 use libloading::Library;
 use std::{
     ffi::{c_char, c_int, c_void},
@@ -10,24 +12,23 @@ use crate::runtime::{
     SkippyModelOpenWithEventsFn, SkippySetRuntimeEventReporterFn,
 };
 use crate::{
-    ABI_VERSION_MAJOR, ABI_VERSION_MINOR, ABI_VERSION_PATCH, AbiVersion, ActivationBoundaryDesc,
-    ActivationDesc, AsrAbortCallback, AsrInfoV1, AsrModel, AsrResult, AsrSegmentV1,
-    AsrTranscribeParamsV1, BackendDevice, CacheGenRecordV1, CheckpointView, ClefInfoV1, ClefModel,
-    Error, GenerationSignalWindow, IterationRequest, KvPageChunk, KvPageComponentRole, KvPageDesc,
-    LayaInfoV1, LayaMemoryV1, LayaModel, LayaSequence, LlamaLogCallback, LlamaModelQuantizeParams,
-    LlamaPerfContextFn, Model, ModelInfo, MtmdBitmap, MtmdContext, MtmdContextParams,
-    MtmdDecoderPos, MtmdGenAudioInfo, MtmdHelperBitmapWrapper, MtmdHelperDecodeBudget,
-    MtmdHelperGenAudio, MtmdHelperGenAudioInput, MtmdHelperInitOpt, MtmdHelperVideo,
-    MtmdInputChunkType, MtmdInputChunks, MtmdInputText, NativeMtpDraft, NativeRuntimeLoadError,
-    NgramCache, Opaque, OutputHeadProjector, ReceiptAnchor, ReceiptGlueRequest, ReceiptMemoryFn,
-    ReceiptReplayStep, ReceiptStateFn, ReceiptUbatchFn, RuntimeConfig, SamplingConfig, Session,
-    SkippyDecodeStepSampledMtpFn, SkippyModelAttachMtpDraftModelFn, SkippyModelLlamaContextFn,
-    SkippyOutputHeadProjectorArgmaxFn, SkippyOutputHeadProjectorCreateFn,
-    SkippyOutputHeadProjectorFreeFn, SkippySessionExportResidentFullStateFn,
-    SkippyVerifyBatchSampledFn, StagePlan, StagePlanDescV1, StagePlanProfileDescV1,
-    StagePlanStateDescV1, StagePlanStringRefV1, StagePlanValueDescV1, StagePlanValueKind,
-    StagePlanner, StagePlannerConfigV1, Status, SystemOneSlot, TensorInfo, TokenLogprobs,
-    TokenSignal, VerifyRequest, WorkloadInfoV1, runtime_abi_supported,
+    ActivationBoundaryDesc, ActivationDesc, AsrAbortCallback, AsrInfoV1, AsrModel, AsrResult,
+    AsrSegmentV1, AsrTranscribeParamsV1, BackendDevice, CacheGenRecordV1, CheckpointView,
+    ClefInfoV1, ClefModel, Error, GenerationSignalWindow, IterationRequest, KvPageChunk,
+    KvPageComponentRole, KvPageDesc, LayaInfoV1, LayaMemoryV1, LayaModel, LayaSequence,
+    LlamaLogCallback, LlamaModelQuantizeParams, LlamaPerfContextFn, Model, ModelInfo, MtmdBitmap,
+    MtmdContext, MtmdContextParams, MtmdDecoderPos, MtmdGenAudioInfo, MtmdHelperBitmapWrapper,
+    MtmdHelperDecodeBudget, MtmdHelperGenAudio, MtmdHelperGenAudioInput, MtmdHelperInitOpt,
+    MtmdHelperVideo, MtmdInputChunkType, MtmdInputChunks, MtmdInputText, NativeMtpDraft,
+    NativeRuntimeLoadError, NgramCache, Opaque, OutputHeadProjector, ReceiptAnchor,
+    ReceiptGlueRequest, ReceiptMemoryFn, ReceiptReplayStep, ReceiptStateFn, ReceiptUbatchFn,
+    RuntimeConfig, SamplingConfig, Session, SkippyDecodeStepSampledMtpFn,
+    SkippyModelAttachMtpDraftModelFn, SkippyModelLlamaContextFn, SkippyOutputHeadProjectorArgmaxFn,
+    SkippyOutputHeadProjectorCreateFn, SkippyOutputHeadProjectorFreeFn,
+    SkippySessionExportResidentFullStateFn, SkippyVerifyBatchSampledFn, StagePlan, StagePlanDescV1,
+    StagePlanProfileDescV1, StagePlanStateDescV1, StagePlanStringRefV1, StagePlanValueDescV1,
+    StagePlanValueKind, StagePlanner, StagePlannerConfigV1, Status, SystemOneSlot, TensorInfo,
+    TokenLogprobs, TokenSignal, VerifyRequest, WorkloadInfoV1,
 };
 
 static SYMBOLS: OnceLock<Symbols> = OnceLock::new();
@@ -86,48 +87,6 @@ fn symbols() -> &'static Symbols {
         .expect("Skippy native runtime library has not been loaded")
 }
 
-/// Runs before any other call into the runtime. Opening the libraries is safe:
-/// only ggml's CPU backend is compiled for these features, and it has no
-/// load-time code.
-fn check_cpu_features(libraries: &[Library]) -> Result<(), NativeRuntimeLoadError> {
-    crate::cpu_features::check(&crate::cpu_features::this_cpu(), |query| {
-        libraries.iter().any(|library| {
-            // SAFETY: each query takes nothing and returns a compile-time constant.
-            unsafe { library.get::<unsafe extern "C" fn() -> c_int>(query) }
-                .is_ok_and(|compiled_for| unsafe { compiled_for() } != 0)
-        })
-    })
-}
-
-type SkippyAbiVersionFn = unsafe extern "C" fn() -> AbiVersion;
-
-fn check_runtime_abi(libraries: &[Library]) -> Result<(), NativeRuntimeLoadError> {
-    let mut abi_version = None;
-    for library in libraries.iter().rev() {
-        if let Ok(symbol) = unsafe { library.get::<SkippyAbiVersionFn>(b"skippy_abi_version\0") } {
-            abi_version = Some(unsafe { symbol() });
-            break;
-        }
-    }
-    let Some(version) = abi_version else {
-        return Err(NativeRuntimeLoadError::Load(
-            "native runtime symbol not found: skippy_abi_version".to_string(),
-        ));
-    };
-    if !runtime_abi_supported(version) {
-        return Err(NativeRuntimeLoadError::Load(format!(
-            "native runtime ABI {}.{}.{} is not compatible with required ABI {}.{}.{}",
-            version.major,
-            version.minor,
-            version.patch,
-            ABI_VERSION_MAJOR,
-            ABI_VERSION_MINOR,
-            ABI_VERSION_PATCH,
-        )));
-    }
-    Ok(())
-}
-
 macro_rules! dynamic_symbols {
     ($($name:ident($($arg:ident: $arg_ty:ty),* $(,)?) $(-> $ret:ty)?;)+) => {
         #[allow(non_snake_case)]
@@ -153,8 +112,7 @@ macro_rules! dynamic_symbols {
                             .map_err(|err| NativeRuntimeLoadError::Load(err.to_string()))?,
                     );
                 }
-                check_cpu_features(&libraries)?;
-                check_runtime_abi(&libraries)?;
+                compatibility::check(&libraries)?;
                 $(
                     let mut $name = None;
                     for library in libraries.iter().rev() {

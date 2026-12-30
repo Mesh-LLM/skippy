@@ -65,7 +65,15 @@ contract; no downstream product's workflow topology applies here.
   compiler-image runners.
   Tagged releases add device smoke on those exact archives, including x64 CUDA 13.
   Windows ARM64 CPU is package-only in full CI and releases. Windows x64 CPU
-  retains archive verification. Full CI additionally requires
+  retains archive verification, and runs its CPU library for machines without
+  AVX2 on the fixture, with the usual one made unreadable. The Linux x64 CPU job
+  repeats its smoke on an emulated Sandy Bridge CPU, which first has to refuse
+  the package without the AVX fallback. The workflow verifies and extracts
+  the pinned static emulator before checking out the candidate. Ubuntu
+  24.04's QEMU 8.2 can crash at startup.
+  Only the emulated server uses a 16-token warmup microbatch and the full
+  ten-minute readiness window.
+  Full CI additionally requires
   two native Windows VM smoke jobs: CUDA 12 and 13 share one guest; ROCm has one.
   Nightly, release and llama-upgrade callers reuse them. GPU manifest rows
   require source/archive-bound inference receipts. Short PR CI skips these jobs.

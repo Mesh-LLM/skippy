@@ -10,7 +10,7 @@ import sys
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 RECIPE = Path("crates/skippy-api/src/native-recipe.json")
-BASE = "bbdaf5a5ad9b11cff1a8d2b2102866acafa965ffbf37b80c5ff39aef83b5ead6"
+BASE = "caa6b5b25bd809b2a34ccf36f85861ba1e8c45941db605c849b402b2f4caff57"
 
 
 def git(root, *args):
@@ -42,7 +42,7 @@ def main():
         git(target, "apply", "--whitespace=error", kit / "checkpoints.patch")
     queue = target / "llama_cpp/patches/model_support"
     with (queue / "series").open("a") as series:
-        for index, name in enumerate(("wide", args.variant), 100):
+        for index, name in enumerate(("wide", args.variant), 101):
             filename = f"{index:04d}-inkling-{name}.patch"
             with (queue / filename).open("xb") as out:
                 with (kit / f"{name}.patch").open("rb") as src:

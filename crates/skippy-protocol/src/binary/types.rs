@@ -250,6 +250,12 @@ pub mod state_flags {
     /// A 25-byte W3C trace context (`trace_id`, `parent_span_id`, `trace_flags`)
     /// follows the optional chat sampling metadata.
     pub const TRACE_CONTEXT: i32 = 1 << 20;
+    /// On a message that starts a generation: stage 0 opened a stream to the
+    /// next stage for the predictions to return on.
+    pub const PREDICTION_RETURN_OPENED: i32 = 1 << 21;
+    /// On a message that starts a generation: stage 0 opened no such stream.
+    /// A stage 0 from before these two flags sets neither.
+    pub const PREDICTION_RETURN_NOT_OPENED: i32 = 1 << 22;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -551,6 +557,33 @@ impl StageStateHeader {
         } else {
             self.flags &= !state_flags::PRIVATE_CACHE_PARTITION;
         }
+    }
+
+    /// Whether stage 0 opened a stream for the predictions to return on, or
+    /// `None` when it didn't say.
+    pub fn prediction_return_opened(self) -> Option<bool> {
+        if self.flags & state_flags::PREDICTION_RETURN_OPENED != 0 {
+            Some(true)
+        } else if self.flags & state_flags::PREDICTION_RETURN_NOT_OPENED != 0 {
+            Some(false)
+        } else {
+            None
+        }
+    }
+
+    pub fn set_prediction_return_opened(&mut self, opened: bool) {
+        let (set, cleared) = if opened {
+            (
+                state_flags::PREDICTION_RETURN_OPENED,
+                state_flags::PREDICTION_RETURN_NOT_OPENED,
+            )
+        } else {
+            (
+                state_flags::PREDICTION_RETURN_NOT_OPENED,
+                state_flags::PREDICTION_RETURN_OPENED,
+            )
+        };
+        self.flags = (self.flags | set) & !cleared;
     }
 
     /// Whether the sender accepts drafts that follow a rejected window's correction.
