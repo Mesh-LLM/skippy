@@ -114,10 +114,17 @@ same Rust crate.
 
 ## ABI Contract
 
-The staged ABI is versioned as `0.2.2`. The patch header in
+The staged ABI is versioned as `0.2.3`. The patch header in
 `llama_cpp/patches/` and the Rust constants in
 `crates/skippy-ffi/src/lib.rs` are the source of truth, so keep this README
 aligned with those files instead of treating it as canonical prose.
+
+ABI `0.2.3` adds `skippy_verify_batch_sampled` for shared target verification
+across independent speculative lanes, `skippy_state_kind::auxiliary_output`
+(`6`) for backend auxiliary capture descriptors, Kahn's topological
+`llama_recurrent_copy_rows` rollback, and `LlamaDraftDeviceApi` /
+`LlamaDraftSamplingApi` wrappers over the generated `bindings::llama::*`
+symbols. Rebuild the native runtime and callers from this patch recipe.
 
 ABI `0.2.2` adds Turbo4 value-cache support: `GGML_TYPE_TURBO4_0`, the
 `GGML_OP_TURBO_WHT` transform op, the Turbo4 quality and decode-profile

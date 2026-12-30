@@ -120,6 +120,40 @@ class InferenceMarkdownTests(unittest.TestCase):
         }
         self.assertEqual(list(matching_history(points)), [2, 3, 4, 5])
 
+    def test_history_chart_reconstructs_conservative_promoted_baseline_after_parquet_roundtrip(self):
+        contract = "c" * 64
+        workload = "DGX Spark AgentX nightly v1"
+        config_id = "qwen35-4b-standalone"
+
+        def make_run(day, measured, *, ref=None, verdict=None, update=None):
+            metric = {"workload": workload, "metric": "output_tok_s", "contract_sha256": contract,
+                      "measured": measured}
+            if ref is not None:
+                metric["reference"] = {"value": ref, "source_sha": "a" * 40}
+            if verdict is not None:
+                metric["verdict"] = verdict
+            if update is not None:
+                metric["baseline_update"] = update
+            return {
+                "id": f"{day}-1", "profile": "nightly", "source_sha": f"{day:040x}",
+                "started_at": f"2026-11-{day:02d}T14:00:00Z", "outcome": "passed", "published": True,
+                "configurations": [{"id": config_id, "workload": workload, "outcome": "passed", "metrics": [metric]}],
+            }
+
+        runs = [
+            make_run(13, 111.0, ref=110.0, verdict="passed"),
+            # Parquet round-trip strips promoted_value=110.0 while measured=125.0 and baseline_update="promoted".
+            make_run(12, 125.0, ref=100.0, verdict="improved", update="promoted"),
+            make_run(11, 110.0, ref=100.0, verdict="unconfirmed_improvement"),
+            make_run(10, 100.0, update="seeded"),
+        ]
+        charts = dataset_charts({
+            "schema_version": 1, "runs": runs,
+            "active_baselines": [{"configuration": config_id, "workload": workload, "metric": "output_tok_s",
+                                  "contract_sha256": contract, "value": 110.0, "source_sha": f"{12:040x}"}],
+        })
+        self.assertEqual(charts[0].baseline, (100.0, 100.0, 110.0, 110.0))
+
     def test_verdict_requires_a_saved_baseline_and_promotion_an_improvement(self):
         row = {
             "metric": "decode_tok_s", "measured": 3, "reference": {"source_sha": "a" * 40, "value": 4},
@@ -138,6 +172,33 @@ class InferenceMarkdownTests(unittest.TestCase):
         self.assertEqual(comparison(row)[4:], [
             "+1.25 pp", r"Change only · value \| &lt;tag&gt;",
         ])
+
+    def test_persisted_promotion_recovers_conservative_promoted_value(self):
+        fp = "f" * 64
+        promoted_run = {
+            "id": "20-1", "profile": "nightly", "source_sha": "b" * 40,
+            "started_at": "2026-12-20T00:00:00Z", "outcome": "passed", "published": True,
+            "configurations": [{
+                "id": "m3-ultra/qwen35-4b", "outcome": "passed", "evidence": None,
+                "metrics": [{
+                    "workload": "c4-short", "metric": "decode_tok_s", "measured": 125.0,
+                    "contract_sha256": fp, "verdict": "improved", "baseline_update": "promoted",
+                    "reference": {"source_sha": "a" * 40, "value": 100.0},
+                }],
+            }],
+        }
+        report = {
+            "schema_version": 1,
+            "runs": [promoted_run],
+            "active_baselines": [{
+                "workload": "c4-short", "configuration": "m3-ultra/qwen35-4b",
+                "metric": "decode_tok_s", "value": 120.0, "source_sha": "b" * 40,
+                "contract_sha256": fp,
+            }],
+        }
+        for rendered in (run_summary(report, "20-1"), dataset_card(report)):
+            self.assertIn("| Promoted | 120 tok/s |", rendered)
+            self.assertNotIn("| Promoted | 125 tok/s |", rendered)
 
     def test_review_examples_match_the_renderer(self):
         for example in sorted(EXAMPLES.glob("*.md")):

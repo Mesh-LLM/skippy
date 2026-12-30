@@ -1104,9 +1104,9 @@ fn open_local_state_model(
         kv_unified: None,
         swa_full: None,
         kv_pool_tokens: None,
-        kv_lazy_clear: None,
-        kv_release_pages: None,
-        kv_row_attention: None,
+        kv_lazy_clear: skippy_runtime::KvLazyClear::Auto,
+        kv_release_pages: skippy_runtime::KvPageRelease::Auto,
+        kv_row_attention: skippy_runtime::KvRowAttention::Auto,
         sample_threads: None,
     };
     StageModel::open(&stage_resolution.path, &runtime_config)
@@ -1674,9 +1674,9 @@ fn build_state_handoff_inputs(
         kv_unified: None,
         swa_full: None,
         kv_pool_tokens: None,
-        kv_lazy_clear: None,
-        kv_release_pages: None,
-        kv_row_attention: None,
+        kv_lazy_clear: skippy_runtime::KvLazyClear::Auto,
+        kv_release_pages: skippy_runtime::KvPageRelease::Auto,
+        kv_row_attention: skippy_runtime::KvRowAttention::Auto,
         sample_threads: None,
     };
     let input_model = StageModel::open(&input_resolution.path, &input_config)
