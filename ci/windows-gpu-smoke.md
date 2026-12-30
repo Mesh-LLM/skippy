@@ -104,11 +104,13 @@ PCI address from that host's installed configuration.
 
 The helper verifies a connected single-slot scheduler and the current native
 reservation or accepted GitHub worker. Before changing a binding it journals
-original drivers and persists `jy off`. An independent root systemd timer
+original drivers and waits for the scheduler to acknowledge a persistent hold
+owned by that reservation. Upgrade the scheduler and install the pinned helper
+on idle hosts with no active journal before switching the recipe. An independent root systemd timer
 reconciles abandoned or expired leases after cancellation and reboot. It stops
 only that lease's labeled guests, restores original bindings and display services,
-and verifies native GPU discovery before resuming claims. Operator configuration
-changes or recovery failures preserve quarantine.
+and verifies native GPU discovery before releasing the matching hold. Operator
+pauses, drains and quota changes survive recovery. Failed recovery retains the hold.
 
 ROCm guests use a multifunction PCIe root port and unload the assigned AMD GPU
 before shutdown. Host recovery requires the matching Windows disabled-device
