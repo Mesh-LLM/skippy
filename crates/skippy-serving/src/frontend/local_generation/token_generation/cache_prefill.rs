@@ -798,7 +798,10 @@ impl StageOpenAiBackend {
             .collect()
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "KV restore/record threads runtime mutation, cache context, tokens, prepared restore, and stats"
+    )]
     fn restore_or_record_kv_on_runtime(
         &self,
         runtime: &mut crate::frontend::iteration_scheduler::GlobalRuntimeMutation<'_>,

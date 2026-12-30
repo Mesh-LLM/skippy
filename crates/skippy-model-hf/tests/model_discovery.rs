@@ -1,4 +1,9 @@
 //! Search and startup use the real Hub adapter against an offline fixture.
+#![allow(
+    clippy::disallowed_methods,
+    reason = "integration tests read HF fixture env vars"
+)]
+
 use skippy_model_hf::{remote_catalog, search, startup::resolve_startup_model_source};
 use skippy_model_resolver::startup::StartupModelSource;
 use std::io::{Read, Write};

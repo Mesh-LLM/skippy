@@ -244,7 +244,10 @@ fn read_usage_record(path: &Path) -> Option<ModelUsageRecord> {
     serde_json::from_slice(&bytes).ok()
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "legacy usage record helper with explicit metadata fields"
+)]
 fn record_model_usage_in_dir(
     usage_dir: &Path,
     track_root: &Path,

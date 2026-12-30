@@ -1,3 +1,4 @@
+#![allow(unsafe_code, reason = "Tracy C FFI sink")]
 //! Generalised Tracy profiler sink with fiber lanes, typed zone colors,
 //! GenAI/resource zone text, GPU zones, and gauge plots.
 

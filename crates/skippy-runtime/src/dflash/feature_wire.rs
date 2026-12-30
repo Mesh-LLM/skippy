@@ -86,6 +86,10 @@ impl DFlashFeatureEncoding {
     pub fn env_override() -> Option<Self> {
         static OVERRIDE: OnceLock<Option<DFlashFeatureEncoding>> = OnceLock::new();
         *OVERRIDE.get_or_init(|| {
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "legacy env knob; migrate to RuntimeConfig/StageConfig"
+            )]
             let value = std::env::var(FEATURE_ENCODING_ENV).unwrap_or_default();
             if value.trim().is_empty() {
                 return None;

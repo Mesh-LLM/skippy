@@ -422,7 +422,10 @@ fn start_pending(
     true
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "websocket turn task owns session, lifecycle, channel, and exchange policy"
+)]
 async fn run_turn(
     executor: ResponsesSessionExecutor,
     session: ResponsesSession,

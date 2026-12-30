@@ -630,6 +630,10 @@ pub(super) fn start(telemetry: &Telemetry) {
     if SAMPLER.set(sampler).is_err() {
         return;
     }
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "legacy env knob; migrate to RuntimeConfig/StageConfig"
+    )]
     let interval = interval_from_value(env::var(METRICS_INTERVAL_ENV).ok().as_deref());
     let spawned = thread::Builder::new()
         .name("skippy-metrics".to_string())

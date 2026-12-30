@@ -718,11 +718,13 @@ fn native_pooling(pooling: sys::NativePooling) -> NativePooling {
 
 // Token is repr(transparent) over i32: same size, alignment and allocation
 // layout, so a Vec or slice of one is a Vec or slice of the other.
+#[expect(unsafe_code, reason = "repr(transparent) Token <-> i32 slice cast")]
 fn tokens_as_native(tokens: &[Token]) -> &[i32] {
     // SAFETY: see above; the slice keeps its length and lifetime.
     unsafe { std::slice::from_raw_parts(tokens.as_ptr().cast::<i32>(), tokens.len()) }
 }
 
+#[expect(unsafe_code, reason = "repr(transparent) Token <-> i32 Vec cast")]
 fn tokens_into_native(mut tokens: Vec<Token>) -> Vec<i32> {
     let (ptr, len, capacity) = (tokens.as_mut_ptr(), tokens.len(), tokens.capacity());
     std::mem::forget(tokens);
@@ -731,6 +733,7 @@ fn tokens_into_native(mut tokens: Vec<Token>) -> Vec<i32> {
     unsafe { Vec::from_raw_parts(ptr.cast::<i32>(), len, capacity) }
 }
 
+#[expect(unsafe_code, reason = "repr(transparent) Token <-> i32 Vec cast")]
 fn tokens_from_native(mut tokens: Vec<i32>) -> Vec<Token> {
     let (ptr, len, capacity) = (tokens.as_mut_ptr(), tokens.len(), tokens.capacity());
     std::mem::forget(tokens);

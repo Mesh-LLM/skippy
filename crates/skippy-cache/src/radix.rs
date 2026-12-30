@@ -800,7 +800,10 @@ fn validate_tokens(tokens: &[i32]) -> Result<()> {
 
 // Returning a value inserted through `BTreeMap::entry` keeps the entry borrow
 // alive for `'a`, which prevents the split path from mutating the map again.
-#[allow(clippy::map_entry)]
+#[allow(
+    clippy::map_entry,
+    reason = "entry borrow would prevent mutating the map on the split path"
+)]
 fn ensure_node<'a, R, E>(
     node: &'a mut RadixNode<R, E>,
     tokens: &[i32],

@@ -12,6 +12,10 @@ use serde_json::json;
 use std::path::Path;
 
 /// All CLI arguments for `skippy-model-package`, bundled to avoid too-many-arguments.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "legacy bool flags; replace with enum or typestate"
+)]
 pub struct ModelPrepareArgs<'a> {
     pub source_repo: Option<&'a str>,
     pub quant: Option<&'a str>,

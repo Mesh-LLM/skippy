@@ -16,6 +16,10 @@ use crate::execution::{
     direct_ane, temporal_attention,
 };
 
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "legacy bool flags; replace with enum or typestate"
+)]
 pub(crate) struct Spec<'a> {
     pub encoder: temporal_attention::Candidate,
     pub weighted_decoder: &'a [u8],

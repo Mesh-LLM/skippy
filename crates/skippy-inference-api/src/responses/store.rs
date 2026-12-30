@@ -67,6 +67,10 @@ pub const RESPONSE_STORAGE_ENV: &str = "SKIPPY_RESPONSE_STORAGE";
 /// Whether response storage is on, from [`RESPONSE_STORAGE_ENV`]. It is on
 /// unless set to `off`, `false`, `0` or `disabled`; an empty value counts as
 /// unset, and any other value turns storage off so a typo fails closed.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "legacy response-storage toggle env knob; migrate to typed config"
+)]
 pub fn configured_response_storage() -> bool {
     match std::env::var(RESPONSE_STORAGE_ENV) {
         Err(std::env::VarError::NotPresent) => true,

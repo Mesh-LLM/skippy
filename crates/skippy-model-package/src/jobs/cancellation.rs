@@ -8,6 +8,10 @@ use std::time::Instant;
 /// until a separate owner actually observes terminal cancellation. No status is inferred.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "legacy bool flags; replace with enum or typestate"
+)]
 pub struct CancellationReceipt {
     namespace: String,
     job_id: String,

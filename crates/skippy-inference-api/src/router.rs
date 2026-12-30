@@ -75,6 +75,10 @@ const MAX_AUDIO_MULTIPART_BODY_BYTES: usize = 64 * 1024 * 1024 + 1024 * 1024;
 /// must not impose a shorter first-byte deadline than the one configured here:
 /// it reads this so its own budget covers it (see the host runtime's
 /// `network/openai/response/probe.rs`).
+#[expect(
+    clippy::disallowed_methods,
+    reason = "legacy runtime timeout env knob; migrate to typed config"
+)]
 pub fn configured_backend_timeout() -> Option<Option<Duration>> {
     let value = match std::env::var(BACKEND_TIMEOUT_SECS_ENV) {
         Ok(value) => value,
@@ -112,6 +116,10 @@ fn parse_agent_session_header(value: &str) -> Option<HeaderName> {
     HeaderName::from_bytes(value.as_bytes()).ok()
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "legacy agent-session header env knob; migrate to typed config"
+)]
 fn configured_agent_session_header() -> Option<HeaderName> {
     let value = match std::env::var(AGENT_SESSION_HEADER_ENV) {
         Ok(value) => value,
@@ -926,7 +934,10 @@ async fn completions_stream(
 /// Prompt-array / multi-choice completions streaming: one generation per
 /// (prompt, choice), sequential on the backend, all under one shared response
 /// identity with prompt-major choice indexes and one aggregated usage chunk.
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "streaming completions fan-out passes request lifecycle and state"
+)]
 async fn completions_fan_out_stream(
     state: &FrontendState,
     context: &InferenceLifecycleContext,
@@ -1071,7 +1082,10 @@ async fn completions_fan_out_stream(
 /// Prompt-array / multi-choice completions fan-out: one backend generation per
 /// (prompt, choice), merged into one response with prompt-major indexes.
 /// Usage follows OpenAI: each prompt is counted once, completion tokens sum.
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "non-streaming completions fan-out passes request lifecycle and state"
+)]
 async fn completions_fan_out(
     state: &FrontendState,
     context: &InferenceLifecycleContext,

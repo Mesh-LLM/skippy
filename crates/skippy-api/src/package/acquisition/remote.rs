@@ -69,7 +69,10 @@ fn layer_package_progress_label(repo: &str, revision: &str) -> String {
 /// Fetch one package file through the HF cache. `force_download` fetches it
 /// again even when the cache already holds it, which replaces a cached copy
 /// that failed its digest instead of handing the same bytes back.
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "internal HF cache download helper passing explicit progress context"
+)]
 fn download_layer_package_file(
     model_api: &hf_hub::HFRepositorySync<hf_hub::RepoTypeModel>,
     revision: &str,

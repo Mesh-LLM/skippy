@@ -23,7 +23,10 @@ pub const MAX_TOP_LOGPROBS: usize = bindings::skippy::SKIPPY_MAX_TOP_LOGPROBS as
 pub type LogprobEntry = bindings::skippy::skippy_logprob_entry;
 pub type TokenLogprobs = bindings::skippy::skippy_token_logprobs;
 
-#[allow(clippy::derivable_impls)]
+#[allow(
+    clippy::derivable_impls,
+    reason = "explicit Default impl for bindgen-generated FFI type"
+)]
 impl Default for LogprobEntry {
     fn default() -> Self {
         Self {
@@ -33,7 +36,10 @@ impl Default for LogprobEntry {
     }
 }
 
-#[allow(clippy::derivable_impls)]
+#[allow(
+    clippy::derivable_impls,
+    reason = "explicit Default impl for bindgen-generated FFI type"
+)]
 impl Default for TokenLogprobs {
     fn default() -> Self {
         Self {
@@ -50,7 +56,10 @@ pub const NATIVE_MTP_MAX_DRAFT_TOKENS: usize =
 
 pub type NativeMtpDraft = bindings::skippy::skippy_native_mtp_draft;
 
-#[allow(clippy::derivable_impls)]
+#[allow(
+    clippy::derivable_impls,
+    reason = "explicit Default impl for bindgen-generated FFI type"
+)]
 impl Default for NativeMtpDraft {
     fn default() -> Self {
         Self {
@@ -66,7 +75,10 @@ impl Default for NativeMtpDraft {
 pub type TokenSignal = bindings::skippy::skippy_token_signal;
 pub type GenerationSignalWindow = bindings::skippy::skippy_generation_signal_window;
 
-#[allow(clippy::derivable_impls)]
+#[allow(
+    clippy::derivable_impls,
+    reason = "explicit Default impl for bindgen-generated FFI type"
+)]
 impl Default for TokenSignal {
     fn default() -> Self {
         Self {
@@ -80,7 +92,10 @@ impl Default for TokenSignal {
     }
 }
 
-#[allow(clippy::derivable_impls)]
+#[allow(
+    clippy::derivable_impls,
+    reason = "explicit Default impl for bindgen-generated FFI type"
+)]
 impl Default for GenerationSignalWindow {
     fn default() -> Self {
         Self {

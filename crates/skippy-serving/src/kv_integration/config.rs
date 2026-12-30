@@ -320,6 +320,10 @@ impl KvStageIntegration {
         )
     }
 
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "legacy env knobs; migrate to RuntimeConfig/StageConfig"
+    )]
     fn from_loaded_model_with_l3(
         config: &StageConfig,
         model_state_kind: Option<ModelStateKind>,
@@ -629,9 +633,17 @@ fn apply_model_disk_budget(
 }
 
 fn l3_manager_from_env(config: &StageConfig) -> Result<Option<L3CacheManager>> {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "legacy env knob; migrate to RuntimeConfig/StageConfig"
+    )]
     let Ok(root) = std::env::var("SKIPPY_L3_DIR") else {
         return Ok(None);
     };
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "legacy env knob; migrate to RuntimeConfig/StageConfig"
+    )]
     let budget_bytes = std::env::var("SKIPPY_L3_BUDGET_BYTES")
         .ok()
         .and_then(|value| value.parse::<u64>().ok());
@@ -1104,6 +1116,10 @@ fn shared_checkpoint_align(config: &StageConfig) -> NonZeroU64 {
     }
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "legacy env knob; migrate to RuntimeConfig/StageConfig"
+)]
 pub(super) fn effective_cache_config(config: &StageConfig) -> Option<StageKvCacheConfig> {
     // An explicit environment kill-switch beats the planned stage config so
     // benches and incident response can turn the prefix cache off without

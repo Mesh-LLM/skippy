@@ -350,6 +350,10 @@ impl UnansweredOutput {
 }
 
 #[derive(Serialize)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "legacy bool flags; replace with enum or typestate"
+)]
 pub struct HeadOutput {
     pub positions: Vec<HeadPositionOutput>,
     /// Tokens accepted only within the tie band.
@@ -417,6 +421,10 @@ impl ReasoningOutput {
 }
 
 #[derive(Serialize)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "legacy bool flags; replace with enum or typestate"
+)]
 pub struct HeadPositionOutput {
     pub position: u32,
     pub sampled: i32,

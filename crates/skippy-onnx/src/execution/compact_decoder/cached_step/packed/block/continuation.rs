@@ -116,6 +116,12 @@ impl Continuation {
             .collect::<Vec<_>>();
         let body = body::prepare_append(decoder, token_input, logits, steps)?;
         let export = body::export_cpu(&body, scratch, body::Precision::Fp16)?;
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "legacy env knob; migrate to typed config"
+        )]
+        let compress_body = !cfg!(feature = "coreml-cpu-control")
+            || std::env::var_os("ONNX_PACKED_COMPILED_BODY_INT8").is_none_or(|value| value != "0");
         let artifact = assemble(
             &body,
             &export,
@@ -128,9 +134,7 @@ impl Continuation {
                     eos: usize::try_from(eos)?,
                     score_branch,
                 },
-                compress_body: !cfg!(feature = "coreml-cpu-control")
-                    || std::env::var_os("ONNX_PACKED_COMPILED_BODY_INT8")
-                        .is_none_or(|value| value != "0"),
+                compress_body,
             },
             scratch,
         )?;

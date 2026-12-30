@@ -137,7 +137,10 @@ pub fn core_parity(args: CoreParityArgs) -> Result<()> {
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "chain runner helper forwards CLI and baseline config"
+)]
 fn run_chain_with_baseline(
     runtime: &crate::cli::RuntimeArgs,
     server: &ServerArgs,

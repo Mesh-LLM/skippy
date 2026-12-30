@@ -1,3 +1,9 @@
+#![allow(unsafe_code, reason = "mmap and page-aligned KV cache buffer boundary")]
+#![cfg_attr(
+    test,
+    allow(clippy::disallowed_methods, reason = "tests inspect/restore env")
+)]
+
 pub mod cachegen;
 pub mod config;
 pub mod disk_policy;

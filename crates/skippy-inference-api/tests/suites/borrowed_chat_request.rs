@@ -17,6 +17,7 @@ struct CountingAllocator;
 
 // SAFETY: all allocation operations delegate unchanged to the system allocator.
 // The counter is thread-local and does not allocate or retain pointers.
+#[allow(unsafe_code, reason = "test global allocator counter")]
 unsafe impl GlobalAlloc for CountingAllocator {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         ALLOCATIONS.with(|count| count.set(count.get().map(|n| n + 1)));

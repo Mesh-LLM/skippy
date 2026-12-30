@@ -15,7 +15,10 @@ pub enum ModelSearchSort {
 
 #[derive(Subcommand, Debug, Clone)]
 // CLI enums mirror clap's argument shape; boxing these fields would make the parser harder to maintain.
-#[allow(clippy::large_enum_variant)]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "clap subcommand variants mirror CLI arguments"
+)]
 pub enum ModelsCommand {
     /// Package a GGUF model for staged inference by splitting it into layer files on Hugging Face Jobs.
     Package {

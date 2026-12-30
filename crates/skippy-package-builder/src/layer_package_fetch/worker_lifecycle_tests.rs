@@ -20,6 +20,10 @@ fn owned_worker() {
     if mode == "escape-group" {
         // SAFETY: this dedicated fixture moves only itself into its parent's
         // existing group, exercising direct-child fallback without signalling it.
+        #[allow(
+            unsafe_code,
+            reason = "test moves fixture child into parent process group"
+        )]
         unsafe {
             assert_eq!(libc::setpgid(0, libc::getpgid(libc::getppid())), 0);
         }
@@ -55,7 +59,9 @@ fn assert_reaped(directory: &std::path::Path) {
         .parse()
         .unwrap();
     // SAFETY: zero signal is an existence probe for the fixture PID.
-    assert_eq!(unsafe { libc::kill(pid, 0) }, -1);
+    #[allow(unsafe_code, reason = "test probes reaped worker PID via libc::kill")]
+    let rc = unsafe { libc::kill(pid, 0) };
+    assert_eq!(rc, -1);
     assert_eq!(
         std::io::Error::last_os_error().raw_os_error(),
         Some(libc::ESRCH)

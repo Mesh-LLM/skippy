@@ -13,7 +13,10 @@ pub(super) struct EmbeddedPrefixRestore {
 }
 
 impl StageOpenAiBackend {
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "prefix restore threads request metadata, stream, tokens, sampling, and cache stats"
+    )]
     pub(super) fn restore_embedded_prefix(
         &self,
         request: &EmbeddedStageZeroGeneration<'_>,

@@ -77,6 +77,10 @@ pub(super) fn start(telemetry: &Telemetry, endpoint: Option<&str>) {
     if telemetry.level == TelemetryLevel::Off || LOG.get().is_some() {
         return;
     }
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "legacy env knob; migrate to RuntimeConfig/StageConfig"
+    )]
     let Some(sinks) = LogSinks::open(
         env::var_os(LOGS_FILE_ENV).filter(|path| !path.is_empty()),
         endpoint,

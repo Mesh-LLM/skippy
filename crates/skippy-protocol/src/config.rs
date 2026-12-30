@@ -937,6 +937,10 @@ impl StageSpeculativePolicy {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "legacy bool flags; replace with enum or typestate"
+)]
 pub struct StageConfig {
     pub run_id: String,
     pub topology_id: String,

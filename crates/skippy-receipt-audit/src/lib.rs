@@ -1,4 +1,8 @@
 #![forbid(unsafe_code)]
+#![allow(
+    clippy::disallowed_methods,
+    reason = "audit crate reads cache/model directory env"
+)]
 //! The audit of an inference receipt against a claimed GGUF, on the
 //! client's own machine.
 //!

@@ -167,7 +167,10 @@ mod tests {
         );
         let panicked = super::EmbeddedFrontendTask(Some(tokio::spawn(async {
             panic!("frontend panic");
-            #[allow(unreachable_code)]
+            #[allow(
+                unreachable_code,
+                reason = "explicit return type annotation after intentional panic in test"
+            )]
             Ok(())
         })));
         assert!(

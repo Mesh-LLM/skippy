@@ -1,4 +1,6 @@
 //! Example host using only Skippy's serving API for model-open observations.
+#![allow(clippy::disallowed_methods, reason = "tests inspect/restore env")]
+
 use std::sync::mpsc::{self, Receiver};
 
 use skippy_api::serving::{

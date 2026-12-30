@@ -31,7 +31,10 @@ use std::net::TcpStream;
 use std::sync::Arc;
 use std::time::Instant;
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "stop handler threads stage config, transport streams, scheduler, and session state"
+)]
 pub(super) fn handle_stop(
     config: &StageConfig,
     iteration_scheduler: &IterationScheduler,
@@ -162,7 +165,10 @@ pub(super) fn handle_stop(
     send_reply_ack_with_stats(upstream, stop_stats).context("send stop ACK")
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "verify retirement handler threads scheduler, transport stream, and forwarder state"
+)]
 pub(super) fn handle_verify_retirement(
     iteration_scheduler: &IterationScheduler,
     mut downstream: Option<&mut TcpStream>,
@@ -198,7 +204,10 @@ pub(super) fn handle_verify_retirement(
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "session control handler threads scheduler, transport streams, and reply state"
+)]
 pub(super) fn handle_session_control(
     iteration_scheduler: &IterationScheduler,
     upstream: &mut TcpStream,
@@ -251,7 +260,10 @@ pub(super) fn handle_session_control(
     send_reply_ack_with_stats(upstream, control_stats).context("session control ack")
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "generation control handler threads stage config, streams, scheduler, and return channels"
+)]
 pub(super) fn handle_generation_control(
     config: &StageConfig,
     topology: Option<&StageTopology>,
@@ -324,7 +336,10 @@ pub(super) fn handle_generation_control(
     send_reply_ack_with_stats(upstream, generation_stats).context("generation config ack")
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "prefix cache control handler threads stage config, admission, KV, and transport state"
+)]
 pub(super) fn handle_prefix_cache_control(
     config: &StageConfig,
     admission: &crate::binary_transport::work_admission::FrameAdmission,

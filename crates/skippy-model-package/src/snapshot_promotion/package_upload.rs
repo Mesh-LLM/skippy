@@ -30,6 +30,10 @@ pub struct Attempt {
     pub error: Option<String>,
 }
 #[derive(Serialize)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "legacy bool flags; replace with enum or typestate"
+)]
 pub struct Receipt {
     pub schema_version: u32,
     pub repo: String,

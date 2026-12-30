@@ -99,6 +99,10 @@ impl SpeculationStandDown {
 /// Counts and flags only. Message text, tool names, and tool schemas are
 /// never read into this, so it cannot carry content.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "legacy bool flags; replace with enum or typestate"
+)]
 pub struct RequestShape {
     /// A chat request (messages) rather than a raw completion prompt.
     pub chat: bool,

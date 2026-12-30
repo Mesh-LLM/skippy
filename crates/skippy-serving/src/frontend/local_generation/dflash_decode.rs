@@ -71,6 +71,10 @@ pub(super) enum CaptureModeUpdate {
 /// are sized after drafting. `SKIPPY_DFLASH_DRAFT_OVERLAP=0` drafts each
 /// block at the start of its own step, and `=1` overlaps for every draft
 /// whose windows are sized after drafting.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "legacy env knob; migrate to RuntimeConfig/StageConfig"
+)]
 fn draft_overlap(reports_confidences: bool) -> bool {
     static SETTING: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
     draft_overlap_by(
@@ -547,7 +551,10 @@ impl DFlashDecodeState {
     /// greedy and stochastic sampling exact. `speculation_admitted` excludes
     /// logprobs requests, whose rows past a rejection would not line up, and
     /// generation hooks need serial steps.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "DFlash session constructor threads request, admission, policy, load, and draft modes"
+    )]
     fn for_request(
         request: &LocalGeneration<'_>,
         speculation_admitted: bool,

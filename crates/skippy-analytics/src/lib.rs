@@ -1,4 +1,8 @@
 #![forbid(unsafe_code)]
+#![allow(
+    clippy::disallowed_methods,
+    reason = "analytics boundary reads opt-out and host env"
+)]
 //! Anonymous, opt-out product analytics for Skippy.
 //!
 //! # What this is

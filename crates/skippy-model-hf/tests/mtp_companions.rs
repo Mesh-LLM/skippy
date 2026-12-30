@@ -1,4 +1,5 @@
 //! An MTP companion cached beside its model is never taken for the model.
+#![allow(unsafe_code, reason = "tests mutate process env")]
 
 use serial_test::serial;
 use skippy_model_hf::store::{delete, installed, local};

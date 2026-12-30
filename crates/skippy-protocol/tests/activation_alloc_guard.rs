@@ -1,3 +1,5 @@
+#![allow(unsafe_code, reason = "test global allocator counter")]
+
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::io::Cursor;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};

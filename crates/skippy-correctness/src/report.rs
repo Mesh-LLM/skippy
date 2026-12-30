@@ -209,6 +209,10 @@ pub struct SplitScanReport {
 }
 
 #[derive(Debug, Serialize)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "legacy bool flags; replace with enum or typestate"
+)]
 pub struct StateHandoffReport {
     pub mode: &'static str,
     pub status: &'static str,
@@ -349,6 +353,10 @@ pub struct StatePayloadBlockDigestReport {
 }
 
 #[derive(Debug, Serialize)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "legacy bool flags; replace with enum or typestate"
+)]
 pub struct NativeMtpOpenAiAbReport {
     pub mode: &'static str,
     pub status: &'static str,
@@ -553,6 +561,10 @@ pub struct GlmDsaDownstreamParityReport {
 }
 
 #[derive(Debug, Serialize)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "legacy bool flags; replace with enum or typestate"
+)]
 pub struct GlmDsaSemanticParityReport {
     pub matched: bool,
     pub activation_atol: f32,

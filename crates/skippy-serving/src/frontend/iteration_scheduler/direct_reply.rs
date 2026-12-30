@@ -151,7 +151,10 @@ impl DirectReply {
     /// Delivers `outcome` and, for an active decode stream that has not hit
     /// its token limit, EOG, caller stop, or cancellation, returns the next
     /// 1-token [`DirectIteration`] to enqueue on the worker.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "direct reply continuation threads session, sampling, step metadata, deadline, and outcome"
+    )]
     pub(super) fn send_and_advance(
         mut self,
         session_id: String,

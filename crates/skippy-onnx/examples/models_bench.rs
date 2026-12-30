@@ -1,6 +1,8 @@
 //! Complete native task timers. File reads, image decoding and JSON snapshots are excluded.
 //! Whisper WAV decoding and feature extraction are included.
 
+#![allow(unsafe_code, reason = "benchmark queries peak RSS via libc::getrusage")]
+
 use std::{
     io::{self, BufRead, Write},
     path::PathBuf,

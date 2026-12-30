@@ -421,7 +421,10 @@ fn insert_stage_if_needed_locked(
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "internal OTLP span row insert helper"
+)]
 fn insert_span_locked(
     conn: &Connection,
     retain_raw_otlp: bool,

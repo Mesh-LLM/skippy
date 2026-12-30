@@ -23,6 +23,7 @@ const DEFAULT_CORPUS: &str = "skippy/evals/corpora/kv_mixed_prompts.jsonl";
 
 #[derive(Parser)]
 #[command(about = "Benchmark a target/draft model pair for speculative decoding")]
+#[allow(clippy::struct_excessive_bools, reason = "clap CLI flags")]
 struct Args {
     #[arg(long)]
     target_model_path: PathBuf,

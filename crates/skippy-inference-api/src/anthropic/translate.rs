@@ -906,6 +906,10 @@ struct ToolStreamBlock {
 }
 
 #[derive(Debug, Default)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "legacy bool flags; replace with enum or typestate"
+)]
 pub struct MessagesStreamAssembler {
     emit_thinking: bool,
     thinking_block_open: bool,

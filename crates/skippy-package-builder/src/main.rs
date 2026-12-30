@@ -1,3 +1,8 @@
+#![allow(
+    clippy::disallowed_methods,
+    reason = "CLI binary reads terminal/progress env vars and test harness env"
+)]
+
 use anyhow::{Context, Result};
 use clap::Parser;
 
@@ -41,7 +46,13 @@ fn prepare_model_download_directories() {
         eprintln!("⚠ {fallback}");
     }
     // SAFETY: runs before any Tokio runtime, process is single-threaded.
-    unsafe { prepared.apply_to_process_environment() };
+    #[expect(
+        unsafe_code,
+        reason = "applies prepared cache env vars before Tokio runtime starts"
+    )]
+    unsafe {
+        prepared.apply_to_process_environment()
+    };
 }
 
 // ponytail: main runs on a child thread because the Windows main thread has a

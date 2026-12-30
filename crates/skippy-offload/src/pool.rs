@@ -128,11 +128,19 @@ pub struct OffloadPool<D: OffloadDevice, R: Send> {
 // SAFETY: Each non-null slot uniquely owns a heap-allocated `R: Send` and grants
 // mutable access to at most one caller at a time; `inner` is `Arc<SchedulerInner<D>>`
 // which is `Send + Sync` for all `D: OffloadDevice`.
+#[expect(
+    unsafe_code,
+    reason = "each slot uniquely owns a heap-allocated R: Send"
+)]
 unsafe impl<D: OffloadDevice, R: Send> Send for OffloadPool<D, R> {}
 
 // SAFETY: Concurrent callers claim disjoint slots via `free_masks` CAS and
 // restore them via `store(..., Release)` before setting the free bit with
 // `Release`, transferring `&mut R` safely across threads.
+#[expect(
+    unsafe_code,
+    reason = "disjoint slot claims via Release/Acquire CAS transfer &mut R safely"
+)]
 unsafe impl<D: OffloadDevice, R: Send> Sync for OffloadPool<D, R> {}
 
 struct PoolCheckout<'a, R> {
@@ -146,6 +154,10 @@ struct PoolCheckout<'a, R> {
 impl<R> Deref for PoolCheckout<'_, R> {
     type Target = R;
 
+    #[expect(
+        unsafe_code,
+        reason = "checkout holds exclusive claim on slot pointer until Drop"
+    )]
     fn deref(&self) -> &Self::Target {
         // SAFETY: `ptr` was exclusively claimed from `slot`,
         // giving this guard exclusive access until `Drop` restores it.
@@ -154,6 +166,10 @@ impl<R> Deref for PoolCheckout<'_, R> {
 }
 
 impl<R> DerefMut for PoolCheckout<'_, R> {
+    #[expect(
+        unsafe_code,
+        reason = "checkout holds exclusive mutable claim on slot pointer until Drop"
+    )]
     fn deref_mut(&mut self) -> &mut Self::Target {
         // SAFETY: `ptr` was exclusively claimed from `slot`, and `&mut self`
         // guarantees unique mutable access until `Drop` restores it.
@@ -424,7 +440,13 @@ impl<D: OffloadDevice, R: Send> Drop for OffloadPool<D, R> {
                 // SAFETY: Every non-null slot owns a pointer created with
                 // `Box::into_raw(Box::new(r))` in `Self::register`, and `&mut self`
                 // ensures no active `PoolCheckout` borrows `self.slots`.
-                unsafe { drop(Box::from_raw(ptr)) };
+                #[expect(
+                    unsafe_code,
+                    reason = "slot owns Box::into_raw allocation and Drop has exclusive &mut self"
+                )]
+                unsafe {
+                    drop(Box::from_raw(ptr))
+                };
             }
         }
     }

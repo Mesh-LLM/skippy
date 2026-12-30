@@ -37,7 +37,10 @@ pub(super) fn drain_deferred_prefill_replies(
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "prediction return stream setup threads topology, timeouts, and channel registries"
+)]
 pub(in crate::binary_transport) fn configure_prediction_return_stream(
     config: &StageConfig,
     topology: Option<&StageTopology>,

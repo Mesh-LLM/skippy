@@ -56,7 +56,10 @@ fn restore_prefill_decode_route(
 }
 
 /// Restore a cached prefix and execute its remaining prefill or decode work.
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "restore-prefill-decode handler threads stage config, admission, KV, and transport state"
+)]
 pub(super) fn handle_binary_restore_prefill_decode_control(
     config: &StageConfig,
     admission: &super::work_admission::FrameAdmission,
@@ -321,7 +324,10 @@ struct RestoreDecodeTiming<'a> {
     forwarded: Option<&'a forwarding::ForwardedStageMessageView<'a>>,
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "restore-decode telemetry helper records wire metadata, timing, and hit status"
+)]
 fn emit_restore_decode_control(
     config: &StageConfig,
     telemetry: &Telemetry,

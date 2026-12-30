@@ -18,6 +18,7 @@ use skippy_model::tensor_map::TensorNameMap;
 use skippy_model::tokenizer_metadata::ensure_native_tokenizer_metadata_supported;
 
 #[derive(Debug, Parser)]
+#[allow(clippy::struct_excessive_bools, reason = "clap CLI flags")]
 pub(crate) struct PlanConvertArgs {
     source: PathBuf,
     #[arg(long)]

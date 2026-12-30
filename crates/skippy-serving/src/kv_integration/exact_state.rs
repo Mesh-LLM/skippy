@@ -796,7 +796,10 @@ impl KvStageIntegration {
     ///
     /// `retained` is this capture's reservation for a recurrent copy it
     /// already holds; the snapshot reservation takes it over.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "exact-state capture gating threads runtime lock, identity, admission, cost, and reservation"
+    )]
     fn begin_exact_state_capture(
         &self,
         runtime: &mut RuntimeState,
@@ -1086,7 +1089,10 @@ impl KvStageIntegration {
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "L3 fill-and-import threads runtime lock, identity, tier handle, location, and cost metrics"
+    )]
     fn fill_and_import(
         &self,
         runtime: &mut RuntimeState,

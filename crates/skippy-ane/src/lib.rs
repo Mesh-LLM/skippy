@@ -1,4 +1,5 @@
 //! Apple Neural Engine integration for Skippy workloads.
+#![allow(unsafe_code, reason = "Apple Core ML and ANE Objective-C FFI boundary")]
 
 use std::num::NonZeroUsize;
 use std::str::FromStr;
@@ -7,10 +8,16 @@ use std::sync::OnceLock;
 use serde::{Deserialize, Serialize};
 
 #[cfg(target_os = "macos")]
-#[allow(dead_code)]
+#[allow(
+    dead_code,
+    reason = "shared Core ML helpers used across feature configurations"
+)]
 mod coreml_common;
 #[cfg(feature = "conversion")]
-#[allow(dead_code)]
+#[allow(
+    dead_code,
+    reason = "shared MIL conversion helpers used across model builders"
+)]
 mod mil_common;
 
 pub mod dflash;
@@ -242,6 +249,10 @@ impl AnePoolPolicy {
     /// Strictly parses `SKIPPY_ANE_RUNNER_POOL_CAPACITY` (`1..=MAX`), returning
     /// [`Self::AutoHost`] when unset or empty and `Err` on invalid values such as `"0"`.
     pub fn try_from_env() -> std::result::Result<Self, String> {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "legacy env knob; migrate to RuntimeConfig/StageConfig"
+        )]
         let env_override = std::env::var(ANE_RUNNER_POOL_CAPACITY_ENV).ok();
         Self::try_from_override(env_override.as_deref())
     }
@@ -398,7 +409,11 @@ pub enum DispatchBackend {
 }
 
 #[cfg(feature = "ane-scheduler")]
-#[allow(dead_code, clippy::too_many_arguments)]
+#[allow(
+    dead_code,
+    clippy::too_many_arguments,
+    reason = "internal scheduler dispatch helper taking explicit policy and callback parameters"
+)]
 pub(crate) fn dispatch_with_scheduler<T>(
     scheduler: &AneScheduler,
     model_key: AneModelKey,
@@ -427,7 +442,7 @@ pub(crate) fn dispatch_with_scheduler<T>(
 }
 
 #[cfg(any(test, feature = "ane-scheduler"))]
-#[allow(dead_code)]
+#[allow(dead_code, reason = "helper used by tests and ane-scheduler feature")]
 pub(crate) fn rope_fp16_tables(
     positions: &[i32],
     rotary_width: usize,

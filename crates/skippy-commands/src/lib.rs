@@ -1,4 +1,8 @@
 #![forbid(unsafe_code)]
+#![allow(
+    clippy::disallowed_methods,
+    reason = "CLI command boundary reads terminal/user env"
+)]
 //! Standalone Skippy command execution and output formatting.
 //!
 //! The model-command argument contract lives here; this crate executes parsed

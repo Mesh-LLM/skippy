@@ -97,6 +97,10 @@ fn should_emulate_tool_calls_with_override(metadata_json: &str, force_emulation:
     force_emulation || !template_supports_native_tool_calls(metadata_json)
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "legacy env knob; migrate to RuntimeConfig/StageConfig"
+)]
 fn force_emulation_enabled() -> bool {
     let value = std::env::var(FORCE_EMULATION_ENV).ok();
     force_emulation_value_enabled(value.as_deref())

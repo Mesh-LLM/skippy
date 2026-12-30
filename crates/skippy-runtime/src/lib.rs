@@ -1,3 +1,12 @@
+#![allow(
+    unsafe_code,
+    reason = "native llama.cpp, Metal, and FFI runtime boundary"
+)]
+#![cfg_attr(
+    test,
+    allow(clippy::disallowed_methods, reason = "tests inspect/restore env")
+)]
+
 pub use skippy_ffi::Status;
 #[cfg(test)]
 pub(crate) use skippy_ffi::TensorRole;

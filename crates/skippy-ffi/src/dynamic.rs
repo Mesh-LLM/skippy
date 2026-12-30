@@ -130,7 +130,7 @@ fn check_runtime_abi(libraries: &[Library]) -> Result<(), NativeRuntimeLoadError
 
 macro_rules! dynamic_symbols {
     ($($name:ident($($arg:ident: $arg_ty:ty),* $(,)?) $(-> $ret:ty)?;)+) => {
-        #[allow(non_snake_case)]
+        #[allow(non_snake_case, reason = "field names match C FFI symbol names")]
         struct Symbols {
             _libraries: Vec<Library>,
             $($name: unsafe extern "C" fn($($arg_ty),*) $(-> $ret)?,)+

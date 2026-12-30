@@ -194,7 +194,10 @@ async fn single_choice_stream(
 /// role-chunk prelude repeats per choice index, every chunk carries its
 /// choice index, and one aggregated usage chunk follows the last finish chunk
 /// when the caller asked for usage.
-#[allow(clippy::too_many_lines)]
+#[allow(
+    clippy::too_many_lines,
+    reason = "streaming choice fan-out keeps SSE lifecycle and usage aggregation together"
+)]
 async fn fan_out_stream(
     state: &FrontendState,
     context: &InferenceLifecycleContext,

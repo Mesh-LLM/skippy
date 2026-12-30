@@ -1586,7 +1586,10 @@ impl<D: OffloadDevice> SchedulerState<D> {
         woken
     }
 
-    #[allow(clippy::type_complexity)]
+    #[allow(
+        clippy::type_complexity,
+        reason = "internal snapshot tuple passed directly to scheduler view builder"
+    )]
     fn build_view_inputs(
         &self,
         now: Instant,

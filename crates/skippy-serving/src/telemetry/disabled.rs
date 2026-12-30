@@ -1,6 +1,9 @@
 //! Zero-cost no-op telemetry facade compiled when the `trace` Cargo feature is disabled.
 
-#![allow(dead_code)]
+#![allow(
+    dead_code,
+    reason = "no-op telemetry facade stubs full trace-feature API surface"
+)]
 
 use std::{
     collections::BTreeMap,

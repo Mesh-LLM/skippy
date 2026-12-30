@@ -1,3 +1,12 @@
+#![allow(
+    unsafe_code,
+    reason = "native llama.cpp/mtmd/skippy C FFI bindings and dynamic loader"
+)]
+#![allow(
+    clippy::disallowed_methods,
+    reason = "FFI dynamic loader and build script inspect native runtime env"
+)]
+
 #[cfg(feature = "dynamic-runtime")]
 mod dynamic_library;
 

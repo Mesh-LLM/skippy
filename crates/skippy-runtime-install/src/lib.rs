@@ -1,4 +1,9 @@
 #![cfg_attr(not(test), forbid(unsafe_code))]
+#![cfg_attr(test, allow(unsafe_code, reason = "tests mutate process env"))]
+#![allow(
+    clippy::disallowed_methods,
+    reason = "runtime installer discovers bundles and caches from env"
+)]
 
 mod cache;
 mod catalog_match;

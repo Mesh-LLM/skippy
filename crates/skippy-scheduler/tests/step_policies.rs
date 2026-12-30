@@ -3,6 +3,7 @@
 //! 4,096-deep hit/miss mix at 4 lanes, 16 lanes at depth). The plan each
 //! makes is pinned in evals/skippy-step-policy-fixtures.json; set
 //! SKIPPY_STEP_FIXTURES_WRITE=1 to rewrite it after a deliberate change.
+#![allow(clippy::disallowed_methods, reason = "tests inspect/restore env")]
 
 #[path = "support/steps.rs"]
 mod steps;

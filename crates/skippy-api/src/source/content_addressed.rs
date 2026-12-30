@@ -564,7 +564,10 @@ pub(super) fn validate_source_set(model_path: &Path) -> Result<()> {
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "canonical manifest digest hashes explicit model metadata fields"
+)]
 pub(super) fn manifest_sha256(
     source_model_sha256: &str,
     source_model_bytes: u64,

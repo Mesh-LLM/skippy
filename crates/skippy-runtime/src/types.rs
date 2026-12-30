@@ -42,6 +42,10 @@ pub enum ModelStateKind {
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "legacy bool flags; replace with enum or typestate"
+)]
 pub struct MemoryCacheCapabilities {
     pub resident: bool,
     /// Resident state is an indivisible recurrent checkpoint, not a sliceable KV alias.
@@ -1048,6 +1052,10 @@ impl Default for ChatTemplateOptions {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "legacy bool flags; replace with enum or typestate"
+)]
 pub struct ChatTemplateJsonOptions {
     pub add_assistant: bool,
     pub enable_thinking: Option<bool>,

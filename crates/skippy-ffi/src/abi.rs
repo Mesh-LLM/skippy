@@ -349,7 +349,10 @@ pub fn status_from_raw(raw: i32) -> Option<Status> {
 }
 pub type LoadMode = bindings::skippy::skippy_load_mode;
 
-#[allow(clippy::derivable_impls)]
+#[allow(
+    clippy::derivable_impls,
+    reason = "explicit Default impl for bindgen-generated FFI type"
+)]
 impl Default for LoadMode {
     fn default() -> Self {
         Self::RuntimeSlice
@@ -358,7 +361,10 @@ impl Default for LoadMode {
 
 pub type MtpSource = bindings::skippy::skippy_mtp_source;
 
-#[allow(clippy::derivable_impls)]
+#[allow(
+    clippy::derivable_impls,
+    reason = "explicit Default impl for bindgen-generated FFI type"
+)]
 impl Default for MtpSource {
     fn default() -> Self {
         Self::Disabled
