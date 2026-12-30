@@ -14,7 +14,7 @@ default = []
 ane-async = ["skippy-offload/async"]
 
 [dependencies]
-skippy-offload = { path = "../skippy-offload", version = "0.80.0" }
+skippy-offload = { path = "../skippy-offload", version = "0.80.19" }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }
