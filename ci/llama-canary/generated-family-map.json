@@ -41,6 +41,7 @@
     "hunyuan-dense": ["src/models/hunyuan-dense.cpp", "src/models/hunyuan-vl.cpp"],
     "hy-v3": ["src/models/hy-v3.cpp"],
     "inkling": ["src/models/inkling.cpp"],
+    "inkling2": ["src/models/inkling2-loop.cpp", "src/models/inkling2.cpp"],
     "internlm2": ["src/models/internlm2.cpp"],
     "jais": ["src/models/jais.cpp"],
     "jais2": ["src/models/jais2.cpp"],

@@ -36,6 +36,28 @@ regressions that an aggregate comparison can hide.
   cache-format experiment with different prefix reuse. These comparisons use
   Q8_0 keys and values in Skippy.
 
+## Long prompts and timing
+
+Both presets use `GI_TAIL45=1` and `GI_FINAL84=1`. On eligible single-sequence
+prefills of 4,096, 6,144 or 8,192 tokens, the final attention block keeps the
+last 16 query rows. At 6,144 and 8,192 tokens the second switch can restrict
+the remaining final-block work to 512 rows. The model stores 24 blocks and
+visits the 12-block core three times. Physical block 23 is visit 48, after
+all core passes. The extra cache slots belong to the earlier passes.
+These shortcuts depend on which outputs and convolution state are needed.
+The short quality suites do not establish accuracy for these long inputs.
+Unset both variables and restart to compare ordinary full-row execution.
+
+The recorded AgentX runs included `GI_DEBUG*`, `GI_TRACE*` and
+`GI_SUFFIX_TRACE` logging during encoding. The supplied presets now omit
+these diagnostics. Use fresh processes and the same logging settings on
+both sides of a timing comparison.
+
+The research patches use private operation parameters for compact masks and
+last-row selection. A production implementation needs explicit graph fields
+with validation on both the builder and Metal sides. The target and draft
+must also agree on the feature layers before enabling any shortcut.
+
 ## Historical results
 
 All measurements below predate the rebase onto the Turbo4 queue. They describe the experiments on a 40-core GPU M5 Max.

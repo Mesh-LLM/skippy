@@ -93,3 +93,6 @@
 0093-models-opt-into-bounded-inkling-expert-prefill-cache.patch
 0094-models-defer-metal-mappings-for-cached-inkling-experts.patch
 0095-models-budget-optional-inkling-int8-prompt-mirrors.patch
+0096-metal-guard-mixed-cache-attention.patch
+0097-models-declare-panel-lifetimes-and-align-int8-scratch.patch
+0098-metal-test-inkling-products-and-mixed-cache-dispatch.patch

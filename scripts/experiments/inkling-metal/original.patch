@@ -1,8 +1,7 @@
-From 042c965749a68cca77ecd1507161cd908349ddc3 Mon Sep 17 00:00:00 2001
+From 9849b356908431dc615ae7880160bf4b9167a2ce Mon Sep 17 00:00:00 2001
 From: Skippy CI <ci@skippy.local>
-Date: Tue, 29 Dec 2026 18:10:07 +1300
-Subject: [PATCH] perf(metal): fuse full-size expert tiles with original
- weights
+Date: Wed, 30 Dec 2026 23:19:50 +1300
+Subject: [PATCH] perf(metal): retain original weight formats for wide prefill
 
 ---
  ggml/src/ggml-metal/ggml-metal-ops.cpp        |  63 ++++++-
@@ -11,7 +10,7 @@ Subject: [PATCH] perf(metal): fuse full-size expert tiles with original
  3 files changed, 270 insertions(+), 9 deletions(-)
 
 diff --git a/ggml/src/ggml-metal/ggml-metal-ops.cpp b/ggml/src/ggml-metal/ggml-metal-ops.cpp
-index f1b11b32d..2eb6c3abf 100644
+index d2177dd13..ae31e818c 100644
 --- a/ggml/src/ggml-metal/ggml-metal-ops.cpp
 +++ b/ggml/src/ggml-metal/ggml-metal-ops.cpp
 @@ -4359,6 +4359,7 @@ int ggml_metal_op_mul_mat_id(ggml_metal_op_t ctx, int idx) {
@@ -19,10 +18,10 @@ index f1b11b32d..2eb6c3abf 100644
          // when both attribute arrays and the down input fit in the unused half
          // of the fused activation. The retained gate input guards against aliasing.
 +        const char * run182=getenv("GI_RUN159");
-         const bool int8_grid =
-             register_tiles && packed && scale_in_store && ne21 >= 64 && ggml_metal_has_expert_panels(op) &&
-             (9 + 3*ggml_metal_op_mul_mat_id_max_tiles(op, 48))*sizeof(uint32_t) <= ggml_metal_op_mul_mat_id_extra_tpe(op) &&
-@@ -4418,6 +4419,12 @@ int ggml_metal_op_mul_mat_id(ggml_metal_op_t ctx, int idx) {
+         // The tile list before the IDs is only word aligned. Account for
+         // padding from the actual buffer offset in both admission and dispatch.
+         const size_t down_offset = GGML_PAD(bid_ids.offs + ggml_metal_op_mul_mat_id_extra_ids(op), 256);
+@@ -4420,6 +4421,12 @@ int ggml_metal_op_mul_mat_id(ggml_metal_op_t ctx, int idx) {
              if(!p.pipeline)p=ggml_metal_library_compile_pipeline(lib,name,name,nullptr);
              return p;
          };
@@ -35,7 +34,7 @@ index f1b11b32d..2eb6c3abf 100644
          const bool scatter = medium && !op->src[5] && ne21 >= 64 && ne21 <= 768 &&
              ggml_metal_op_mul_mat_id_extra_tpe(op) + 3*row_bytes <= ggml_nbytes(dst)/2;
          {
-@@ -4434,7 +4441,7 @@ int ggml_metal_op_mul_mat_id(ggml_metal_op_t ctx, int idx) {
+@@ -4436,7 +4443,7 @@ int ggml_metal_op_mul_mat_id(ggml_metal_op_t ctx, int idx) {
  
              ggml_metal_pipeline_with_params pipeline;
              if (compact) {
@@ -44,7 +43,7 @@ index f1b11b32d..2eb6c3abf 100644
                                      : counted ? "kernel_mul_mm_id_map_int8_counted"
                                      : int8_grid && medium ? "kernel_mul_mm_id_map_int8_48"
                                      : scatter           ? "kernel_mul_mm_id_map_scatter"
-@@ -4627,7 +4634,7 @@ int ggml_metal_op_mul_mat_id(ggml_metal_op_t ctx, int idx) {
+@@ -4629,7 +4636,7 @@ int ggml_metal_op_mul_mat_id(ggml_metal_op_t ctx, int idx) {
                  if (split_grid) {
                      auto ind = bid_tpe;
                      // INT8 uses the second grid for down, with the same list.
@@ -53,7 +52,7 @@ index f1b11b32d..2eb6c3abf 100644
                      ggml_metal_encoder_dispatch_threadgroups_indirect(enc, ind, threads, 1, 1);
                  } else {
                      ggml_metal_encoder_dispatch_threadgroups(enc, max_tiles, columns, 1, 128, 1, 1);
-@@ -4647,6 +4654,11 @@ int ggml_metal_op_mul_mat_id(ggml_metal_op_t ctx, int idx) {
+@@ -4649,6 +4656,11 @@ int ggml_metal_op_mul_mat_id(ggml_metal_op_t ctx, int idx) {
              // The large list spans 36 groups of 64 columns, so launch
              // two 32-column simdgroups there and four for the tail list.
              auto panels_product = [&](bool pair) {
@@ -65,7 +64,7 @@ index f1b11b32d..2eb6c3abf 100644
                  dispatch_small(pair ? "kernel_panel_48_pair" : "kernel_panel_48_down");
                  dispatch_small(pair ? "kernel_panel_64_pair" : "kernel_panel_64_down", false);
                  dispatch_small(pair ? "kernel_panel_32_pair" : "kernel_panel_32_down");
-@@ -10126,7 +10138,10 @@ int ggml_metal_op_mix_prep(ggml_metal_op_t ctx, int idx) {
+@@ -10133,7 +10145,10 @@ int ggml_metal_op_mix_prep(ggml_metal_op_t ctx, int idx) {
  
  bool ggml_metal_op::try_moe_conv(int last, ggml_tensor * experts, ggml_tensor * weights) {
      const int j = last + 1;
@@ -77,7 +76,7 @@ index f1b11b32d..2eb6c3abf 100644
          j + 4 >= n_nodes() || node(j)->op != GGML_OP_SSM_CONV_UPDATE || getenv("GGML_METAL_INKLING_MOE_CONV_OFF")) {
          return false;
      }
-@@ -10149,16 +10164,31 @@ bool ggml_metal_op::try_moe_conv(int last, ggml_tensor * experts, ggml_tensor *
+@@ -10156,16 +10171,31 @@ bool ggml_metal_op::try_moe_conv(int last, ggml_tensor * experts, ggml_tensor *
      // the convolution and the direct skip add. Neither may escape.
      if (cv->src[3] || ggml_get_op_params_i32(cv, 0) != 0 || ggml_get_op_params_i32(cv, 1) > 1 ||
          filter->ne[0] != 4 || filter->ne[1] != 2304 || filter->type != GGML_TYPE_F32 ||
@@ -111,7 +110,7 @@ index f1b11b32d..2eb6c3abf 100644
      // Both results may reuse earlier allocations. Only the same
      // channel of the residual or history is safe to update in place.
      for (auto * dst : {out, cache}) {
-@@ -10174,7 +10204,7 @@ bool ggml_metal_op::try_moe_conv(int last, ggml_tensor * experts, ggml_tensor *
+@@ -10181,7 +10211,7 @@ bool ggml_metal_op::try_moe_conv(int last, ggml_tensor * experts, ggml_tensor *
              }
          }
      }
@@ -120,7 +119,7 @@ index f1b11b32d..2eb6c3abf 100644
      auto pipe = ggml_metal_library_get_pipeline(lib, name);
      if (!pipe.pipeline) {
          pipe = ggml_metal_library_compile_pipeline(lib, name, name, nullptr);
-@@ -10189,12 +10219,27 @@ bool ggml_metal_op::try_moe_conv(int last, ggml_tensor * experts, ggml_tensor *
+@@ -10196,12 +10226,27 @@ bool ggml_metal_op::try_moe_conv(int last, ggml_tensor * experts, ggml_tensor *
          }
      }
      ggml_metal_encoder_set_pipeline(enc, pipe);

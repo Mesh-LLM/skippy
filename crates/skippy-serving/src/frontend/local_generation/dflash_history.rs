@@ -13,6 +13,8 @@ const MIN_ROWS: usize = 4;
 pub(super) struct HistoryWindow {
     rows: usize,
     prompt_rows: usize,
+    previous_miss: bool,
+    resume_at: usize,
 }
 
 impl HistoryWindow {
@@ -35,13 +37,39 @@ impl HistoryWindow {
         (rows >= MIN_ROWS).then_some(Self {
             rows,
             prompt_rows: 0,
+            previous_miss: false,
+            resume_at: 0,
         })
+    }
+
+    /// Count all committed tokens, including neural spans and ordinary serial steps.
+    pub(super) fn record_verification(&mut self, accepted: usize, decoded: usize) {
+        if accepted == 0 && self.previous_miss {
+            self.resume_at = decoded.saturating_add(8);
+            self.previous_miss = false;
+        } else {
+            self.previous_miss = accepted == 0;
+        }
+    }
+
+    pub(super) fn lookup(
+        &self,
+        prompt: &[i32],
+        generated: &[i32],
+        decoded: usize,
+        remaining: usize,
+    ) -> Option<DFlashProposal> {
+        if decoded < self.resume_at {
+            return None;
+        }
+        self.propose(generated, remaining)
+            .or_else(|| self.propose_prompt(prompt, generated, remaining))
     }
 
     /// A prompt match can be shorter than a response cycle: the continuation
     /// is already in the input. Never cycle through the end of a prompt.
-    pub(super) fn propose_prompt(
-        self,
+    fn propose_prompt(
+        &self,
         prompt: &[i32],
         generated: &[i32],
         remaining: usize,
@@ -68,7 +96,7 @@ impl HistoryWindow {
         })
     }
 
-    pub(super) fn propose(self, generated: &[i32], remaining: usize) -> Option<DFlashProposal> {
+    fn propose(&self, generated: &[i32], remaining: usize) -> Option<DFlashProposal> {
         let rows = self.rows.min(remaining);
         if rows < MIN_ROWS || generated.len() <= SUFFIX {
             return None;
@@ -96,6 +124,26 @@ impl HistoryWindow {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn two_full_rejections_pause_both_sources_until_eight_more_tokens_commit() {
+        let mut window = HistoryWindow::bounded(64, 64).unwrap();
+        window.prompt_rows = 16;
+        let repeated = [7; 32];
+        let prompt: Vec<_> = (0..15).collect();
+        let prefix = &prompt[..10];
+        window.record_verification(0, 32);
+        window.record_verification(1, 34);
+        window.record_verification(0, 35);
+        assert!(window.lookup(&[], &repeated, 35, 64).is_some());
+        window.record_verification(0, 36);
+        assert!(window.lookup(&[], &repeated, 43, 64).is_none());
+        assert!(window.lookup(&prompt, prefix, 43, 64).is_none());
+        assert!(window.lookup(&[], &repeated, 44, 64).is_some());
+        assert!(window.lookup(&prompt, prefix, 44, 64).is_some());
+        window.record_verification(0, 45);
+        assert!(window.lookup(&[], &repeated, 45, 64).is_some());
+    }
 
     #[test]
     fn prompt_proposals_are_local_and_stop_at_the_end_of_the_prompt() {

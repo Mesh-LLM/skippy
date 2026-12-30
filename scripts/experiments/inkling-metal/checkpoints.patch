@@ -1,5 +1,5 @@
 diff --git a/crates/skippy-serving/src/frontend/local_generation/token_generation/cache_prefill.rs b/crates/skippy-serving/src/frontend/local_generation/token_generation/cache_prefill.rs
-index 79d57a8f..c8ccbbab 100644
+index b0b1b657..81c8bfcd 100644
 --- a/crates/skippy-serving/src/frontend/local_generation/token_generation/cache_prefill.rs
 +++ b/crates/skippy-serving/src/frontend/local_generation/token_generation/cache_prefill.rs
 @@ -386,6 +386,9 @@ impl StageOpenAiBackend {
@@ -16,7 +16,7 @@ index 79d57a8f..c8ccbbab 100644
                  .runtime_lock_acquires
                  .saturating_add(checkpoint_prefill.chunk_count);
  
-+            if aligned_only && boundary % 512 != 0 {
++            if aligned_only && !boundary.is_multiple_of(512) {
 +                eprintln!("SKIP216,{boundary}");
 +                suffix_start = boundary;
 +                continue;
@@ -28,7 +28,7 @@ index 79d57a8f..c8ccbbab 100644
              // full here, checkpoint capture stays optional and the
              // eviction is carried onto the first decode operation instead
              // so decode never starts without freeing headroom.
-+            if aligned_only && request.prompt_token_ids.len() % 512 != 0 {
++            if aligned_only && !request.prompt_token_ids.len().is_multiple_of(512) {
 +                return Ok(self.enqueue_decode_headroom(session_id, &mut outcome.record));
 +            }
              if prompt_end_covered(

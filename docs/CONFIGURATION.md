@@ -52,7 +52,7 @@ use a fresh process and separate prompt caches when comparing settings.
   KV cache and temporary activations. If the extra data does not fit, the
   runtime keeps the exact panels that fit. Check the model-load log for
   `dense matrices for INT8 prefill` to confirm that packing succeeded.
-- `INKLING2_PREFILL_SPLIT_K=1` splits eligible controller projections into
+- `GGML_METAL_CTL_SPLIT_K=1` splits eligible controller projections into
   eight partial sums for microbatches of 64 through 512 tokens. It changes
   the order of floating-point addition independently of the panel budget.
 
@@ -63,12 +63,12 @@ a shell for a fresh model load, run
 ```sh
 export INKLING2_PREFILL_CACHE_MIB=11649
 export INKLING2_PREFILL_INT8=1
-export INKLING2_PREFILL_SPLIT_K=1
+export GGML_METAL_CTL_SPLIT_K=1
 ```
 
-The on-disk GGUF is unchanged. Single-token decoding uses the existing
-kernels, but its prompt state can differ. Only single-device inference has
-been measured with these settings.
+The on-disk GGUF is unchanged. Single-token decoding can read the same
+cached panels. Its kernels and prompt state can both differ. Measurements
+cover single-device inference only.
 
 #### Repeated prompt shapes with plain decoding
 
@@ -107,7 +107,16 @@ export SKIPPY_DFLASH_HISTORY_ROWS=32
 export SKIPPY_DFLASH_PROMPT_ROWS=16
 ```
 
-The target verifies each proposal. Both settings default to off. Check
+The target verifies each proposal. The row settings are independent of
+`--dflash-max-tokens` and the adaptive neural draft width. With a seven-token
+neural limit, a 32-row lookup can verify 31 proposed tokens and the anchor
+if the batch and remaining response budget allow it.
+
+Two consecutive lookups with no accepted draft tokens pause both lookup
+sources for eight more output tokens. Any accepted draft token resets the
+miss count. Neural and serial decoding continue during the pause.
+
+Both settings default to off. Check
 normal stopping and text quality separately from fixed-length throughput.
 The [Inkling research kit](../scripts/experiments/inkling-metal/README.md)
 records the comparisons and keeps the wide prefill and cache experiments

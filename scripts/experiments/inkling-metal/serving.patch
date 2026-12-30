@@ -115,7 +115,7 @@ index 0b81fe43..50b5850d 100644
  
      impl DeterministicRng {
 diff --git a/crates/skippy-runtime/src/dflash.rs b/crates/skippy-runtime/src/dflash.rs
-index a8cb68f7..a378e568 100644
+index a8cb68f7..9102465c 100644
 --- a/crates/skippy-runtime/src/dflash.rs
 +++ b/crates/skippy-runtime/src/dflash.rs
 @@ -614,8 +614,13 @@ impl DFlashDraft {
@@ -258,7 +258,7 @@ index a8cb68f7..a378e568 100644
          if phase == TargetPhase::Decode {
              self.record_ingest(started);
          }
-@@ -1811,6 +1852,28 @@ impl StageSession {
+@@ -1811,6 +1852,27 @@ impl StageSession {
          self.dflash.as_ref().map(|link| link.stats)
      }
  
@@ -266,8 +266,7 @@ index a8cb68f7..a378e568 100644
 +    pub fn dflash_local_final_capture(&mut self, enabled: bool) {
 +        if let Some(link) = self.dflash.as_ref() {
 +            link.with_draft(|draft, _| {
-+                if draft.info.target_layer_ids == [5, 23, 41, 48]
-+                    && draft.local_layers == [true; 4]
++                if draft.info.target_layer_ids == [5, 23, 41, 48] && draft.local_layers == [true; 4]
 +                {
 +                    // SAFETY: the runtime worker serializes this target context.
 +                    unsafe { (draft.api.set_embeddings_layer_inp)(draft.target_ctx, 48, enabled) };
@@ -464,65 +463,82 @@ index 9ebb16ab..e16ab1d2 100644
          return Err(InferenceError::invalid_request(format!(
              "scheduler iteration exceeds the {token_limit}-token configured iteration limit"
 diff --git a/crates/skippy-serving/src/frontend/iteration_scheduler/direct_execution.rs b/crates/skippy-serving/src/frontend/iteration_scheduler/direct_execution.rs
-index a013b5f9..a59ccefe 100644
+index a013b5f9..d50e1503 100644
 --- a/crates/skippy-serving/src/frontend/iteration_scheduler/direct_execution.rs
 +++ b/crates/skippy-serving/src/frontend/iteration_scheduler/direct_execution.rs
-@@ -136,7 +136,54 @@ impl SchedulerWorker {
+@@ -17,6 +17,60 @@ struct BatchTiming {
+     max_context_tokens: u64,
+ }
+ 
++fn with_draft_window<T>(
++    runtime: &mut RuntimeState,
++    runnable: &[Runnable],
++    execute: impl FnOnce(&mut RuntimeState) -> T,
++) -> T {
++    // For one local stream, a chunk entirely outside every future draft
++    // attention window need not be ingested by the draft. Restore normal
++    // ingestion on both success and error before processing the result.
++    let unattended = match (runnable, runtime.local_draft_window) {
++        ([(request, _)], Some(window)) if outside_draft_window(request, window) => {
++            Some(&request.session_id)
++        }
++        _ => None,
++    };
++    if let Some(session) = unattended {
++        runtime.dflash_split_mark_unattended(session, true);
++    }
++    let partial = match (runnable, runtime.local_draft_window) {
++        ([(request, _)], Some(window))
++            if unattended.is_none()
++                && std::env::var_os("INKLING2_DRAFT_SUFFIX").is_some_and(|v| v == "1") =>
++        {
++            draft_suffix_offset(request, window).map(|offset| {
++                let session = &request.session_id;
++                runtime.local_draft_prefix(
++                    session,
++                    Some((
++                        request.step_meta.done_tokens,
++                        request.token_ids.len(),
++                        offset,
++                    )),
++                );
++                session
++            })
++        }
++        _ => None,
++    };
++    let skip_final = unattended.filter(|_| std::env::var_os("GI_TAIL45").is_some_and(|v| v == "1"));
++    if let Some(session) = skip_final {
++        runtime.local_final_capture(session, false);
++    }
++    let result = execute(runtime);
++    if let Some(session) = skip_final {
++        runtime.local_final_capture(session, true);
++    }
++    if let Some(session) = partial {
++        runtime.local_draft_prefix(session, None);
++    }
++    if let Some(session) = unattended {
++        runtime.dflash_split_mark_unattended(session, false);
++    }
++    result
++}
++
+ impl SchedulerWorker {
+     /// What one direct batch may hold.
+     pub(super) fn batch_limits(&self) -> BatchLimits {
+@@ -136,7 +190,9 @@ impl SchedulerWorker {
              .map(|(request, _)| request.enqueued_at.elapsed().as_secs_f64() * 1_000.0)
              .collect();
          let step_started = Instant::now();
-+        // For one local stream, a chunk entirely outside every future draft
-+        // attention window need not be ingested by the draft. Restore normal
-+        // ingestion on both success and error before processing the result.
-+        let unattended = match (runnable.as_slice(), runtime.local_draft_window) {
-+            ([(request, _)], Some(window)) if outside_draft_window(request, window) => {
-+                Some(&request.session_id)
-+            }
-+            _ => None,
-+        };
-+        if let Some(session) = unattended {
-+            runtime.dflash_split_mark_unattended(session, true);
-+        }
-+        let partial = match (runnable.as_slice(), runtime.local_draft_window) {
-+            ([(request, _)], Some(window))
-+                if unattended.is_none()
-+                    && std::env::var_os("INKLING2_DRAFT_SUFFIX").is_some_and(|v| v == "1") =>
-+            {
-+                draft_suffix_offset(request, window).map(|offset| {
-+                    let session = &request.session_id;
-+                    runtime.local_draft_prefix(
-+                        session,
-+                        Some((
-+                            request.step_meta.done_tokens,
-+                            request.token_ids.len(),
-+                            offset,
-+                        )),
-+                    );
-+                    session
-+                })
-+            }
-+            _ => None,
-+        };
-+        let skip_final = unattended.filter(|_| {
-+            std::env::var_os("GI_TAIL45").is_some_and(|v| v == "1")
+-        let result = runtime.iteration_batch_scored(&requests, &selections);
++        let result = with_draft_window(&mut runtime, &runnable, |runtime| {
++            runtime.iteration_batch_scored(&requests, &selections)
 +        });
-+        if let Some(session) = skip_final {
-+            runtime.local_final_capture(session, false);
-+        }
-         let result = runtime.iteration_batch_scored(&requests, &selections);
-+        if let Some(session) = skip_final {
-+            runtime.local_final_capture(session, true);
-+        }
-+        if let Some(session) = partial {
-+            runtime.local_draft_prefix(session, None);
-+        }
-+        if let Some(session) = unattended {
-+            runtime.dflash_split_mark_unattended(session, false);
-+        }
          let step_elapsed = step_started.elapsed();
          let hold = hold_started.elapsed();
          let eog_flags = match &result {
-@@ -362,6 +409,52 @@ pub(super) fn drop_inactive(queue: &mut VecDeque<DirectIteration>) {
+@@ -362,6 +418,52 @@ pub(super) fn drop_inactive(queue: &mut VecDeque<DirectIteration>) {
          .collect();
  }
  

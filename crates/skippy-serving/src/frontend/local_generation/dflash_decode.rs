@@ -311,6 +311,14 @@ impl AdaptiveBlocks {
         self.session.update_load(load);
     }
 
+    /// Lookup bypasses the normal block chooser. Close the previous serial
+    /// step before verification and drop any unreported service-time sample.
+    fn before_history_verification(&mut self, load: SpeculativeLoad) {
+        self.update_load(load);
+        self.finish_serial_step();
+        self.serial_started = None;
+    }
+
     /// Times the serial step that ran since the previous call, if one did.
     pub(in crate::frontend) fn finish_serial_step(&mut self) {
         if self.service_cost {
@@ -763,17 +771,19 @@ impl StageOpenAiBackend {
             return Ok(DFlashSpanProgress::NotUsed);
         };
         let remaining = (request.max_tokens as usize).saturating_sub(state.decoded_tokens);
-        let history = dflash.history.and_then(|window| {
-            window
-                .propose(&state.generated_token_ids, remaining)
-                .or_else(|| {
-                    window.propose_prompt(
-                        request.prompt_token_ids,
-                        &state.generated_token_ids,
-                        remaining,
-                    )
-                })
+        let history = dflash.history.as_ref().and_then(|window| {
+            window.lookup(
+                request.prompt_token_ids,
+                &state.generated_token_ids,
+                state.decoded_tokens,
+                remaining,
+            )
         });
+        if history.is_some()
+            && let Some(adaptive) = dflash.adaptive.as_mut()
+        {
+            adaptive.before_history_verification(self.generation_limit.generation_load());
+        }
         if history.is_some() || dflash.rows.is_some() {
             return self.execute_lookup_or_confidence_span(
                 request, session_id, state, history, emit_token,
@@ -1241,6 +1251,9 @@ impl StageOpenAiBackend {
             // History has no neural confidence and can run much wider.
             // Record its tokens above, but keep it out of neural calibration.
             if from_history {
+                if let Some(window) = dflash.history.as_mut() {
+                    window.record_verification(accepted, state.decoded_tokens);
+                }
                 if let Some(rows) = dflash.rows.as_mut() {
                     rows.discard_history_cycle();
                 }
@@ -1465,6 +1478,34 @@ mod tests {
 
     fn load(lanes: usize, generation: u64) -> SpeculativeLoad {
         SpeculativeLoad::new(nz(lanes), generation)
+    }
+
+    #[test]
+    fn history_verification_leaves_no_serial_timer_or_extra_service_sample() {
+        for service_cost in [false, true] {
+            let policy = test_policy();
+            let path = PathBuf::from("/test/history-timer.gguf");
+            let key = SpeculativeModelKey::new(path.clone());
+            let mut blocks = AdaptiveBlocks::new(
+                path,
+                SpeculativeCostDomain::LocalSerial,
+                Arc::clone(&policy),
+                load(1, 0),
+                service_cost,
+                WindowAlignment::Independent,
+                DraftExecutionMode::InBand,
+            );
+            blocks.serial_started = Some(Instant::now() - std::time::Duration::from_millis(1));
+            blocks.before_history_verification(load(1, 0));
+            assert!(blocks.serial_started.is_none());
+            blocks.finish_serial_compute(load(1, 0), 1, 10_000.0);
+            let measured = policy
+                .lock()
+                .unwrap()
+                .cost(&key, nz(1))
+                .is_some_and(skippy_scheduler::BlockCost::serial_measured);
+            assert_eq!(measured, !service_cost);
+        }
     }
 
     #[test]
