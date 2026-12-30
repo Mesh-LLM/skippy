@@ -484,6 +484,7 @@ async fn run_binary_stage(
         Option<ActivationBoundaryDesc>,
         Option<crate::split_dflash::SplitDFlashAttached>,
         Option<String>,
+        crate::local_execution::LocalExecutionClock,
     ) + Send
     + 'static,
 ) -> Result<()> {
@@ -561,6 +562,7 @@ fn prepare_binary_stage(
         Option<ActivationBoundaryDesc>,
         Option<crate::split_dflash::SplitDFlashAttached>,
         Option<String>,
+        crate::local_execution::LocalExecutionClock,
     ),
 ) -> Result<PreparedBinaryStage> {
     options.tuning.validate()?;
@@ -687,6 +689,7 @@ fn prepare_binary_stage(
         output_boundary,
         split_dflash_attached,
         receipts_backend,
+        iteration_scheduler.local_execution(),
     );
     let frontend_launch = public_frontend::PublicFrontendLaunch {
         config: config.clone(),
