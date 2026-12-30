@@ -11,8 +11,29 @@ pub(super) struct RestoreCandidate<'a> {
 
 pub(super) struct DurableRestoreLookup<'a> {
     pub(super) started: Instant,
+    pub(super) saved_prefill: std::num::NonZeroUsize,
     pub(super) location: &'a skippy_cache::L3Location,
     pub(super) shape: Option<skippy_cache::L3RestoreShape>,
+}
+
+impl<'a> RestoreCandidate<'a> {
+    /// Ties stay in memory. Only prefill beyond the radix hit can pay for a read.
+    #[must_use]
+    pub(super) fn durable_extension(
+        &self,
+        started: Instant,
+        radix_tokens: usize,
+    ) -> Option<DurableRestoreLookup<'a>> {
+        let location = self.location?;
+        let tokens = usize::try_from(location.token_count).ok()?;
+        let saved_prefill = std::num::NonZeroUsize::new(tokens.checked_sub(radix_tokens)?)?;
+        Some(DurableRestoreLookup {
+            started,
+            saved_prefill,
+            location,
+            shape: self.shape,
+        })
+    }
 }
 
 /// Durable metadata resolved before entering a scheduled runtime operation.

@@ -302,32 +302,27 @@ impl KvStageIntegration {
                 lookup.is_some(),
                 lookup.as_ref().map(|matched| matched.stored_tokens.len()),
             );
-            let Some(lookup) = lookup else {
-                let Some(location) = candidate.location else {
-                    continue;
+            // Keep the shorter hit leased until we know whether the longer
+            // checkpoint is usable. A declined or missed fill still has a fallback.
+            let fallback = lookup.map(|hit| {
+                let lease = ExactStateLease {
+                    radix: Arc::clone(&self.radix),
+                    namespace: identity.namespace.clone(),
+                    stored_tokens: hit.stored_tokens.clone(),
                 };
-                // The durable tiers may still hold this prefix.
-                // Runs inside the restore transaction, so a failed import
-                // rolls the lane back exactly as a radix restore would.
-                if let Some(restored) = self.restore_from_l3(
-                    runtime,
-                    session_id,
-                    identity,
-                    DurableRestoreLookup {
-                        started: lookup_started,
-                        location,
-                        shape: candidate.shape,
-                    },
-                    cold_prefill_cost,
-                )? {
-                    return restore::finish_restore(runtime, session_id, identity, restored);
-                }
+                (hit, lease)
+            });
+            let matched = fallback
+                .as_ref()
+                .map_or(0, |(hit, _)| hit.stored_tokens.len());
+            if let Some(durable) = candidate.durable_extension(lookup_started, matched)
+                && let Some(restored) =
+                    self.restore_from_l3(runtime, session_id, identity, durable, cold_prefill_cost)?
+            {
+                return restore::finish_restore(runtime, session_id, identity, restored);
+            }
+            let Some((lookup, lease)) = fallback else {
                 continue;
-            };
-            let lease = ExactStateLease {
-                radix: std::sync::Arc::clone(&self.radix),
-                namespace: identity.namespace.clone(),
-                stored_tokens: lookup.stored_tokens.clone(),
             };
             let token_count = lookup.stored_tokens.len() as u64;
             let lookup_ms = lookup_started.elapsed().as_secs_f64() * 1000.0;
@@ -981,12 +976,8 @@ impl KvStageIntegration {
 }
 
 impl KvStageIntegration {
-    /// Fill a radix miss from the durable tier with the longest recorded
-    /// prefix of the query, import it, and enqueue a radix re-warm so the
-    /// next lookup hits RAM. `None` when there is no tier, nothing usable is
-    /// stored, or another fill of the same entry is in flight: concurrent
-    /// misses must not each read the entry from disk, so the loser prefills
-    /// normally while the winner warms the radix for everyone.
+    /// Try a longer durable prefix. If another fill owns it, return to
+    /// the radix fallback without issuing a duplicate read.
     fn restore_from_l3(
         &self,
         runtime: &mut RuntimeState,
@@ -1024,16 +1015,8 @@ impl KvStageIntegration {
                 return Ok(None);
             }
         }
-        let outcome = self.fill_and_import(
-            runtime,
-            session_id,
-            identity,
-            lookup.started,
-            l3,
-            location,
-            lookup.shape,
-            cold_prefill_cost,
-        );
+        let outcome =
+            self.fill_and_import(runtime, session_id, identity, l3, lookup, cold_prefill_cost);
         // On success the claim travels with the re-warm record and the worker
         // releases it once the entry is radix-resident. On any other outcome
         // release it here.
@@ -1086,18 +1069,17 @@ impl KvStageIntegration {
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn fill_and_import(
         &self,
         runtime: &mut RuntimeState,
         session_id: &str,
         identity: &PrefillKvIdentity,
-        lookup_started: Instant,
         l3: &std::sync::Arc<skippy_cache::L3Tier>,
-        location: &skippy_cache::L3Location,
-        shape: Option<skippy_cache::L3RestoreShape>,
+        lookup: DurableRestoreLookup<'_>,
         cold_prefill_cost: Option<f64>,
     ) -> Result<Option<ExactStateRestore>> {
+        let location = lookup.location;
+        let lookup_started = lookup.started;
         // Native page capability is checked from manifest metadata before the
         // tier reads any segment bytes. Runtime ABI, platform and numerical
         // mode are already bound by the tier's exact-state identity; the page
@@ -1105,8 +1087,11 @@ impl KvStageIntegration {
         let Ok(native_kv_desc) = preflight_l3_kv_location(location) else {
             return Ok(None);
         };
-        let prefill_tokens = usize::try_from(location.token_count).unwrap_or(usize::MAX);
-        if !self.restore_beats_prefill(shape, prefill_tokens, identity.token_ids.len()) {
+        if !self.restore_beats_prefill(
+            lookup.shape,
+            lookup.saved_prefill.get(),
+            identity.token_ids.len(),
+        ) {
             tracing::debug!(
                 namespace = %identity.namespace,
                 tokens = location.token_count,

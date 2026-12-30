@@ -112,6 +112,69 @@ fn committed_longer_l3_beats_short_ram_and_equal_ram_keeps_native_ownership() {
 }
 
 #[test]
+fn durable_cost_only_counts_prefill_beyond_the_radix_hit() {
+    let root = tempfile::tempdir().unwrap();
+    let (mut kv, identity) = fixture(root.path());
+    kv.payload = StagePrefixCachePayload::KvRecurrent;
+    spill(&kv, &identity);
+    let prepared = kv.prepare_exact_state_restore(&[identity], false);
+    let candidate = kv.ordered_restore_candidates(&prepared).pop().unwrap();
+    for (matched, expected) in [(0, Some(8)), (6, Some(2)), (8, None), (9, None)] {
+        let lookup = candidate.durable_extension(Instant::now(), matched);
+        assert_eq!(lookup.map(|l| l.saved_prefill.get()), expected);
+    }
+}
+
+#[test]
+fn longer_fill_competes_with_a_radix_hit_and_releases_the_lease() {
+    for (matched, busy, expect_read) in [(4, false, true), (8, false, false), (4, true, false)] {
+        let root = tempfile::tempdir().unwrap();
+        let (mut kv, identity) = fixture(root.path());
+        kv.payload = StagePrefixCachePayload::KvRecurrent;
+        spill(&kv, &identity);
+        let prepared = kv.prepare_exact_state_restore(std::slice::from_ref(&identity), false);
+        let l3 = kv.l3.as_ref().unwrap();
+        let key = l3_fill_claim_key(l3, prepared.locations[0].as_ref().unwrap());
+        if busy {
+            kv.inflight_fills.lock().unwrap().insert(key.clone());
+        }
+        let tokens = &identity.token_ids[..matched];
+        kv.radix
+            .lock()
+            .unwrap()
+            .insert_recurrent(
+                identity.namespace.clone(),
+                tokens,
+                32,
+                crate::kv_integration::RadixExactEntry::new(
+                    "ram".into(),
+                    ExactStatePayload::full_state(vec![9]),
+                    ExactStateExtra::default(),
+                    false,
+                ),
+            )
+            .unwrap();
+        // A modelless runtime rejects either import. A skipped fallback would
+        // instead return a miss, and a leaked lease would block eviction.
+        let mut runtime = RuntimeState::new_modelless_for_test(1);
+        let before = l3.activity().bytes_read;
+        assert!(
+            kv.restore_prepared_exact_state(&mut runtime, "target", &prepared, None)
+                .is_err()
+        );
+        assert_eq!(l3.activity().bytes_read > before, expect_read);
+        assert_eq!(kv.inflight_fills.lock().unwrap().contains(&key), busy);
+        assert!(
+            !kv.radix
+                .lock()
+                .unwrap()
+                .release_recurrent(&identity.namespace, tokens)
+        );
+        assert_eq!(runtime.active_session_count(), 0);
+    }
+}
+
+#[test]
 fn prepared_miss_does_not_probe_a_newly_committed_disk_entry_under_runtime_lock() {
     let root = tempfile::tempdir().unwrap();
     let (mut kv, identity) = fixture(root.path());
