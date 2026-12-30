@@ -1149,8 +1149,15 @@ mod tests {
 
     #[test]
     fn cancellation_interrupts_a_silent_direct_prediction_return() {
-        let hub = Arc::new(PredictionReturnHub::default());
-        let receiver = hub.register(91, 93).unwrap();
+        let listener =
+            crate::binary_transport::PredictionReturnListener::start_unlistening().unwrap();
+        let hub = listener.hub();
+        let receiver = hub
+            .register(crate::binary_transport::PredictionReturnKey::new(
+                crate::binary_transport::RequestId::new(91),
+                crate::binary_transport::WireSessionId::new(93),
+            ))
+            .unwrap();
         let cancellation = CancellationToken::new();
         let canceller = {
             let cancellation = cancellation.clone();

@@ -238,6 +238,13 @@ impl ScopedPredictionReturn<'_> {
     }
 }
 
+impl Drop for ScopedPredictionReturn<'_> {
+    fn drop(&mut self) {
+        // Explicit `Drop` keeps `'lane` borrowed through dropck so the owning
+        // lane cannot be returned or replaced before `receiver` drops.
+    }
+}
+
 pub(in crate::frontend) fn register_scoped_prediction_return<'lane>(
     hub: &PredictionReturnHub,
     key: PredictionReturnKey,
@@ -267,6 +274,13 @@ impl PredictionReturnAttempt<'_> {
     #[must_use]
     pub(in crate::frontend) fn receiver(&self) -> &PredictionReturnReceiver {
         &self.receiver
+    }
+}
+
+impl Drop for PredictionReturnAttempt<'_> {
+    fn drop(&mut self) {
+        // Explicit `Drop` keeps `'lane` borrowed through dropck so the owning
+        // lane cannot be returned or replaced before `receiver` drops.
     }
 }
 
