@@ -10,8 +10,6 @@ const MAX_DEPTH: usize = 32;
 const MAX_NODES: usize = 4096;
 /// Digits that can number the rules of a schema with `MAX_NODES` nodes.
 const MAX_RULE_NUMBER_DIGITS: usize = 5;
-/// Longest name the converter can keep out of an open object's other keys.
-const MAX_OPEN_OBJECT_NAME_CHARS: usize = 128;
 /// Largest bound of an integer: every client reads integers up to it exactly.
 const MAX_INTEGER_BOUND: u64 = (1 << 53) - 1;
 /// Types an `enum` or `const` value may have.
@@ -192,11 +190,11 @@ impl<'a> SchemaCheck<'a> {
         self.claim_rule(&rule_name(&place.rule));
     }
 
-    /// Claims the rules the converter writes for the members at `place`
-    /// beside the one of their value.
-    fn claim_members(&mut self, place: &Place, suffixes: [&str; 2]) {
+    /// Claims the rules the converter writes for the property at `place`
+    /// beside the one of its value.
+    fn claim_members(&mut self, place: &Place) {
         let rule = rule_name(&place.rule);
-        for suffix in suffixes {
+        for suffix in ["kv", "rest"] {
             self.claim_rule(&format!("{rule}-{suffix}"));
         }
     }
@@ -334,22 +332,6 @@ impl<'a> SchemaCheck<'a> {
         if self.strict && additional != Some(&Value::Bool(false)) {
             return Err(place.invalid("strict requires additionalProperties:false"));
         }
-        let mut height = 0;
-        let open = match additional {
-            // Without the keyword the converter writes the declared properties
-            // only, which the open object admits too.
-            None | Some(Value::Bool(false)) => false,
-            Some(Value::Bool(true)) => true,
-            Some(schema) => {
-                let values = place.child("additionalProperties", "additional-value");
-                height = self.nested(schema, values, depth)?;
-                true
-            }
-        };
-        if open {
-            let others = place.child("additionalProperties", "additional");
-            self.claim_members(&others, ["k", "kv"]);
-        }
         let properties = object
             .get("properties")
             .map(|properties| {
@@ -358,14 +340,27 @@ impl<'a> SchemaCheck<'a> {
                     .ok_or_else(|| place.invalid("properties must be an object"))
             })
             .transpose()?;
+        // Without the keyword the converter writes the declared properties
+        // only, which the open object admits too.
+        let open = !matches!(additional, None | Some(Value::Bool(false)));
+        if open && properties.is_some_and(|properties| !properties.is_empty()) {
+            // The converter does not fully enforce an object that declares
+            // properties and also allows others.
+            return Err(
+                place.invalid("additionalProperties beside properties must be false or left out")
+            );
+        }
         required_names(object.get("required"), properties, place)?;
+        let mut height = 0;
+        if let Some(schema) = additional.filter(|schema| !schema.is_boolean()) {
+            let values = place.child("additionalProperties", "additional-value");
+            height = self.nested(schema, values, depth)?;
+            self.claim(&place.child("additionalProperties", "additional-kv"));
+        }
         for (name, child) in properties.into_iter().flatten() {
-            if open {
-                name_beside_other_keys(name, place)?;
-            }
             let escaped = name.replace('~', "~0").replace('/', "~1");
             let property = place.child(&format!("properties/{escaped}"), name);
-            self.claim_members(&property, ["kv", "rest"]);
+            self.claim_members(&property);
             height = height.max(self.nested(child, property, depth)?);
         }
         Ok(height)
@@ -484,18 +479,6 @@ fn assertions_of(kinds: &[&str]) -> Vec<&'static str> {
         });
     }
     supported
-}
-
-/// The converter spells the declared names of an open object as character
-/// classes to tell the other keys apart.
-fn name_beside_other_keys(name: &str, place: &Place) -> InferenceResult<()> {
-    if name.chars().count() > MAX_OPEN_OBJECT_NAME_CHARS || name.contains(['"', '\\', ']', '^']) {
-        return Err(place.invalid(&format!(
-            "a property name beside additionalProperties is limited to \
-             {MAX_OPEN_OBJECT_NAME_CHARS} characters without \", \\, ] or ^"
-        )));
-    }
-    Ok(())
 }
 
 fn required_names(
@@ -788,8 +771,7 @@ mod tests {
             json!({"type":"object"}),
             json!({"type":"object","additionalProperties":true}),
             json!({"type":"object","properties":{"a":{"type":"string"}},"required":["a"]}),
-            json!({"type":"object","properties":{"a":{"type":"string"}},
-                "additionalProperties":{"type":"integer"}}),
+            json!({"type":"object","additionalProperties":{"type":"integer"}}),
         ] {
             validate(&schema, false).unwrap_or_else(|error| panic!("{schema}: {error}"));
             assert!(message(strict(&schema)).contains("additionalProperties:false"));
@@ -801,18 +783,56 @@ mod tests {
         ] {
             assert!(validate(&schema, false).is_err(), "{schema}");
         }
-        let named = |length: usize| {
-            json!({"type":"object","properties":{"é".repeat(length):{"type":"string"}},
-                "additionalProperties":true})
-        };
-        validate(&named(128), false).unwrap();
-        assert!(validate(&named(129), false).is_err());
         for name in ["a\"b", "a\\b", "a]b", "^a"] {
-            let mut schema = json!({"type":"object","properties":{name:{"type":"string"}},
-                "additionalProperties":true});
-            assert!(validate(&schema, false).is_err(), "{schema}");
-            schema["additionalProperties"] = json!(false);
-            strict(&schema).unwrap();
+            strict(
+                &json!({"type":"object","properties":{name:{"type":"string"}},
+                "additionalProperties":false}),
+            )
+            .unwrap();
+        }
+    }
+
+    #[test]
+    fn refuses_an_open_object_that_declares_properties() {
+        let object = |additional: Value| {
+            json!({"type":"object","properties":{"a":{"type":"integer"}},"required":["a"],
+                "additionalProperties":additional})
+        };
+        for additional in [json!(true), json!({}), json!({"type":"string"})] {
+            let open = object(additional);
+            let mut nullable = open.clone();
+            nullable["type"] = json!(["object", "null"]);
+            for (schema, place) in [
+                (open.clone(), "#:"),
+                (nullable, "#/type:"),
+                (json!({"type":"array","items":open}), "#/items:"),
+                (json!({"anyOf":[{"type":"null"},open]}), "#/anyOf/1:"),
+                (
+                    json!({"type":"object","additionalProperties":open}),
+                    "#/additionalProperties:",
+                ),
+                (referencing(&json!({"A":open})), "#/$defs/A:"),
+            ] {
+                let refused = message(validate(&schema, false));
+                assert!(
+                    refused.contains(&format!("{place} additionalProperties beside properties")),
+                    "{schema}: {refused}"
+                );
+            }
+        }
+        // An object without the keyword or without properties stays accepted.
+        let mut closed = object(json!(false));
+        validate(&closed, false).unwrap();
+        closed
+            .as_object_mut()
+            .unwrap()
+            .remove("additionalProperties");
+        validate(&closed, false).unwrap();
+        for schema in [
+            json!({"type":"object","properties":{},"additionalProperties":true}),
+            json!({"type":"object","additionalProperties":closed}),
+        ] {
+            validate(&schema, false).unwrap_or_else(|error| panic!("{schema}: {error}"));
         }
     }
 
@@ -939,7 +959,6 @@ mod tests {
         for (object, name) in [
             (&item, "Order_item_kv"),
             (&item, "Order_item_rest"),
-            (&open, "Order_additional_k"),
             (&open, "Order_additional_kv"),
             (&twins, "Order_a_b0"),
             (&twins, "Order_a_b_kv0"),
@@ -954,7 +973,7 @@ mod tests {
         for (object, name) in [
             (&item, "Order_item_key"),
             (&item, "Order_item0"),
-            (&open, "Order_additional"),
+            (&open, "Order_additional_k"),
             (&twins, "Order_a_b_0"),
         ] {
             let definitions = json!({"Order":object,name:text});
