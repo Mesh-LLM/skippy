@@ -1,6 +1,4 @@
 use crate::cli::NativeRuntimeArgs;
-#[cfg(feature = "dynamic-native-runtime")]
-use anyhow::Context;
 use anyhow::Result;
 use skippy_api::native_runtime::NativeRuntimeOptions;
 use skippy_commands::runtime::RuntimeRunOptions;
@@ -139,11 +137,12 @@ pub async fn prepare_native_runtime(options: &NativeRuntimeOptions, automatic: b
             }
         }));
         skippy_commands::console::status("🔎 Selecting a compatible native runtime")?;
-        install_native_runtime(install).await.with_context(|| {
-            format!(
-                "could not install a released runtime for this Skippy build (ABI {}); private releases require `gh release download --repo Mesh-LLM/skippy` with an authorized GitHub login, then extract a runtime and pass --runtime-bundle; run `just build` for a matching local runtime",
+        install_native_runtime(install).await.map_err(|error| {
+            let what = format!(
+                "could not install a released runtime for this Skippy build (ABI {}); pass --runtime-bundle to use a local one, or run `just build` to make it",
                 skippy_runtime_install::current_skippy_abi_version()
-            )
+            );
+            skippy_commands::runtime::explain_install_error(error, &what)
         })?;
     }
     skippy_api::native_runtime::load_local_native_runtime_on(options, &profile)?;

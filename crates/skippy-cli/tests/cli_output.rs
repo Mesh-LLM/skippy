@@ -540,3 +540,29 @@ fn runtime_install_accepts_recommended_or_explicit_selection() {
     let help = String::from_utf8_lossy(&output.stdout);
     assert!(help.contains("[RUNTIME]"), "{help}");
 }
+
+#[test]
+fn a_runtime_install_without_network_reports_the_download() {
+    let temp = tempfile::tempdir().unwrap();
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_skippy"))
+        .env_remove("SKIPPY_NATIVE_RUNTIME_BUNDLE_DIR")
+        .env(
+            "SKIPPY_NATIVE_RUNTIME_MANIFEST_URL",
+            "http://127.0.0.1:1/manifest.json",
+        )
+        .args(["--output", "human", "--runtime-release", "999.999.999-test"])
+        .arg("--runtime-cache")
+        .arg(temp.path())
+        .args(["runtime", "install"])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        error.contains("could not install a native runtime"),
+        "{error}"
+    );
+    assert!(error.contains("127.0.0.1:1/manifest.json"), "{error}");
+    // Releases are public, so a GitHub login is not the way out.
+    assert!(!error.contains("gh release download"), "{error}");
+}

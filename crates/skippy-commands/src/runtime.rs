@@ -6,7 +6,7 @@ use anyhow::{Context, Result};
 use skippy_runtime_install::{
     NativeRuntimeBundleInstallPolicy, NativeRuntimeCache, NativeRuntimeCatalog,
     NativeRuntimeInstallOptions, NativeRuntimeManifestOptions, NativeRuntimePruneMode,
-    NativeRuntimeResolver, RuntimeSelection,
+    NativeRuntimeResolutionError, NativeRuntimeResolver, RuntimeSelection,
 };
 
 #[derive(Debug, Clone, Default)]
@@ -156,9 +156,14 @@ async fn install(
             let _ = crate::console::progress("Native runtime", progress.downloaded_bytes, total);
         }
     }));
-    let outcome = skippy_runtime_install::install_native_runtime(install).await.context(
-        "private Skippy releases require `gh release download --repo Mesh-LLM/skippy` with an authorized GitHub login; extract the runtime and pass --runtime-bundle to install it, or provide a custom manifest through SKIPPY_NATIVE_RUNTIME_MANIFEST_URL",
-    )?;
+    let outcome = skippy_runtime_install::install_native_runtime(install)
+        .await
+        .map_err(|error| {
+            explain_install_error(
+                error,
+                "could not install a native runtime; pass --runtime-bundle to install one from a local directory, or set SKIPPY_NATIVE_RUNTIME_MANIFEST_URL to use another catalog",
+            )
+        })?;
     crate::console::present(&outcome, |output| {
         writeln!(
             output,
@@ -167,6 +172,16 @@ async fn install(
         )?;
         writeln!(output, "   {}", outcome.runtime.path.display())
     })
+}
+
+/// Say what failed, then, when no runtime was usable, why each one was refused.
+/// Any other failure, such as a download, keeps only its own cause.
+pub fn explain_install_error(error: anyhow::Error, what: &str) -> anyhow::Error {
+    let mut lines = vec![what.to_owned()];
+    if let Some(failure) = error.downcast_ref::<NativeRuntimeResolutionError>() {
+        lines.extend(failure.explanation_lines());
+    }
+    error.context(lines.join("\n  "))
 }
 
 fn remove(id: &str, override_release: Option<&str>, options: &RuntimeRunOptions) -> Result<()> {
@@ -209,4 +224,38 @@ fn prune(
         }
         Ok(())
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use skippy_runtime_install::{CandidateRejection, RejectedCandidate};
+
+    #[test]
+    fn an_install_error_says_why_each_runtime_was_refused() {
+        let refused = NativeRuntimeResolutionError {
+            summary: "no compatible native runtime: 1 candidate(s) rejected, 0 set aside".into(),
+            selection: RuntimeSelection::Recommended,
+            catalogs: Default::default(),
+            candidates: vec![RejectedCandidate {
+                id: "windows-x86_64-cuda13".into(),
+                reasons: vec![CandidateRejection::CudaToolkitMajorAboveDriver {
+                    required: 13,
+                    driver_max: 12,
+                }],
+            }],
+            set_aside: 0,
+            enumeration_failed: false,
+        };
+        let error = anyhow::anyhow!("not selectable").context(refused);
+        let message = format!("{:#}", explain_install_error(error, "could not install"));
+        assert!(message.starts_with("could not install\n"), "{message}");
+        assert!(message.contains("windows-x86_64-cuda13: "), "{message}");
+        assert!(message.contains("driver too old"), "{message}");
+        assert!(message.ends_with("not selectable"), "{message}");
+
+        // A failed download says nothing about which runtimes exist.
+        let offline = explain_install_error(anyhow::anyhow!("no network"), "could not install");
+        assert_eq!(format!("{offline:#}"), "could not install: no network");
+    }
 }
