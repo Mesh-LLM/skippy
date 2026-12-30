@@ -9,7 +9,7 @@ description: Generated reference for the capability-oriented Skippy C ABI.
 
 This reference is generated from the patched llama.cpp public headers. It documents the native C ABI used by Skippy's Rust FFI layer and staged runtime. The ABI is experimental and versioned for lockstep native/Rust builds.
 
-Current generated surface: **22 headers** and **169 exported functions**.
+Current generated surface: **22 headers** and **173 exported functions**.
 
 ## Quick navigation
 
@@ -157,7 +157,7 @@ Current generated surface: **22 headers** and **169 exported functions**.
       </div>
     </section>
     <section class="skippy-api-index__group">
-      <a class="skippy-api-index__group-title" href="#skippy-header-runtime-h"><code>runtime.h</code><span>24 functions</span></a>
+      <a class="skippy-api-index__group-title" href="#skippy-header-runtime-h"><code>runtime.h</code><span>25 functions</span></a>
       <div class="skippy-api-index__functions">
         <a href="#skippy-fn-skippy-runtime-config-default"><code>skippy_runtime_config_default</code></a>
         <a href="#skippy-fn-skippy-model-open"><code>skippy_model_open</code></a>
@@ -167,6 +167,7 @@ Current generated surface: **22 headers** and **169 exported functions**.
         <a href="#skippy-fn-skippy-model-open-from-parts-with-events"><code>skippy_model_open_from_parts_with_events</code></a>
         <a href="#skippy-fn-skippy-model-free"><code>skippy_model_free</code></a>
         <a href="#skippy-fn-skippy-model-llama-model"><code>skippy_model_llama_model</code></a>
+        <a href="#skippy-fn-skippy-model-llama-context"><code>skippy_model_llama_context</code></a>
         <a href="#skippy-fn-skippy-model-output-activation-boundary"><code>skippy_model_output_activation_boundary</code></a>
         <a href="#skippy-fn-skippy-model-input-activation-boundary"><code>skippy_model_input_activation_boundary</code></a>
         <a href="#skippy-fn-skippy-session-create"><code>skippy_session_create</code></a>
@@ -193,13 +194,16 @@ Current generated surface: **22 headers** and **169 exported functions**.
       </div>
     </section>
     <section class="skippy-api-index__group">
-      <a class="skippy-api-index__group-title" href="#skippy-header-speculative-decoding-h"><code>speculative_decoding.h</code><span>5 functions</span></a>
+      <a class="skippy-api-index__group-title" href="#skippy-header-speculative-decoding-h"><code>speculative_decoding.h</code><span>8 functions</span></a>
       <div class="skippy-api-index__functions">
         <a href="#skippy-fn-skippy-ngram-cache-create"><code>skippy_ngram_cache_create</code></a>
         <a href="#skippy-fn-skippy-ngram-cache-free"><code>skippy_ngram_cache_free</code></a>
         <a href="#skippy-fn-skippy-ngram-cache-reset"><code>skippy_ngram_cache_reset</code></a>
         <a href="#skippy-fn-skippy-ngram-cache-append"><code>skippy_ngram_cache_append</code></a>
         <a href="#skippy-fn-skippy-ngram-cache-draft"><code>skippy_ngram_cache_draft</code></a>
+        <a href="#skippy-fn-skippy-output-head-projector-create"><code>skippy_output_head_projector_create</code></a>
+        <a href="#skippy-fn-skippy-output-head-projector-free"><code>skippy_output_head_projector_free</code></a>
+        <a href="#skippy-fn-skippy-output-head-projector-argmax"><code>skippy_output_head_projector_argmax</code></a>
       </div>
     </section>
     <section class="skippy-api-index__group">
@@ -1646,6 +1650,16 @@ LLAMA_API const struct llama_model * skippy_model_llama_model(
          const struct skippy_model * model);
 ```
 
+<a id="skippy-fn-skippy-model-llama-context"></a>
+#### `skippy_model_llama_context`
+
+Returns the underlying llama.cpp context owned by this model, if any.
+
+```cpp
+LLAMA_API const struct llama_context * skippy_model_llama_context(
+         const struct skippy_model * model);
+```
+
 <a id="skippy-fn-skippy-model-output-activation-boundary"></a>
 #### `skippy_model_output_activation_boundary`
 
@@ -1929,6 +1943,44 @@ SKIPPY_COMMON_API enum skippy_status skippy_ngram_cache_draft(
         llama_token * output_tokens,
         size_t output_token_capacity,
         size_t * out_token_count,
+        struct skippy_error ** out_error);
+```
+
+<a id="skippy-fn-skippy-output-head-projector-create"></a>
+#### `skippy_output_head_projector_create`
+
+Creates an output-head argmax projector from a target context's output (or tied embedding) weights.
+
+```cpp
+SKIPPY_COMMON_API enum skippy_status skippy_output_head_projector_create(
+         const struct llama_context * target_ctx,
+        struct skippy_output_head_projector ** out_projector,
+        struct skippy_error ** out_error);
+```
+
+<a id="skippy-fn-skippy-output-head-projector-free"></a>
+#### `skippy_output_head_projector_free`
+
+Releases an output-head argmax projector.
+
+```cpp
+SKIPPY_COMMON_API void skippy_output_head_projector_free(
+         struct skippy_output_head_projector * projector);
+```
+
+<a id="skippy-fn-skippy-output-head-projector-argmax"></a>
+#### `skippy_output_head_projector_argmax`
+
+Projects `[row_count, hidden_width]` F32 hidden states to argmax token IDs.
+
+```cpp
+SKIPPY_COMMON_API enum skippy_status skippy_output_head_projector_argmax(
+         struct skippy_output_head_projector * projector,
+        const float * hidden_states,
+        size_t row_count,
+        size_t hidden_width,
+        llama_token * out_tokens,
+        size_t out_token_capacity,
         struct skippy_error ** out_error);
 ```
 
@@ -2811,7 +2863,7 @@ The headers also define the following enums, structs, opaque handles, and ABI co
 - `runtime.h`: `skippy_load_mode`, `skippy_mtp_source`, `skippy_model`, `skippy_session`, `skippy_activation_boundary_desc`, `skippy_runtime_config`, `SKIPPY_GLM_DSA_POLICY_PROFILE_NONE = 0`, `SKIPPY_GLM_DSA_POLICY_PROFILE_V1 = 1`, `SKIPPY_GLM_DSA_POLICY_DIRECT_SPARSE_ATTN = (UINT32_C(1) << 0)`, `SKIPPY_GLM_DSA_POLICY_DIRECT_SPARSE_PREFILL = (UINT32_C(1) << 1)`, `SKIPPY_GLM_DSA_POLICY_DISABLE_COMPACT_FLASH_ATTN = (UINT32_C(1) << 2)`, `SKIPPY_GLM_DSA_POLICY_UNPROVEN_LARGE_DIRECT_SPARSE_PREFILL = (UINT32_C(1) << 3)`, `SKIPPY_TRISTATE_AUTO = (-1)`, `SKIPPY_TRISTATE_FALSE = (0)`, `SKIPPY_TRISTATE_TRUE = (1)`
 - `sampling.h`: `skippy_sampler_type`, `skippy_sampling_config`, `SKIPPY_MAX_LOGIT_BIAS = 256`, `SKIPPY_MAX_SAMPLERS = 16`, `SKIPPY_MAX_DRY_SEQUENCE_BREAKERS = 8`, `SKIPPY_MAX_DRY_SEQUENCE_BREAKER_BYTES = 16`, `SKIPPY_SAMPLING_FLAG_ENABLED = (1u << 0)`, `SKIPPY_SAMPLING_FLAG_IGNORE_EOS = (1u << 1)`, `SKIPPY_SAMPLING_FLAG_LOGPROBS = (1u << 2)`, `SKIPPY_SAMPLING_FLAG_INDEXED_DRAW = (1u << 3)`
 - `signals.h`: `skippy_token_signal`, `skippy_generation_signal_window`
-- `speculative_decoding.h`: `skippy_ngram_cache`, `skippy_native_mtp_draft`, `SKIPPY_NATIVE_MTP_MAX_DRAFT_TOKENS = 8`
+- `speculative_decoding.h`: `skippy_ngram_cache`, `skippy_output_head_projector`, `skippy_native_mtp_draft`, `SKIPPY_NATIVE_MTP_MAX_DRAFT_TOKENS = 8`
 - `stage_plan.h`: `skippy_stage_planner`, `skippy_stage_plan`, `skippy_stage_plan_string_ref_v1`, `skippy_stage_planner_tensor_v1`, `skippy_stage_planner_profile_v1`, `skippy_stage_planner_config_v1`, `skippy_stage_plan_value_kind`, `skippy_stage_plan_state_kind`, `skippy_stage_plan_state_access`, `skippy_stage_plan_state_residency`, `skippy_stage_plan_desc_v1`, `skippy_stage_plan_profile_desc_v1`, `skippy_stage_plan_value_desc_v1`, `skippy_stage_plan_state_desc_v1`, `SKIPPY_STAGE_PLANNER_CONFIG_V1_ABI_VERSION = 1`, `SKIPPY_STAGE_PLANNER_TENSOR_V1_ABI_VERSION = 1`, `SKIPPY_STAGE_PLANNER_PROFILE_V1_ABI_VERSION = 1`, `SKIPPY_STAGE_PLAN_DESC_V1_ABI_VERSION = 1`, `SKIPPY_STAGE_PLAN_PROFILE_DESC_V1_ABI_VERSION = 1`, `SKIPPY_STAGE_PLAN_VALUE_DESC_V1_ABI_VERSION = 1`, `SKIPPY_STAGE_PLAN_STATE_DESC_V1_ABI_VERSION = 1`, `SKIPPY_STAGE_PLAN_MAX_DIMS = 4`
 - `state.h`: `skippy_memory_cache_capability`, `skippy_kv_page_flag`, `skippy_kv_page_codec`, `skippy_kv_page_component_role`, `skippy_cachegen_record_kind`, `skippy_cachegen_record_v1`, `skippy_kv_page_component_desc`, `skippy_kv_page_desc`, `skippy_checkpoint_part`, `skippy_checkpoint_view`, `skippy_kv_page_chunk`, `SKIPPY_CACHEGEN_RECORD_V1_ABI_VERSION = 1`
 - `system_one.h`: `skippy_model`, `skippy_system_one_slot`
