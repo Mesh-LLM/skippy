@@ -1,5 +1,17 @@
 //! Compare token metadata before choosing a warm alias or loading durable bytes.
 use super::*;
+use crate::frontend::iteration_scheduler::{CacheRuntimeContext, wait_for_cache_result};
+use skippy_inference_api::InferenceResult;
+
+/// A cancelled request can leave a blocking filesystem read behind. Bound
+/// these reads across stages, independently of the generation permits.
+static STAGING_READERS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
+
+struct DurableProbe {
+    index: usize,
+    token_count: usize,
+    minimum: u64,
+}
 
 pub(super) struct RestoreCandidate<'a> {
     pub(super) index: usize,
@@ -48,6 +60,7 @@ impl<'a> RestoreCandidate<'a> {
 pub(crate) struct PreparedExactStateRestore {
     pub(super) ready: Option<staging::ReadyRestore>,
     pub(super) lookup_time: Duration,
+    preparation_time: Duration,
     pub(super) policy: RadixHitPolicy,
     identities: Vec<PrefillKvIdentity>,
     locations: Vec<Option<skippy_cache::L3Location>>,
@@ -61,6 +74,10 @@ impl PreparedExactStateRestore {
         usize::try_from(location.token_count).ok()
     }
 
+    pub(crate) fn preparation_time(&self) -> Duration {
+        self.preparation_time
+    }
+
     /// The exact identity order paired with these completed durable probes.
     pub(crate) fn identities(&self) -> &[PrefillKvIdentity] {
         &self.identities
@@ -68,11 +85,54 @@ impl PreparedExactStateRestore {
 }
 
 impl KvStageIntegration {
+    #[cfg(test)]
     pub(crate) fn prepare_local_restore(
         &self,
         identities: &[PrefillKvIdentity],
     ) -> PreparedExactStateRestore {
         self.prepare_restore(identities, false, RadixHitPolicy::ConsiderExtension)
+    }
+
+    /// Only potentially blocking work moves to a reader. The reader owns
+    /// its permit and all staged resources even if the caller stops waiting.
+    pub(crate) fn prepare_local_restore_for_request(
+        self: &Arc<Self>,
+        identities: &[PrefillKvIdentity],
+        control: &CacheRuntimeContext,
+    ) -> InferenceResult<PreparedExactStateRestore> {
+        control.ensure_active()?;
+        let started = Instant::now();
+        let (mut prepared, probes) =
+            self.plan_restore(identities, false, RadixHitPolicy::ConsiderExtension);
+        if !probes.is_empty()
+            && let Ok(permit) = STAGING_READERS.try_acquire()
+        {
+            let kv = Arc::clone(self);
+            let worker_control = control.clone();
+            let (sender, result) = std::sync::mpsc::sync_channel(1);
+            let reader = crate::telemetry::trace_context::propagate(move || {
+                let _permit = permit;
+                let result = kv.read_restore(prepared, probes, Some(&worker_control));
+                let _ = sender.send(result);
+            });
+            match std::thread::Builder::new()
+                .name("skippy-restore-reader".into())
+                .spawn(reader)
+            {
+                Ok(_) => {
+                    prepared = wait_for_cache_result(result, control, "checkpoint reader stopped")?;
+                    prepared.preparation_time = started.elapsed();
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "checkpoint reader unavailable, using RAM fallback");
+                    prepared = self
+                        .plan_restore(identities, false, RadixHitPolicy::ConsiderExtension)
+                        .0;
+                }
+            }
+        }
+        control.ensure_active()?;
+        Ok(prepared)
     }
 
     pub(crate) fn prepare_exact_state_restore(
@@ -89,22 +149,30 @@ impl KvStageIntegration {
         shared_durable_fallback: bool,
         policy: RadixHitPolicy,
     ) -> PreparedExactStateRestore {
-        let started = Instant::now();
-        let mut prepared = PreparedExactStateRestore {
+        let (prepared, probes) = self.plan_restore(identities, shared_durable_fallback, policy);
+        self.read_restore(prepared, probes, None)
+            .expect("synchronous restore has no cancellation")
+    }
+
+    fn plan_restore(
+        &self,
+        identities: &[PrefillKvIdentity],
+        shared_durable_fallback: bool,
+        policy: RadixHitPolicy,
+    ) -> (PreparedExactStateRestore, Vec<DurableProbe>) {
+        let mut probes = Vec::new();
+        let prepared = PreparedExactStateRestore {
             ready: None,
             lookup_time: Duration::ZERO,
+            preparation_time: Duration::ZERO,
             policy,
             identities: identities.to_vec(),
             locations: vec![None; identities.len()],
             shapes: vec![None; identities.len()],
         };
-        let Some(l3) = self
-            .l3
-            .as_ref()
-            .filter(|_| self.should_lookup() && self.exact_state_payload().is_some())
-        else {
-            return prepared;
-        };
+        if self.l3.is_none() || !self.should_lookup() || self.exact_state_payload().is_none() {
+            return (prepared, probes);
+        }
         let resident = self.longest_resident(identities);
         for (index, identity) in identities.iter().enumerate() {
             let tokens = if shared_durable_fallback {
@@ -127,33 +195,60 @@ impl KvStageIntegration {
                 minimum = minimum.max((matched as u64).saturating_add(stride));
             }
             if minimum <= tokens.len() as u64 {
-                let location = l3
-                    .locate_longest_at_least(
-                        &identity.namespace,
-                        tokens,
-                        MAX_PREFIX_PROBES,
-                        minimum,
-                    )
-                    .ok()
-                    .flatten();
-                super::super::tier_metrics::record_lookup(
-                    crate::telemetry::log_events::KvTier::L3,
-                    location.as_ref().map(|location| location.token_count),
-                );
-                prepared.shapes[index] = location
-                    .as_ref()
-                    .and_then(|location| l3.restore_shape(location).ok());
-                prepared.locations[index] = location;
+                probes.push(DurableProbe {
+                    index,
+                    token_count: tokens.len(),
+                    minimum,
+                });
             }
             if radix_tokens > 0 {
                 break;
             }
         }
+        (prepared, probes)
+    }
+
+    fn read_restore(
+        &self,
+        mut prepared: PreparedExactStateRestore,
+        probes: Vec<DurableProbe>,
+        control: Option<&CacheRuntimeContext>,
+    ) -> InferenceResult<PreparedExactStateRestore> {
+        let Some(l3) = self.l3.as_ref() else {
+            return Ok(prepared);
+        };
+        let started = Instant::now();
+        for probe in probes {
+            if let Some(control) = control {
+                control.ensure_active()?;
+            }
+            let identity = &prepared.identities[probe.index];
+            let location = l3
+                .locate_longest_at_least(
+                    &identity.namespace,
+                    &identity.token_ids[..probe.token_count],
+                    MAX_PREFIX_PROBES,
+                    probe.minimum,
+                )
+                .ok()
+                .flatten();
+            super::super::tier_metrics::record_lookup(
+                crate::telemetry::log_events::KvTier::L3,
+                location.as_ref().map(|location| location.token_count),
+            );
+            if let Some(control) = control {
+                control.ensure_active()?;
+            }
+            prepared.shapes[probe.index] = location
+                .as_ref()
+                .and_then(|location| l3.restore_shape(location).ok());
+            prepared.locations[probe.index] = location;
+        }
         prepared.lookup_time = started.elapsed();
         if prepared.locations.iter().any(Option::is_some) {
-            prepared.ready = self.stage_restore(&prepared);
+            prepared.ready = self.stage_restore(&prepared, control);
         }
-        prepared
+        Ok(prepared)
     }
 
     #[must_use]

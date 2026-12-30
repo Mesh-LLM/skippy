@@ -273,19 +273,17 @@ impl StageOpenAiBackend {
         let scheduler_prefill_tokens = Arc::clone(prefill_tokens);
         let mut scheduler_cache_stats = std::mem::take(cache_stats);
         let prefill_deadline = self.prefill_deadline(request.prompt_token_ids.len());
-        // Read checkpoint bytes on the request thread before queueing the import.
-        // Keep the original deadline: time spent here still consumes its budget.
-        if request
-            .cancellation
-            .is_some_and(skippy_inference_api::CancellationToken::is_cancelled)
-        {
-            return Err(InferenceError::cancelled("request cancelled"));
-        }
+        let control = CacheRuntimeContext::new(
+            request.ids.request_id_string(),
+            prefill_deadline.overall(),
+            request.cancellation,
+        );
         let prepared_restore = self
             .kv
             .as_ref()
             .zip(lookup_identities.as_ref())
-            .map(|(kv, identities)| kv.prepare_local_restore(identities));
+            .map(|(kv, identities)| kv.prepare_local_restore_for_request(identities, &control))
+            .transpose()?;
         let staged_tokens = prepared_restore
             .as_ref()
             .and_then(|prepared| prepared.staged_tokens());

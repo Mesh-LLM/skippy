@@ -289,20 +289,27 @@ impl KvStageIntegration {
         session_id: &str,
         prepared: &mut PreparedExactStateRestore,
         cold_prefill_cost: Option<f64>,
+        retry: &mut Option<RadixRetry>,
     ) -> Result<Option<ImportedExactState>> {
         if !self.should_lookup() || self.exact_state_payload().is_none() {
             return Ok(None);
         }
         let mut ready = prepared.ready.take();
+        let target = retry.take();
         for candidate in self.ordered_restore_candidates(prepared) {
             let identity = candidate.identity;
+            let tokens = match &target {
+                Some(target) if target.index != candidate.index => continue,
+                Some(target) => &identity.token_ids[..target.token_count],
+                None => &identity.token_ids,
+            };
             let lookup_started = Instant::now();
             let (lookup, entries) = {
                 let mut radix = self
                     .radix
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                let lookup = radix.acquire_recurrent(&identity.namespace, &identity.token_ids);
+                let lookup = radix.acquire_recurrent(&identity.namespace, tokens);
                 let entries = radix.stats().recurrent_entries;
                 (lookup, entries)
             };
@@ -323,6 +330,14 @@ impl KvStageIntegration {
                 };
                 (hit, lease)
             });
+            if let Some(target) = &target
+                && !fallback.as_ref().is_some_and(|(hit, _)| {
+                    hit.stored_tokens.len() == target.token_count
+                        && hit.value.page_id == target.page_id
+                })
+            {
+                return Ok(None);
+            }
             let matched = fallback
                 .as_ref()
                 .map_or(0, |(hit, _)| hit.stored_tokens.len());
@@ -332,10 +347,30 @@ impl KvStageIntegration {
                     && candidate
                         .durable_extension(matched, self.checkpoint_policy.stride_tokens)
                         .is_some()
-            }) && let Some(restored) =
-                self.import_staged(runtime, session_id, &candidate, staged, cold_prefill_cost)?
-            {
-                return restore::finish_restore(runtime, session_id, identity, restored);
+            }) {
+                let result = self
+                    .import_staged(runtime, session_id, &candidate, staged, cold_prefill_cost)
+                    .and_then(|hit| match hit {
+                        Some(restored) => {
+                            restore::finish_restore(runtime, session_id, identity, restored)
+                        }
+                        None => Ok(None),
+                    });
+                match result {
+                    Ok(Some(restored)) => return Ok(Some(restored)),
+                    Ok(None) => {}
+                    Err(error) => {
+                        // Only the coordinates survive the transaction. The
+                        // lease must be dropped before rollback and reacquired
+                        // in the clean lane, even if the entry was evicted.
+                        *retry = fallback.as_ref().map(|(hit, _)| RadixRetry {
+                            index: candidate.index,
+                            token_count: hit.stored_tokens.len(),
+                            page_id: hit.value.page_id.clone(),
+                        });
+                        return Err(error);
+                    }
+                }
             }
             let Some((lookup, lease)) = fallback else {
                 continue;
@@ -1008,6 +1043,12 @@ struct RadixImportStats {
     kv_import: Duration,
     recurrent_import: Duration,
     deterministic_failure: bool,
+}
+
+struct RadixRetry {
+    index: usize,
+    token_count: usize,
+    page_id: String,
 }
 
 struct ExactStateLease {

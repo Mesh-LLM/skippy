@@ -1,7 +1,7 @@
 use super::{
     CacheRuntimeContext, GlobalRuntimeMutation, IterationScheduler, RuntimeOperation,
     SchedulerCommand, SchedulerRuntimeOutcome, WhenQueueFull, cache_runtime_operation,
-    wait_for_cache_runtime,
+    wait_for_cache_result,
 };
 use crate::kv_integration::PreparedExactStateRestore;
 use crate::kv_integration::scheduling::CacheSchedulingPolicy;
@@ -410,7 +410,7 @@ impl IterationScheduler {
                 cancellation: request.cancellation,
             },
         )?;
-        let outcome = wait_for_cache_runtime(result, &control);
+        let outcome = wait_for_cache_result(result, &control, "iteration scheduler stopped");
         if let Some(pending) = pending {
             let _ = pending
                 .lock()

@@ -1,4 +1,4 @@
-//! Stage checkpoint bytes on the requesting thread. Only the scheduler
+//! Stage checkpoint bytes outside the scheduler. Only the scheduler
 //! may import them, after checking the live resident and radix prefixes.
 use super::*;
 use crate::telemetry::log_events::KvTier;
@@ -84,9 +84,13 @@ impl KvStageIntegration {
     pub(super) fn stage_restore(
         &self,
         prepared: &PreparedExactStateRestore,
+        control: Option<&crate::frontend::iteration_scheduler::CacheRuntimeContext>,
     ) -> Option<ReadyRestore> {
         let l3 = self.l3.as_ref()?;
         for candidate in self.ordered_restore_candidates(prepared) {
+            if let Some(control) = control {
+                control.ensure_active().ok()?;
+            }
             let identity = candidate.identity;
             let matched = self.radix_match(identity);
             if matched > 0 && prepared.policy == RadixHitPolicy::Keep {
@@ -115,7 +119,14 @@ impl KvStageIntegration {
     ) -> Option<ReadyRestore> {
         let started = Instant::now();
         let location = lookup.location;
-        let native_kv_desc = preflight_l3_kv_location(location).ok()?;
+        // A resident checkpoint must pass the native capability check
+        // before probing any tier. A serialized host copy has its own
+        // descriptor and can still be valid when the disk descriptor is bad.
+        let native_kv_desc = if self.records_resident_prefixes() {
+            Some(preflight_l3_kv_location(location).ok()?)
+        } else {
+            None
+        };
         if let Some(l2) = &self.l2 {
             let hit = l2.get(identity, location);
             super::super::tier_metrics::record_lookup(
@@ -149,6 +160,10 @@ impl KvStageIntegration {
                 l2.remove(&key);
             }
         }
+        let native_kv_desc = match native_kv_desc {
+            Some(desc) => desc,
+            None => preflight_l3_kv_location(location).ok()?,
+        };
         let shape = lookup.shape?;
         if !self.restore_beats_prefill(shape, lookup.saved_prefill.get(), identity.token_ids.len())
         {

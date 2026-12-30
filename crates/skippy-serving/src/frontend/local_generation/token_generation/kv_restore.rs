@@ -18,7 +18,7 @@ impl StageOpenAiBackend {
         let mut restored_prefill_tokens = 0usize;
         let mut protected_resident_seq_id = None;
         let kv_restore_started = Instant::now();
-        let mut staging = std::time::Duration::ZERO;
+        let preparation = prepared.preparation_time();
         let estimated_cold_prefill_ms = self
             .generation_service_estimator
             .estimated_prefill_ms(prefill_tokens.len());
@@ -65,7 +65,6 @@ impl StageOpenAiBackend {
                     json!(restored.source),
                 );
                 if restored.source != "radix" {
-                    staging = restored.lookup + restored.fill;
                     attrs.insert(
                         "skippy.exact_cache.fill_ms".to_string(),
                         json!(restored.fill.as_secs_f64() * 1_000.0),
@@ -185,7 +184,7 @@ impl StageOpenAiBackend {
             }
             Err(error) => self.emit_kv_restore_error(ids, "exact_error", &error),
         }
-        let restore_ms = (kv_restore_started.elapsed() + staging).as_secs_f64() * 1_000.0;
+        let restore_ms = (kv_restore_started.elapsed() + preparation).as_secs_f64() * 1_000.0;
         if cache_stats.cached_prompt_tokens > 0 {
             cache_stats.restore_ms = restore_ms;
         }
@@ -193,6 +192,10 @@ impl StageOpenAiBackend {
             let mut attrs = self.openai_attrs(ids);
             attrs.insert("skippy.kv.identity_ms".to_string(), json!(kv_identity_ms));
             attrs.insert("skippy.kv.restore_ms".to_string(), json!(restore_ms));
+            attrs.insert(
+                "skippy.kv.preparation_ms".to_string(),
+                json!(preparation.as_secs_f64() * 1_000.0),
+            );
             attrs.insert(
                 "skippy.kv.identity_count".to_string(),
                 json!(prepared.identities().len()),

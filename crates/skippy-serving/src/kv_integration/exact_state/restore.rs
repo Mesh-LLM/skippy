@@ -76,9 +76,32 @@ impl KvStageIntegration {
         prepared: &mut PreparedExactStateRestore,
         cold_prefill_cost: Option<f64>,
     ) -> Result<Option<ImportedExactState>> {
-        runtime.restore_transaction(session_id, |runtime| {
-            self.restore_exact_state_inner(runtime, session_id, prepared, cold_prefill_cost)
-        })
+        let mut retry = None;
+        let result = runtime.restore_transaction(session_id, |runtime| {
+            self.restore_exact_state_inner(
+                runtime,
+                session_id,
+                prepared,
+                cold_prefill_cost,
+                &mut retry,
+            )
+        });
+        let Err(error) = result else { return result };
+        if retry.is_none() || !matches!(runtime.canonical_session_position(session_id), Ok(0)) {
+            return Err(error);
+        }
+        // A failed import can leave partial state. Only a verified rollback
+        // permits a new transaction and the staged bytes are already consumed.
+        let hit = runtime.restore_transaction(session_id, |runtime| {
+            self.restore_exact_state_inner(
+                runtime,
+                session_id,
+                prepared,
+                cold_prefill_cost,
+                &mut retry,
+            )
+        })?;
+        hit.map(Some).ok_or(error)
     }
 }
 

@@ -433,10 +433,23 @@ fn corrupt_host_descriptor_is_evicted_before_falling_back_to_disk() {
             kv_desc: Some(super::super::tests::native_desc())
         },
     ));
-    let host = kv.prepare_local_restore(std::slice::from_ref(&identity));
+    let mut host = kv.prepare_local_restore(std::slice::from_ref(&identity));
     assert_eq!(host.staged_tokens(), Some(8));
     assert_eq!(l3.activity().bytes_read, 272);
     assert!(kv.inflight_fills.lock().unwrap().is_empty());
+    drop(host.ready.take());
+    // Simulate a stale disk descriptor with the same authoritative payload
+    // digest. The host's independent descriptor is valid.
+    let disk = host.locations[0].as_mut().unwrap();
+    disk.native_kv_passthrough = true;
+    disk.kv_desc_json = Some("invalid".into());
+    let hits = l2.stats().hits;
+    assert!(kv.stage_restore(&host, None).is_none());
+    assert_eq!(l2.stats().hits, hits, "resident preflight must precede L2");
+    kv.payload = StagePrefixCachePayload::KvRecurrent;
+    assert!(kv.stage_restore(&host, None).is_some());
+    assert_eq!(kv.l2.as_ref().unwrap().stats().hits, hits + 1);
+    assert_eq!(l3.activity().bytes_read, 272);
     drop(host);
     drop(kv);
     root.close().unwrap();
@@ -466,6 +479,10 @@ impl<T> PausedRead<T> {
         let deadline = Instant::now() + Duration::from_secs(30);
         while self.writer.is_none() {
             self.try_open_writer();
+            assert!(
+                !self.lookup.as_ref().unwrap().is_finished(),
+                "lookup ended before opening checkpoint"
+            );
             assert!(
                 Instant::now() < deadline,
                 "lookup never opened its checkpoint file"
@@ -519,6 +536,72 @@ fn stalled_payload_assembly_does_not_block_the_scheduler() {
     check_stalled_read("pack-indexes");
 }
 
+#[test]
+#[cfg(unix)]
+fn stalled_staging_releases_the_waiter_but_retains_the_read_claim() {
+    use skippy_inference_api::{CancellationToken, InferenceErrorKind};
+    use std::{io::Write as _, sync::mpsc, thread};
+    for expected in [InferenceErrorKind::Cancelled, InferenceErrorKind::Timeout] {
+        let root = tempfile::tempdir().unwrap();
+        let (mut kv, identity) = fixture(root.path());
+        kv.payload = StagePrefixCachePayload::KvRecurrent;
+        spill(&kv, &identity);
+        record_ram(&kv, &identity, 4);
+        let l3 = kv.l3.as_ref().unwrap();
+        let location = l3
+            .locate_longest(&identity.namespace, &identity.token_ids, 1)
+            .unwrap()
+            .unwrap();
+        let (path, bytes) = pause_file(
+            root.path()
+                .join("pack-indexes")
+                .join(format!("{}.json", location.manifest_key)),
+        );
+        let kv = Arc::new(kv);
+        let request_kv = Arc::clone(&kv);
+        let cancellation = CancellationToken::new();
+        let control = CacheRuntimeContext::new(
+            "stalled-reader".into(),
+            Instant::now()
+                + if expected == InferenceErrorKind::Timeout {
+                    Duration::from_secs(1)
+                } else {
+                    Duration::from_secs(30)
+                },
+            Some(&cancellation),
+        );
+        let (done, result) = mpsc::channel();
+        let lookup = thread::spawn(move || {
+            let prepared = request_kv.prepare_local_restore_for_request(&[identity], &control);
+            let _ = done.send(prepared.err().map(|error| error.kind()));
+            // Join the reader's lifetime as well, including on an early panic.
+            while Arc::strong_count(&request_kv) > 2 {
+                thread::yield_now();
+            }
+        });
+        let mut paused = PausedRead {
+            path,
+            writer: None,
+            lookup: Some(lookup),
+        };
+        paused.wait_for_reader();
+        if expected == InferenceErrorKind::Cancelled {
+            cancellation.cancel();
+        }
+        assert_eq!(
+            result.recv_timeout(Duration::from_secs(5)).unwrap(),
+            Some(expected)
+        );
+        assert_eq!(kv.inflight_fills.lock().unwrap().len(), 1);
+        assert_eq!(kv.l3.as_ref().unwrap().activity().bytes_read, 0);
+        paused.writer.as_mut().unwrap().write_all(&bytes).unwrap();
+        paused.finish().unwrap();
+        assert!(kv.inflight_fills.lock().unwrap().is_empty());
+        drop(kv);
+        root.close().unwrap();
+    }
+}
+
 #[cfg(unix)]
 fn check_stalled_read(directory: &str) {
     use std::{io::Write as _, sync::mpsc, thread};
@@ -552,7 +635,13 @@ fn check_stalled_read(directory: &str) {
     let scheduler = scheduler();
     let request_scheduler = scheduler.clone();
     let lookup = thread::spawn(move || {
-        let mut prepared = request_kv.prepare_local_restore(&[request_identity]);
+        let control = CacheRuntimeContext::new(
+            "stalled-extension".into(),
+            Instant::now() + Duration::from_secs(30),
+            None,
+        );
+        let mut prepared =
+            request_kv.prepare_local_restore_for_request(&[request_identity], &control)?;
         request_scheduler.execute_runtime("restore-after-disk-lookup", move |runtime| {
             let restored = request_kv
                 .restore_prepared_exact_state(runtime, "target", &mut prepared, None)
@@ -593,6 +682,8 @@ fn check_stalled_read(directory: &str) {
         0,
         "unrelated scheduler work must complete before disk lookup resumes"
     );
+    assert!(prepared.preparation_time() > Duration::ZERO);
+    assert!(prepared.staged_tokens().is_none());
     assert!(
         kv.ordered_restore_candidates(&prepared).is_empty(),
         "the now-equal resident prefix must beat the earlier durable metadata"
