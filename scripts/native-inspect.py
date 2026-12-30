@@ -113,7 +113,9 @@ def verify_directory(root, resolve_rocm):
     if (not isinstance(libraries, list) or primary not in libraries or primary not in files
             or files[primary] != build["library_sha256"]):
         raise ValueError("invalid native primary library")
-    binaries = dict.fromkeys([*libraries, *tools])
+    replacements = [name for variant in platform.get("cpu_variants", [])
+                    for name in variant.get("libraries", {}).values()]
+    binaries = dict.fromkeys([*libraries, *replacements, *tools])
     if platform["os"] == "windows":
         binaries.update(dict.fromkeys(name for name in files if Path(name).suffix.lower() in {".dll", ".exe"}))
         for folder in ("lib", "tools"):
