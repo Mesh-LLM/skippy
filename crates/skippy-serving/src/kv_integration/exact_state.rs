@@ -5,6 +5,7 @@ use anyhow::{Context, Result};
 use skippy_cache::ExactStatePayload;
 use skippy_scheduler::step_plan::{CacheRestoreShape, OnlineStepCost, StepCostModel};
 
+use crate::kv_integration::scheduling::RadixHitPolicy;
 use crate::runtime_state::RuntimeState;
 
 use super::{
@@ -278,6 +279,7 @@ impl KvStageIntegration {
         runtime: &mut RuntimeState,
         session_id: &str,
         prepared: &PreparedExactStateRestore,
+        policy: RadixHitPolicy,
         cold_prefill_cost: Option<f64>,
     ) -> Result<Option<ExactStateRestore>> {
         if !self.should_lookup() || self.exact_state_payload().is_none() {
@@ -315,9 +317,13 @@ impl KvStageIntegration {
             let matched = fallback
                 .as_ref()
                 .map_or(0, |(hit, _)| hit.stored_tokens.len());
-            if let Some(durable) = candidate.durable_extension(lookup_started, matched)
-                && let Some(restored) =
-                    self.restore_from_l3(runtime, session_id, identity, durable, cold_prefill_cost)?
+            if let Some(durable) = candidate.durable_extension(
+                lookup_started,
+                matched,
+                policy,
+                self.checkpoint_policy.stride_tokens,
+            ) && let Some(restored) =
+                self.restore_from_l3(runtime, session_id, identity, durable, cold_prefill_cost)?
             {
                 return restore::finish_restore(runtime, session_id, identity, restored);
             }

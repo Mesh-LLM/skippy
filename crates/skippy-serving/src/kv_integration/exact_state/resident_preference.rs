@@ -23,10 +23,19 @@ impl<'a> RestoreCandidate<'a> {
         &self,
         started: Instant,
         radix_tokens: usize,
+        policy: RadixHitPolicy,
+        stride_tokens: u64,
     ) -> Option<DurableRestoreLookup<'a>> {
         let location = self.location?;
         let tokens = usize::try_from(location.token_count).ok()?;
         let saved_prefill = std::num::NonZeroUsize::new(tokens.checked_sub(radix_tokens)?)?;
+        // A small extension still imports the whole checkpoint. Require a
+        // full shared stride before pricing it, even during cost-model warmup.
+        if radix_tokens != 0
+            && (policy == RadixHitPolicy::Keep || (saved_prefill.get() as u64) < stride_tokens)
+        {
+            return None;
+        }
         Some(DurableRestoreLookup {
             started,
             saved_prefill,

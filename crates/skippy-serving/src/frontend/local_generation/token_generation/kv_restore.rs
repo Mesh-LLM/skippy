@@ -1,4 +1,5 @@
 use super::*;
+use crate::kv_integration::scheduling::RadixHitPolicy;
 use crate::kv_integration::{KvLifecycleEvent, ResidentMissDiagnosis, ResidentMissReason};
 
 impl StageOpenAiBackend {
@@ -22,10 +23,16 @@ impl StageOpenAiBackend {
         let estimated_cold_prefill_ms = self
             .generation_service_estimator
             .estimated_prefill_ms(prefill_tokens.len());
-        let exact = kv.restore_prepared_exact_state(
+        let policy = RadixHitPolicy::for_generation(
+            self.generation_limit.active_requests(),
+            self.generation_queue_depth
+                .load(std::sync::atomic::Ordering::Acquire),
+        );
+        let exact = kv.restore_prepared_with_policy(
             runtime,
             session_id,
             prepared,
+            policy,
             estimated_cold_prefill_ms,
         );
         let exact = match exact {

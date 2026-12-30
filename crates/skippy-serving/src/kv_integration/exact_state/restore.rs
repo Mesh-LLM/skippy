@@ -34,8 +34,25 @@ impl KvStageIntegration {
         prepared: &PreparedExactStateRestore,
         cold_prefill_cost: Option<f64>,
     ) -> Result<Option<ExactStateRestore>> {
+        self.restore_prepared_with_policy(
+            runtime,
+            session_id,
+            prepared,
+            RadixHitPolicy::Keep,
+            cold_prefill_cost,
+        )
+    }
+
+    pub(crate) fn restore_prepared_with_policy(
+        &self,
+        runtime: &mut RuntimeState,
+        session_id: &str,
+        prepared: &PreparedExactStateRestore,
+        policy: RadixHitPolicy,
+        cold_prefill_cost: Option<f64>,
+    ) -> Result<Option<ExactStateRestore>> {
         runtime.restore_transaction(session_id, |runtime| {
-            self.restore_exact_state_inner(runtime, session_id, prepared, cold_prefill_cost)
+            self.restore_exact_state_inner(runtime, session_id, prepared, policy, cold_prefill_cost)
         })
     }
 }
