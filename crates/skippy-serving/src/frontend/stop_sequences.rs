@@ -58,6 +58,22 @@ pub(super) fn stop_in_new_text(
         .any(|stop| !stop.is_empty() && window.contains(stop))
 }
 
+/// Returns where the end of `text` may be the start of a stop sequence:
+/// everything from there on is one's beginning. Without such an end it is
+/// `text.len()`.
+///
+/// `sent_len` is the result for a shorter `text`. The text before it starts no
+/// stop sequence, and more text cannot change that, so the result only grows
+/// and each byte is ruled out once.
+pub(super) fn possible_stop_start(text: &str, sent_len: usize, stop_values: &[&str]) -> usize {
+    (sent_len..text.len())
+        .find(|&start| {
+            text.get(start..)
+                .is_some_and(|end| stop_values.iter().any(|stop| stop.starts_with(end)))
+        })
+        .unwrap_or(text.len())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -91,6 +107,24 @@ mod tests {
         // next check only looks at the tail a new token could complete.
         let text = format!("STOP{}", "a".repeat(100));
         assert!(!stop_in_new_text(&text, text.len() - 1, &["STOP"], 4));
+    }
+
+    #[test]
+    fn only_the_start_of_a_stop_can_wait() {
+        let stops = ["", "STOP", "été"];
+        for (text, sent_len, start) in [
+            ("", 0, 0),
+            ("hello", 0, 5),
+            ("hello S", 5, 6),
+            ("hello STO", 6, 6),
+            ("SSTO", 0, 1),
+            ("STO STAY", 0, 8),
+            ("un é", 0, 3),
+            ("un è", 3, 5),
+        ] {
+            assert_eq!(possible_stop_start(text, sent_len, &stops), start, "{text}");
+        }
+        assert_eq!(possible_stop_start("hello", 2, &[]), 5);
     }
 
     #[test]
