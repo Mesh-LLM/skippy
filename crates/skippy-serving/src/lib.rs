@@ -56,6 +56,7 @@ pub mod thinking_probe;
 pub mod tokenizer;
 
 // Re-export key types for consumers
+pub use crate::runtime_state::draft_batch::RuntimeDraftRequest;
 pub use embedded::{
     EmbeddedRuntimeOptions, EmbeddedRuntimeStatus, EmbeddedServerHandle, EmbeddedServerStatus,
     EmbeddedState, SkippyRuntimeHandle, start_binary_stage, start_binary_stage_with_sessions,
@@ -84,4 +85,8 @@ pub use frontend::{RegisteredRequestDefaultsProbe, register_request_defaults_pro
 #[doc(hidden)]
 pub use local_stream_link::{LocalPressurePublisher, LocalPressureSubscriber, LocalStreamLink};
 pub use skippy_protocol::StageConfig;
+pub use skippy_runtime::{
+    AttachedDFlashProposer, DraftBatchOutput, DraftBatchRequest, DraftKind, DraftProposal,
+    DraftProposer,
+};
 pub use tokenizer::{MAX_TOKENIZE_TOKENS, TokenizerCapability, TokenizerCapabilityError};

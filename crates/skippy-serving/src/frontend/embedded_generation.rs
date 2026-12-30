@@ -289,6 +289,9 @@ mod tests {
             linear_proposal_ingress: None,
             kv: None,
             iteration_scheduler,
+            speculative_block_policy: Arc::new(Mutex::new(
+                skippy_scheduler::SpeculativeBlockPolicy::new(),
+            )),
             decision_calibration: None,
         }
     }
@@ -412,6 +415,9 @@ mod tests {
             hook_runtime: None,
             cancellation: Some(&cancellation),
             ids: &ids,
+            stop_contract: crate::frontend::linear_proposal::VerifyStopContract::conservative_for(
+                &sampling,
+            ),
         };
 
         let mut lane = lane_pool.checkout(&ids).expect("checkout lane");
@@ -622,6 +628,9 @@ mod tests {
             hook_runtime: None,
             cancellation: Some(&cancellation),
             ids: &ids,
+            stop_contract: crate::frontend::linear_proposal::VerifyStopContract::conservative_for(
+                &sampling,
+            ),
         };
 
         let first_lane = lane_pool.checkout(&ids).expect("checkout first lane");

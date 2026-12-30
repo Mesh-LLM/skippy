@@ -14,13 +14,12 @@ pub(crate) fn request_for_task(model_id: &str, task: OnnxTask, resident_warm: bo
         OnnxTask::DepthEstimation => (AneWorkload::CoreMlGraph, AnePriority::Background, 16.0),
         OnnxTask::Transcription => (AneWorkload::PackedSequence, AnePriority::Normal, 5.0),
     };
-    AneRequest {
-        model: AneModelKey::from_name(model_id),
-        workload,
-        priority,
-        units: AneCostUnits::new(units).unwrap_or(AneCostUnits::ONE),
-        exclusive_model: true,
-        can_fallback_cpu: false,
-        resident_warm,
-    }
+    AneRequest::new(AneModelKey::from_name(model_id), workload)
+        .with_priority(priority)
+        .with_units(AneCostUnits::new(units).unwrap_or(AneCostUnits::ONE))
+        .with_program_residency(if resident_warm {
+            ProgramResidency::Warm
+        } else {
+            ProgramResidency::Cold
+        })
 }

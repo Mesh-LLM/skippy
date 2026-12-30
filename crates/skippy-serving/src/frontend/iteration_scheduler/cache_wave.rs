@@ -89,6 +89,11 @@ mod tests {
             )),
             requests: BTreeMap::new(),
             direct_iterations: VecDeque::new(),
+            verifications: VerificationQueue::new(),
+            drafts: VecDeque::new(),
+            deferred_commands: DeferredCommandQueue::new(),
+            verify_cost_estimator: VerifyCostEstimator::default(),
+            max_verify_iteration_tokens: 512,
             cache_runtime_queue: CacheRuntimeQueue::new(CACHE_AGING_COST_PER_TURN, true),
             commands: receiver,
             kv_capacity_tokens: 8192,
@@ -107,6 +112,8 @@ mod tests {
             last_served_direct: true,
             last_served_cache_runtime: false,
             last_emitted_lifecycle_counters: (0, 0, 0, 0),
+            projection_scratch: Vec::new(),
+            projection_tokens_scratch: Vec::new(),
             shutdown_flush: Arc::default(),
             shutdown_deadline: Arc::default(),
             stopping: false,
@@ -143,12 +150,14 @@ mod tests {
         queue_restore(
             &mut worker,
             RuntimeOperation {
+                kind: RuntimeOperationKind::Mutation,
                 label: "inline-restore",
+                fail: None,
                 control: None,
                 run: Box::new(move |_| {
                     started.send(()).unwrap();
                     blocked.recv_timeout(Duration::from_secs(5)).unwrap();
-                    Duration::ZERO
+                    RuntimeOperationMetrics::from_compute(Duration::ZERO)
                 }),
             },
         );
@@ -208,11 +217,13 @@ mod tests {
         queue_restore(
             &mut worker,
             RuntimeOperation {
+                kind: RuntimeOperationKind::Mutation,
                 label: "fourth-required-restore",
                 control: None,
+                fail: None,
                 run: Box::new(move |_| {
                     observed.store(true, Ordering::Release);
-                    Duration::ZERO
+                    RuntimeOperationMetrics::from_compute(Duration::ZERO)
                 }),
             },
         );
@@ -239,11 +250,13 @@ mod tests {
         queue_restore(
             &mut worker,
             RuntimeOperation {
+                kind: RuntimeOperationKind::Mutation,
                 label: "next-wave-restore",
                 control: None,
+                fail: None,
                 run: Box::new(move |_| {
                     observed.store(true, Ordering::Release);
-                    Duration::ZERO
+                    RuntimeOperationMetrics::from_compute(Duration::ZERO)
                 }),
             },
         );
@@ -268,11 +281,13 @@ mod tests {
         let observed = next_restore.clone();
         worker.cache_runtime_queue.enqueue_with_policy(
             RuntimeOperation {
+                kind: RuntimeOperationKind::Mutation,
                 label: "next-wave-required-restore",
                 control: None,
+                fail: None,
                 run: Box::new(move |_| {
                     observed.store(true, Ordering::Release);
-                    Duration::ZERO
+                    RuntimeOperationMetrics::from_compute(Duration::ZERO)
                 }),
             },
             skippy_scheduler::CacheAffinity::default(),

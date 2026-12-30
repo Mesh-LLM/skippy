@@ -714,6 +714,9 @@ async fn real_multimodal_split_smoke_when_fixture_is_set() -> Result<()> {
         linear_proposal_ingress: None,
         kv: None,
         iteration_scheduler,
+        speculative_block_policy: Arc::new(Mutex::new(
+            skippy_scheduler::SpeculativeBlockPolicy::new(),
+        )),
         decision_calibration: None,
     };
     let response = backend
@@ -1014,6 +1017,9 @@ fn cancelled_split_multimodal_decode_skips_stop_ack_and_replaces_lane() {
         linear_proposal_ingress: None,
         kv: None,
         iteration_scheduler,
+        speculative_block_policy: Arc::new(Mutex::new(
+            skippy_scheduler::SpeculativeBlockPolicy::new(),
+        )),
         decision_calibration: None,
     };
 
@@ -1202,6 +1208,9 @@ fn cancelled_split_multimodal_prefill_forward_retires_and_replaces_lane() {
         linear_proposal_ingress: None,
         kv: None,
         iteration_scheduler,
+        speculative_block_policy: Arc::new(Mutex::new(
+            skippy_scheduler::SpeculativeBlockPolicy::new(),
+        )),
         decision_calibration: None,
     };
 
