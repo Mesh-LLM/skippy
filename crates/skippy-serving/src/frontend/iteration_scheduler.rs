@@ -291,6 +291,7 @@ struct IterationSchedulerShared {
     direct_sessions: Arc<DirectSessions>,
     owner_count: AtomicUsize,
     worker: Mutex<Option<JoinHandle<()>>>,
+    local_execution: crate::local_execution::LocalExecutionClock,
     /// Set by the backend once its KV integration exists; the worker takes it
     /// at its first stop, so the flush runs once per worker.
     shutdown_flush: Arc<Mutex<Option<Arc<KvStageIntegration>>>>,
@@ -593,6 +594,9 @@ struct RequestState {
 }
 
 struct SchedulerWorker {
+    local_execution: crate::local_execution::LocalExecutionClock,
+    #[cfg(feature = "fault-injection")]
+    stage_id: String,
     runtime: Arc<Mutex<RuntimeState>>,
     compute_meter: Arc<crate::compute_meter::StageComputeMeter>,
     scheduler: Scheduler,
@@ -830,6 +834,10 @@ impl IterationScheduler {
         let (commands, receiver) = std_mpsc::sync_channel(command_queue_capacity);
         let direct_sessions = Arc::new(DirectSessions::default());
         let worker_direct_sessions = Arc::clone(&direct_sessions);
+        let local_execution = crate::local_execution::LocalExecutionClock::default();
+        let worker_local_execution = local_execution.clone();
+        #[cfg(feature = "fault-injection")]
+        let worker_stage_id = config.stage_id.clone();
         let shutdown_flush: Arc<Mutex<Option<Arc<KvStageIntegration>>>> = Arc::default();
         let worker_shutdown_flush = Arc::clone(&shutdown_flush);
         let shutdown_deadline = Arc::new(ShutdownSync::default());
@@ -848,6 +856,9 @@ impl IterationScheduler {
                 // scheduler's span for its whole life.
                 let _scheduler = scheduler_span.enter();
                 SchedulerWorker {
+                    local_execution: worker_local_execution,
+                    #[cfg(feature = "fault-injection")]
+                    stage_id: worker_stage_id,
                     runtime,
                     scheduler,
                     requests: BTreeMap::new(),
@@ -891,12 +902,18 @@ impl IterationScheduler {
                 direct_sessions,
                 owner_count: AtomicUsize::new(1),
                 worker: Mutex::new(Some(worker)),
+                local_execution,
                 shutdown_flush,
                 shutdown_deadline,
                 drop_shutdown_timeout: DROP_SHUTDOWN_JOIN_TIMEOUT,
                 step_cost,
             }),
         })
+    }
+
+    /// This scheduler worker's local-execution clock.
+    pub(crate) fn local_execution(&self) -> crate::local_execution::LocalExecutionClock {
+        self.shared.local_execution.clone()
     }
 
     /// Hand the worker the stage's KV integration for its shutdown flush, and
@@ -1716,6 +1733,7 @@ impl SchedulerWorker {
                 thread::sleep(SHUTDOWN_STEP_RETRY);
                 continue;
             };
+            let _turn = self.local_execution.turn();
             flush.measure_next(&mut runtime);
         }
         while !flush.finished() && Instant::now() < deadline {
@@ -1729,14 +1747,17 @@ impl SchedulerWorker {
             // plan at all the step runs unpriced, as a stage without a step
             // policy runs it, so the stop stays bounded either way.
             let limits = self.batch_limits();
-            let ran = step_prefix_capture(
-                self.step_planner.as_mut(),
-                &mut runtime,
-                &self.direct_iterations,
-                limits,
-            )
-            .is_some()
-                || runtime.run_prefix_capture_step().is_some();
+            let ran = {
+                let _turn = self.local_execution.turn();
+                step_prefix_capture(
+                    self.step_planner.as_mut(),
+                    &mut runtime,
+                    &self.direct_iterations,
+                    limits,
+                )
+                .is_some()
+                    || runtime.run_prefix_capture_step().is_some()
+            };
             let progressed = ran && flush.resolve();
             drop(runtime);
             flush.resolve_stopped();
@@ -1810,7 +1831,13 @@ impl SchedulerWorker {
             if !cache_fill_wave_pending && coalesce_direct && !self.coalesce_direct_iterations() {
                 return;
             }
-            self.run_work_turn();
+            {
+                let clock = self.local_execution.clone();
+                let _turn = clock.turn();
+                #[cfg(feature = "fault-injection")]
+                crate::local_execution::injected_stall(&self.stage_id);
+                self.run_work_turn();
+            }
             if !self.run_prefix_capture_after_work() || !self.wait_iteration_interval() {
                 return;
             }
@@ -1825,6 +1852,11 @@ impl SchedulerWorker {
             }
             SchedulerCommand::ExecuteRuntime(operation) => {
                 direct_execution::drop_inactive(&mut self.direct_iterations);
+                // Binary stage messages on downstream stages run here.
+                let clock = self.local_execution.clone();
+                let _turn = clock.turn();
+                #[cfg(feature = "fault-injection")]
+                crate::local_execution::injected_stall(&self.stage_id);
                 self.run_runtime_operation(operation, None);
             }
             SchedulerCommand::ExecuteCacheAwareRuntime(
@@ -1871,7 +1903,11 @@ impl SchedulerWorker {
         let entered = span.enter();
         // Only lock-held runtime work counts as compute time; scheduler-side
         // waits, including lock contention, are excluded from the meter.
-        let compute = (operation.run)(&self.runtime);
+        let compute = {
+            // Cache restores can also run inline while a wave coalesces.
+            let _turn = self.local_execution.turn();
+            (operation.run)(&self.runtime)
+        };
         drop(entered);
         self.record_compute(compute);
         {
@@ -2384,6 +2420,7 @@ impl SchedulerWorker {
         let active_runtime_sessions = {
             let mut runtime = lock_runtime(&self.runtime);
             for id in ids {
+                let _turn = self.local_execution.turn();
                 let _ = runtime.drop_session_timed(id);
             }
             runtime.active_session_count()
