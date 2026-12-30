@@ -19,6 +19,7 @@ on:
       - 'scripts/lib/ci_smoke.py'
       - 'scripts/inference-build.py'
       - 'ci/inference.just'
+      - 'ci/inference-ladder.json'
       - 'ci/inference-quality.json'
       - 'ci/inference-artifacts.json'
       - 'ci/inference-pr-trace.jsonl'

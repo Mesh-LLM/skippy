@@ -85,7 +85,13 @@ function harness({ jobs, current = {}, runs = [], pulls = [], release = false, f
     rest: { actions: {
       listJobsForWorkflowRun: async ({ run_id }) => ({ data: jobsOf(run_id) }),
       getWorkflowRun: async () => ({ data: { status: 'completed', run_attempt: 1, ...current } }),
-      listWorkflowRuns: async () => ({ data: fork ? runs : { workflow_runs: runs } }),
+      listWorkflowRuns: async ({ head_sha, event: filterEvent, branch } = {}) => {
+        const matched = runs.filter(other =>
+          (!head_sha || (other.head_sha ?? run.head_sha) === head_sha) &&
+          (!filterEvent || other.event === filterEvent) &&
+          (!branch || (other.head_branch ?? 'main') === branch));
+        return { data: fork ? matched : { workflow_runs: matched } };
+      },
       reRunWorkflowFailedJobs: async value => calls.push(value),
     }, repos: { listPullRequestsAssociatedWithCommit: async () => ({ data: pulls }) },
     pulls: { get: async ({ pull_number }) => ({ data: pulls.find(pull => pull.number === pull_number) }) },
@@ -207,10 +213,18 @@ test('inference-retry workflow includes main push baseline runs and retry handle
   const retryWorkflow = readFileSync(join(__dirname, '../workflows/inference-retry.yml'), 'utf8');
   assert.match(retryWorkflow, /contains\(fromJSON\('\["pull_request_target","schedule","workflow_dispatch","push"\]'\)/);
   const { calls, args } = harness({ jobs: outage, event: 'push',
-    runs: [{ id: 11, event: 'workflow_dispatch' }] });
+    runs: [
+      { id: 11, event: 'workflow_dispatch', head_sha: '0'.repeat(40), head_branch: 'main' },
+      { id: 12, event: 'push', head_sha: '0'.repeat(40), head_branch: 'other' },
+    ] });
   assert.equal((await retry(args)).retried, true);
   assert.deepEqual(calls, [{ owner: 'o', repo: 'r', run_id: 10 }]);
-  const supersededPush = harness({ jobs: outage, event: 'push', runs: [{ id: 11, event: 'push' }] });
-  await retry(supersededPush.args);
-  assert.deepEqual(supersededPush.calls, []);
+  for (const newer of [
+    { id: 11, event: 'push', head_sha: 'f'.repeat(40), head_branch: 'main' },
+    { id: 11, event: 'push', head_sha: '0'.repeat(40), head_branch: 'main' },
+  ]) {
+    const supersededPush = harness({ jobs: outage, event: 'push', runs: [newer] });
+    await retry(supersededPush.args);
+    assert.deepEqual(supersededPush.calls, []);
+  }
 });

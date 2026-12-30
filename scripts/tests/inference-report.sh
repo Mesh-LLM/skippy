@@ -179,7 +179,7 @@ jq -n '{truncated:false,tree:(["scripts/inference-execute.py", "scripts/lib/infe
   "scripts/lib/inference_pr_trace.py", "scripts/lib/inference_inputs.py",
   "scripts/lib/inference_ladder.py", "scripts/lib/ci_artifacts.py", "scripts/lib/ci_process.py",
   "scripts/lib/ci_smoke.py", "scripts/inference-build.py", "ci/inference.just",
-  "ci/inference-quality.json", "ci/inference-artifacts.json",
+  "ci/inference-ladder.json", "ci/inference-quality.json", "ci/inference-artifacts.json",
   "ci/inference-pr-trace.jsonl", ".gi/templates.yaml"] | map({path:.,type:"blob",sha:"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}))}' > "$fixture/current-tree.json"
 cp "$fixture/current-tree.json" "$fixture/main-tree.json"
 baseline="$fixture/baseline/inference-$row-40-3"
@@ -284,9 +284,13 @@ jq -e '.body | contains("+0.0% (main 500.0)") and contains("100.0 | +0.1% (main 
 cp "$fixture/good-rates.json" "$rates"
 cp "$fixture/main-rates.json" "$baseline/$row-throughput.json"
 all_missing=$(jq -r '[.tree[].path] | sort | join(", ")' "$fixture/current-tree.json")
-for pair in '.truncated=true|tree truncated' '.tree[0].sha="changed"|changed: scripts/inference-execute.py' ".tree=[]|missing: $all_missing"; do
-  changed=${pair%%|*}
-  expected_detail=${pair#*|}
+for pair in \
+  '.truncated=true|tree truncated' \
+  '.tree[0].sha="changed"|changed: scripts/inference-execute.py' \
+  '.tree |= map(if .path == "ci/inference-ladder.json" then .sha = "changed" else . end)|changed: ci/inference-ladder.json' \
+  ".tree=[]|missing: $all_missing"; do
+  changed=${pair%|*}
+  expected_detail=${pair##*|}
   jq "$changed" "$fixture/current-tree.json" > "$fixture/main-tree.json"
   unavailable
   jq -e --arg detail "$expected_detail" '.body | contains("workload inputs changed or could not be verified") and contains($detail)' "$fixture/posted.json" > /dev/null

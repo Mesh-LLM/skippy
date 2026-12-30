@@ -137,8 +137,8 @@ prepare_baseline() {
     "scripts/lib/inference_pr_trace.py", "scripts/lib/inference_inputs.py",
     "scripts/lib/inference_ladder.py", "scripts/lib/ci_artifacts.py",
     "scripts/lib/ci_process.py", "scripts/lib/ci_smoke.py", "scripts/inference-build.py",
-    "ci/inference.just", "ci/inference-quality.json", "ci/inference-artifacts.json",
-    "ci/inference-pr-trace.jsonl", ".gi/templates.yaml"]'
+    "ci/inference.just", "ci/inference-ladder.json", "ci/inference-quality.json",
+    "ci/inference-artifacts.json", "ci/inference-pr-trace.jsonl", ".gi/templates.yaml"]'
   if ! gh api "$repository/git/trees/$SOURCE_SHA?recursive=1" > "$temporary/current-tree.json" ||
      ! gh api "$repository/git/trees/$baseline_sha?recursive=1" > "$temporary/main-tree.json"; then
     baseline_note+=' Comparison unavailable: workload inputs changed or could not be verified (tree lookup failed).'

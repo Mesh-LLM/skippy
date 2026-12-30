@@ -111,6 +111,15 @@ test('PR hardware selection and full nightly/release profile selection stay unch
   const baselineScript = readFileSync(join(__dirname, '../../scripts/lib/inference-report-baseline.sh'), 'utf8');
   const baselineInputs = JSON.parse(baselineScript.match(/inputs='(\[[\s\S]*?\])'/)[1]).sort();
   assert.deepEqual(pushPaths, baselineInputs);
+  const inferenceConfigs = filters.match(/^inference:\n((?:  .*\n|\n)*)/m)[1].trim().split('\n')
+    .map(line => line.match(/^  - '([^']+)'$/)?.[1])
+    .filter(rule => rule && !rule.startsWith('!') && !rule.includes('*') &&
+      (rule.startsWith('ci/') || rule.startsWith('.gi/')))
+    .sort();
+  assert.ok(inferenceConfigs.length > 0);
+  for (const config of inferenceConfigs) {
+    assert.ok(baselineInputs.includes(config), `baseline inputs missing ${config}`);
+  }
   const allCheckouts = [...inference.matchAll(/uses: actions\/checkout@/g)];
   const checkoutRefs = [...inference.matchAll(/uses: actions\/checkout@[^\n]+\n(?: +if: [^\n]+\n)? +with:\n +ref: ([^\n]+)/g)]
     .map(([, ref]) => ref);

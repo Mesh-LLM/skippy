@@ -115,8 +115,11 @@ async function superseded(github, repo, run, jobs) {
     const { data: main } = await github.rest.git.getRef({ ...repo, ref: 'heads/main' });
     if (main.object.sha !== run.head_sha) return 'protected main advanced';
   }
+  const query = run.event === 'push'
+    ? { event: 'push', branch: 'main' }
+    : { head_sha: run.head_sha };
   const { data: { workflow_runs: runs } } = await github.rest.actions.listWorkflowRuns({
-    ...repo, workflow_id: run.workflow_id, head_sha: run.head_sha, per_page: 20 });
+    ...repo, workflow_id: run.workflow_id, ...query, per_page: 20 });
   if (runs.some(other => other.id > run.id && (release || other.event === run.event))) return 'a newer run exists';
   if (run.event !== 'pull_request_target') return '';
   const { data: pulls } = await github.rest.repos.listPullRequestsAssociatedWithCommit({
