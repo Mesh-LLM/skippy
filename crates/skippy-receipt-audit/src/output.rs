@@ -447,6 +447,9 @@ pub struct HeadPositionOutput {
     /// The token the turn's reasoning budget forced here, when it forced
     /// one: the sampled token must be it.
     pub forced: Option<i32>,
+    /// The turn's reasoning budget took the sampled token out of the
+    /// candidates, so it must not be sampled here.
+    pub masked: bool,
     /// The token passed its judgement on the logits the node opened.
     pub token_ok: bool,
     pub pass: bool,
@@ -523,6 +526,7 @@ impl HeadOutput {
                 pass: d.pass,
             }),
             forced: p.forced,
+            masked: p.masked,
             token_ok: p.token_pass,
             pass: p.pass,
         };
