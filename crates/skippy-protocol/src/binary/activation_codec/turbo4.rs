@@ -8,10 +8,7 @@
 
 use std::io;
 
-use super::{
-    ActivationShape, checked_wire_bytes, f16_bits, invalid_data, validate_finite,
-    validate_payload_bytes,
-};
+use super::{ActivationShape, checked_wire_bytes, f16_bits, invalid_data, validate_payload_bytes};
 
 /// Values per rotation group, and the padded size of a row's last group.
 pub(super) const GROUP: usize = 128;
@@ -120,7 +117,7 @@ fn encode_group(src: &[f32; GROUP], out: &mut Vec<u8>) -> io::Result<()> {
     Ok(())
 }
 
-fn decode_block(block: &[u8], out: &mut Vec<f32>) -> io::Result<()> {
+fn decode_group(block: &[u8]) -> io::Result<[f32; GROUP]> {
     let norm = f16_bits::f16_bits_to_f32(u16::from_le_bytes(
         block[..2].try_into().expect("Turbo4 block norm prefix"),
     ));
@@ -135,7 +132,12 @@ fn decode_block(block: &[u8], out: &mut Vec<f32>) -> io::Result<()> {
         *value = CENTROIDS[usize::from(nibble)] * norm;
     }
     transform(&mut rotated, true);
-    out.extend_from_slice(&rotated);
+    Ok(rotated)
+}
+
+#[cfg(test)]
+fn decode_block(block: &[u8], out: &mut Vec<f32>) -> io::Result<()> {
+    out.extend_from_slice(&decode_group(block)?);
     Ok(())
 }
 
@@ -150,10 +152,53 @@ pub(super) fn encoded_len(shape: ActivationShape) -> io::Result<usize> {
     checked_wire_bytes(shape.rows()?, row_bytes)
 }
 
+pub(super) fn encode_bytes_into(
+    shape: ActivationShape,
+    bytes: &[u8],
+    out: &mut Vec<u8>,
+) -> io::Result<()> {
+    encoded_len(shape)?;
+    for row in bytes.as_chunks::<4>().0.chunks_exact(shape.columns) {
+        for chunk in row.chunks(GROUP) {
+            let mut values = [0.0; GROUP];
+            for (value, raw) in values.iter_mut().zip(chunk) {
+                *value = f32::from_le_bytes(*raw);
+            }
+            encode_group(&values, out)?;
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn decode_bytes_into(
+    shape: ActivationShape,
+    payload: &[u8],
+    out: &mut Vec<u8>,
+) -> io::Result<()> {
+    validate_payload_bytes(payload.len(), encoded_len(shape)?)?;
+    for row in payload
+        .as_chunks::<BLOCK_BYTES>()
+        .0
+        .chunks_exact(groups_per_row(shape))
+    {
+        let mut remaining = shape.columns;
+        for block in row {
+            let values = decode_group(block)?;
+            let count = remaining.min(GROUP);
+            for value in &values[..count] {
+                out.extend_from_slice(&value.to_le_bytes());
+            }
+            remaining -= count;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
 /// Rows are self-contained, so concatenating independently encoded row chunks
 /// is byte-identical to encoding the complete shape at once.
 pub(super) fn encode(shape: ActivationShape, values: &[f32]) -> io::Result<Vec<u8>> {
-    validate_finite(values)?;
+    super::validate_finite(values)?;
     let mut out = Vec::with_capacity(encoded_len(shape)?);
     let mut group = [0.0_f32; GROUP];
     for row in values.chunks_exact(shape.columns) {
@@ -166,6 +211,7 @@ pub(super) fn encode(shape: ActivationShape, values: &[f32]) -> io::Result<Vec<u
     Ok(out)
 }
 
+#[cfg(test)]
 pub(super) fn decode(shape: ActivationShape, payload: &[u8]) -> io::Result<Vec<f32>> {
     let row_bytes = groups_per_row(shape)
         .checked_mul(BLOCK_BYTES)
@@ -449,6 +495,21 @@ mod tests {
         );
 
         let whole = encode(shape, &values).unwrap();
+        let raw = values
+            .iter()
+            .flat_map(|v| v.to_le_bytes())
+            .collect::<Vec<_>>();
+        let mut encoded = vec![42];
+        encode_bytes_into(shape, &raw, &mut encoded).unwrap();
+        assert_eq!(&encoded[1..], whole);
+        let mut decoded_bytes = vec![42];
+        decode_bytes_into(shape, &whole, &mut decoded_bytes).unwrap();
+        let expected = decode(shape, &whole)
+            .unwrap()
+            .iter()
+            .flat_map(|v| v.to_le_bytes())
+            .collect::<Vec<_>>();
+        assert_eq!(&decoded_bytes[1..], expected);
         let split = ActivationShape::new(1, 0, columns);
         let halves = [
             encode(split, &values[..columns]).unwrap(),

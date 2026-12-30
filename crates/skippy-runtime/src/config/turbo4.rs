@@ -32,9 +32,6 @@ pub(super) fn validate_layout(config: &RuntimeConfig) -> Result<(), &'static str
     if config.split_mode == SplitMode::Tensor {
         return Err("Turbo4 values do not support tensor splitting");
     }
-    if config.kv_row_attention == Some(true) {
-        return Err("Turbo4 values require dense attention instead of KV row lists");
-    }
     Ok(())
 }
 
@@ -91,10 +88,6 @@ mod tests {
             RuntimeConfig {
                 split_mode: SplitMode::Tensor,
                 ..supported.clone()
-            },
-            RuntimeConfig {
-                kv_row_attention: Some(true),
-                ..supported
             },
         ] {
             assert!(validate_layout(&unsupported).is_err());

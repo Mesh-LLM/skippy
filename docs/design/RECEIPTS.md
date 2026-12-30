@@ -559,8 +559,9 @@ A thinking model gets a reasoning budget on an ordinary request. The
 sampler of the budget counts the tokens after the tag that starts the
 reasoning. When the count reaches the budget, the sampler forces the tag
 that ends the reasoning, one token at a time: the forced token is the
-only candidate that it leaves. At every other token, the sampler changes
-nothing.
+only candidate that it leaves. With a budget of zero, the sampler also
+takes out the token that would open the reasoning again after its end. At
+every other token, the sampler changes nothing.
 
 A forced token is not the choice of the logits. So the client must know
 which tokens the sampler forced. The state of the sampler follows from
@@ -580,9 +581,10 @@ the sampled tokens. The machine is a port of `common/reasoning-budget.cpp`
 of the pinned llama.cpp (`head::reasoning_budget` in `skippy-receipts`).
 At a head position where the machine forces a token, the sampled token
 must be the forced token. Any other token is a failure that evidence
-shows, and `skippy recheck-receipt` finds the same failure. At every
-other head position, the usual rule applies: the greedy choice, the kept
-tokens and the draw.
+shows, and `skippy recheck-receipt` finds the same failure. At a position
+where the machine takes a token out, the usual rule applies to the tokens
+that are left. At every other head position, the usual rule applies: the
+greedy choice, the kept tokens and the draw.
 
 The client reads the statement as hostile input. A start or end tag has
 at most 256 bytes, the statement names at most 8 end tags, and the

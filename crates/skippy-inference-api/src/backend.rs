@@ -3,7 +3,7 @@ use std::{
     pin::Pin,
     sync::{
         Arc, OnceLock,
-        atomic::{AtomicU8, Ordering},
+        atomic::{AtomicBool, AtomicU8, Ordering},
     },
 };
 
@@ -78,6 +78,7 @@ impl std::fmt::Display for StreamCancelReason {
 
 #[derive(Debug, Default)]
 struct CancellationState {
+    cancelled: Arc<AtomicBool>,
     reason: AtomicU8,
     notify: Notify,
 }
@@ -105,6 +106,7 @@ impl CancellationToken {
             .compare_exchange(0, reason as u8, Ordering::AcqRel, Ordering::Acquire)
             .is_ok()
         {
+            self.state.cancelled.store(true, Ordering::Release);
             self.state.notify.notify_waiters();
         }
     }
@@ -117,6 +119,14 @@ impl CancellationToken {
     #[must_use]
     pub fn cancel_reason(&self) -> Option<StreamCancelReason> {
         StreamCancelReason::from_raw(self.state.reason.load(Ordering::Acquire))
+    }
+
+    pub fn as_atomic(&self) -> &AtomicBool {
+        &self.state.cancelled
+    }
+
+    pub fn clone_atomic(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.state.cancelled)
     }
 
     pub async fn cancelled(&self) {

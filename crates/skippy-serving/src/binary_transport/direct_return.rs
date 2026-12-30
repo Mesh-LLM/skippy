@@ -1221,6 +1221,15 @@ pub(crate) struct PredictionReturnReceiver {
 type ReturnChannel = mpsc::Receiver<Result<StageReply, String>>;
 
 impl PredictionReturnReceiver {
+    /// Whether this stage opened a stream for the replies of the current attempt.
+    pub(crate) fn opened(&self) -> bool {
+        !self
+            .attached_readers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_empty()
+    }
+
     pub(crate) fn attach_opened_stream(&self, stream: TcpStream) -> bool {
         match self.hub.attach_speculative_stream(self.key, stream) {
             Ok(Some(guard)) => {
@@ -1805,6 +1814,21 @@ mod tests {
         assert_eq!(reply.predicted, 42);
         drop(retry);
         retry_reader.join().unwrap().unwrap();
+    }
+
+    #[test]
+    fn a_restart_forgets_the_return_stream_opened_for_the_attempt() {
+        let hub = Arc::new(PredictionReturnHub::default());
+        let receiver = hub.register(79, 83).unwrap();
+        assert!(!receiver.opened());
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let stream = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        assert!(receiver.attach_opened_stream(stream));
+        assert!(receiver.opened());
+
+        receiver.restart();
+        assert!(!receiver.opened());
     }
 
     /// Direct-return transport preserves typed native MTP draft evidence.

@@ -79,3 +79,9 @@
 0079-perf-rocm-turbo4-two-value-rows.patch
 0080-perf-rocm-expand-turbo4-by-head.patch
 0081-perf-rocm-packed-turbo4-tile.patch
+0082-skippy-declare-auxiliary-device-capture-outputs.patch
+0083-skippy-reorder-sampling-outputs-by-buffer-lifetime.patch
+0084-skippy-topological-recurrent-peer-rollback-copy.patch
+0085-skippy-share-target-forwards-across-speculative-lanes.patch
+0086-inkling-cap-image-tokens-before-creating-patch-entries.patch
+0087-skippy-free-a-kept-sampler-before-a-decode-it-cannot-serve.patch

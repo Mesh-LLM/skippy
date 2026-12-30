@@ -25,14 +25,18 @@ pub use self::direct_return::PredictionReturnHub;
 pub use self::direct_return::PredictionReturnListener;
 pub(crate) use self::direct_return::PredictionReturnReceiver;
 pub(crate) use self::forwarding::{
-    PREFILL_FRAME_BUDGET, forwarded_prefill_frames, forwarded_stage_message,
-    forwarded_stage_message_timed,
+    ForwardedStageMessageView, PREFILL_FRAME_BUDGET, forwarded_prefill_frames,
+    forwarded_stage_message_view_timed,
 };
 pub use self::options::{BinaryStageOptions, EmbeddedOpenAiStageOptions};
+pub(crate) use self::socket::readable_now;
 pub(crate) use self::stage_execution::{
     BinaryStageExecutionOptions, connect_binary_downstream, run_binary_stage_message,
     send_client_ready_hello_if_enabled, stage_output_activation_capacity,
 };
 pub use self::wire::WireCondition;
+#[cfg(test)]
 pub(crate) use self::wire::write_stage_message_after_propagation;
 pub(crate) use self::wire::write_stage_message_conditioned;
+pub(crate) use self::wire::write_stage_message_view_after_propagation;
+pub(crate) use self::wire::write_stage_message_view_conditioned;
