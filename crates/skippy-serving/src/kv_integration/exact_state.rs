@@ -15,7 +15,7 @@ use super::{
 
 const MAX_PREFIX_PROBES: usize = 64;
 
-mod resident_preference;
+pub(super) mod resident_preference;
 mod staging;
 
 // A split pipeline must stay on its common checkpoint boundary.
@@ -28,6 +28,7 @@ enum RadixHitPolicy {
 use resident_preference::DurableRestoreLookup;
 pub(crate) use resident_preference::PreparedExactStateRestore;
 mod restore;
+use restore::ImportedExactState;
 mod snapshot_headroom;
 
 /// A cold sample can close the restore gate to the requests that would
@@ -286,9 +287,9 @@ impl KvStageIntegration {
         &self,
         runtime: &mut RuntimeState,
         session_id: &str,
-        prepared: &PreparedExactStateRestore,
+        prepared: &mut PreparedExactStateRestore,
         cold_prefill_cost: Option<f64>,
-    ) -> Result<Option<ExactStateRestore>> {
+    ) -> Result<Option<ImportedExactState>> {
         if !self.should_lookup() || self.exact_state_payload().is_none() {
             return Ok(None);
         }
@@ -327,17 +328,23 @@ impl KvStageIntegration {
                 .map_or(0, |(hit, _)| hit.stored_tokens.len());
             if let Some(staged) = ready.take_if(|staged| {
                 (matched == 0 || prepared.policy == RadixHitPolicy::ConsiderExtension)
-                    && staged.matches(&candidate, matched)
+                    && staged.index == candidate.index
+                    && candidate
+                        .durable_extension(matched, self.checkpoint_policy.stride_tokens)
+                        .is_some()
             }) && let Some(restored) =
-                self.import_staged(runtime, session_id, identity, *staged, cold_prefill_cost)?
+                self.import_staged(runtime, session_id, &candidate, staged, cold_prefill_cost)?
             {
                 return restore::finish_restore(runtime, session_id, identity, restored);
             }
             let Some((lookup, lease)) = fallback else {
                 continue;
             };
+            // A warmer radix hit supersedes the stage. Give its reservation
+            // back before the RAM import can block on the device.
+            drop(ready.take());
             let token_count = lookup.stored_tokens.len() as u64;
-            let lookup_ms = lookup_started.elapsed().as_secs_f64() * 1000.0;
+            let lookup_time = lookup_started.elapsed();
             let mut stats = RadixImportStats::default();
             let restore_result = self.import_radix_payload(
                 runtime,
@@ -420,7 +427,7 @@ impl KvStageIntegration {
             } else {
                 false
             };
-            let restored = ExactStateRestore {
+            let restored = ImportedExactState {
                 page_id,
                 token_count: token_count as usize,
                 payload_kind: lookup.value.payload.kind(),
@@ -429,11 +436,11 @@ impl KvStageIntegration {
                 reconstruct_ms: stats.reconstruct_ms,
                 reconstruct_bytes: stats.reconstruct_bytes,
                 reconstruct_blocks: stats.reconstruct_blocks,
-                lookup_ms,
-                kv_import_ms: stats.kv_import_ms,
-                recurrent_import_ms: stats.recurrent_import_ms,
+                lookup: lookup_time,
+                kv_import: stats.kv_import,
+                recurrent_import: stats.recurrent_import,
                 source: "radix",
-                fill_ms: 0.0,
+                fill: Duration::ZERO,
                 rewarm_enqueued: promotion_enqueued,
             };
             return restore::finish_restore(runtime, session_id, identity, restored);
@@ -474,7 +481,7 @@ impl KvStageIntegration {
                     full_state.as_ref(),
                     token_count,
                 )?;
-                stats.kv_import_ms = import_started.elapsed().as_secs_f64() * 1000.0;
+                stats.kv_import = import_started.elapsed();
             }
             StagePrefixCachePayload::KvRecurrent => {
                 if let Some((kv, reconstruction)) = entry
@@ -503,7 +510,7 @@ impl KvStageIntegration {
                         }
                         let import_started = Instant::now();
                         runtime.import_kv_page(session_id, desc, kv.as_ref())?;
-                        stats.kv_import_ms = import_started.elapsed().as_secs_f64() * 1000.0;
+                        stats.kv_import = import_started.elapsed();
                     } else if !kv.is_empty() {
                         stats.deterministic_failure = true;
                         return Err(anyhow::anyhow!(
@@ -540,7 +547,7 @@ impl KvStageIntegration {
                         token_count,
                     )?;
                 }
-                stats.recurrent_import_ms = import_started.elapsed().as_secs_f64() * 1000.0;
+                stats.recurrent_import = import_started.elapsed();
             }
             _ => return Ok(false),
         }
@@ -998,8 +1005,8 @@ struct RadixImportStats {
     reconstruct_ms: f64,
     reconstruct_bytes: u64,
     reconstruct_blocks: usize,
-    kv_import_ms: f64,
-    recurrent_import_ms: f64,
+    kv_import: Duration,
+    recurrent_import: Duration,
     deterministic_failure: bool,
 }
 

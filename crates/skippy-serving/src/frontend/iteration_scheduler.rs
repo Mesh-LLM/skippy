@@ -2191,6 +2191,7 @@ fn wait_for_cache_runtime<T>(
             Ok(outcome) => return outcome,
             Err(std_mpsc::RecvTimeoutError::Timeout) => continue,
             Err(std_mpsc::RecvTimeoutError::Disconnected) => {
+                control.ensure_active()?;
                 return Err(InferenceError::backend("iteration scheduler stopped"));
             }
         }

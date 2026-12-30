@@ -35,6 +35,11 @@ impl IterationScheduler {
         when_full: WhenQueueFull<'_>,
     ) -> InferenceResult<()> {
         loop {
+            if let SchedulerCommand::ExecuteCacheAwareRuntime(operation, ..) = &command
+                && let Some(control) = &operation.control
+            {
+                control.ensure_active()?;
+            }
             match self.shared.commands.try_send(command) {
                 Ok(()) => return Ok(()),
                 Err(std_mpsc::TrySendError::Disconnected(_)) => {

@@ -161,6 +161,26 @@ impl CacheBytes {
         }
     }
 
+    /// Keep a contiguous view alive independently of the tier entry. Inline
+    /// and contiguous blocks share their backing allocation. Reconstruct a
+    /// fragmented view once, before it can enter a runtime work queue.
+    pub fn shared_bytes(&self) -> Result<(Arc<Vec<u8>>, CacheBytesReconstructStats)> {
+        let bytes = match &self.repr {
+            CacheBytesRepr::Inline(bytes) => bytes,
+            CacheBytesRepr::Blocks {
+                contiguous: Some(bytes),
+                ..
+            } => bytes,
+            CacheBytesRepr::Blocks {
+                contiguous: None, ..
+            } => {
+                let (bytes, stats) = self.as_cow_timed()?;
+                return Ok((Arc::new(bytes.into_owned()), stats));
+            }
+        };
+        Ok((Arc::clone(bytes), CacheBytesReconstructStats::default()))
+    }
+
     pub fn as_cow_timed(&self) -> Result<(Cow<'_, [u8]>, CacheBytesReconstructStats)> {
         let started = Instant::now();
         let blocks = self.block_ref_count();
