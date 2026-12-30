@@ -46,9 +46,36 @@ fn native_log_writer_flush_helper_explicitly_flushes_line_writer() {
     assert_eq!(flush_count.load(Ordering::SeqCst), 1);
 }
 
+// Native model loads write through the same process-wide callbacks. A lock
+// between logging tests alone cannot keep unrelated model output out of a capture.
+fn run_in_log_process(test: &str) -> bool {
+    const CHILD: &str = "SKIPPY_NATIVE_LOG_TEST_CHILD";
+    if env::var(CHILD).as_deref() == Ok(test) {
+        return false;
+    }
+    let output = std::process::Command::new(env::current_exe().unwrap())
+        .args([
+            "--exact",
+            &format!("logging::output::tests::{test}"),
+            "--nocapture",
+        ])
+        .env(CHILD, test)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed;"),
+        "native log test {test} failed: {}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    true
+}
+
 #[test]
 fn native_log_writer_flushes_newline_and_partial_line() -> anyhow::Result<()> {
-    let _native_log_guard = native_log_test_guard();
+    if run_in_log_process("native_log_writer_flushes_newline_and_partial_line") {
+        return Ok(());
+    }
 
     struct RestoreNativeLogs;
 
@@ -99,7 +126,9 @@ fn native_log_writer_flushes_newline_and_partial_line() -> anyhow::Result<()> {
 
 #[test]
 fn native_log_note_writes_sanitized_flushed_context() -> anyhow::Result<()> {
-    let _native_log_guard = native_log_test_guard();
+    if run_in_log_process("native_log_note_writes_sanitized_flushed_context") {
+        return Ok(());
+    }
 
     struct RestoreNativeLogs;
 
@@ -123,20 +152,15 @@ fn native_log_note_writes_sanitized_flushed_context() -> anyhow::Result<()> {
     restore_native_logs();
     fs::remove_file(&path)?;
 
-    assert!(
-        contents.ends_with("skippy: native call begin with context\n"),
-        "unexpected native log contents: {contents:?}"
-    );
-    assert!(
-        !contents.contains("native call begin\nwith context"),
-        "native log note was not sanitized: {contents:?}"
-    );
+    assert_eq!(contents, "skippy: native call begin with context\n");
     Ok(())
 }
 
 #[test]
 fn raw_sink_receives_severity_and_text_without_filtered_forwarding() {
-    let _guard = native_log_test_guard();
+    if run_in_log_process("raw_sink_receives_severity_and_text_without_filtered_forwarding") {
+        return;
+    }
     struct RecordingSink(std::sync::mpsc::Sender<(i32, String)>);
     impl NativeLogSink for RecordingSink {
         fn write(&self, level: i32, text: &str) {

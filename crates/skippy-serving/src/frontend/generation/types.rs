@@ -113,6 +113,8 @@ pub(in crate::frontend) struct StageOpenAiBackend {
     pub(in crate::frontend) linear_proposal_ingress: Option<LinearProposalIngressConfig>,
     pub(in crate::frontend) kv: Option<Arc<KvStageIntegration>>,
     pub(in crate::frontend) iteration_scheduler: IterationScheduler,
+    pub(in crate::frontend) speculative_block_policy:
+        Arc<Mutex<skippy_scheduler::SpeculativeBlockPolicy>>,
     /// Per-question-kind decision calibration (temperature scaling) discovered
     /// beside the model artifact. `None` serves the backend's native
     /// uncalibrated probabilities.
@@ -191,6 +193,28 @@ pub(in crate::frontend) struct PreparedTextPrompt {
     pub(in crate::frontend) max_tokens: u32,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::frontend) enum LocalTokenLimit {
+    PrefillOnly,
+    Bounded(std::num::NonZeroU32),
+}
+
+impl LocalTokenLimit {
+    pub(in crate::frontend) const fn from_max_tokens(max_tokens: u32) -> Self {
+        match std::num::NonZeroU32::new(max_tokens) {
+            Some(limit) => Self::Bounded(limit),
+            None => Self::PrefillOnly,
+        }
+    }
+
+    pub(in crate::frontend) const fn decode_bound(self) -> Option<std::num::NonZeroU32> {
+        match self {
+            Self::PrefillOnly => None,
+            Self::Bounded(limit) => Some(limit),
+        }
+    }
+}
+
 pub(in crate::frontend) struct LocalGeneration<'a> {
     pub(in crate::frontend) prompt_token_ids: &'a [i32],
     pub(in crate::frontend) recurrent_cache_prefix_token_ids: Option<&'a [i32]>,
@@ -205,10 +229,18 @@ pub(in crate::frontend) struct LocalGeneration<'a> {
     pub(in crate::frontend) hook_runtime: Option<tokio::runtime::Handle>,
     pub(in crate::frontend) cancellation: Option<&'a skippy_inference_api::CancellationToken>,
     pub(in crate::frontend) ids: &'a InferenceGenerationIds,
+    pub(in crate::frontend) stop_contract: crate::frontend::linear_proposal::VerifyStopContract,
+}
+
+impl LocalGeneration<'_> {
+    pub(in crate::frontend) const fn token_limit(&self) -> LocalTokenLimit {
+        LocalTokenLimit::from_max_tokens(self.max_tokens)
+    }
 }
 
 pub(in crate::frontend) struct EmbeddedStageZeroGeneration<'a> {
     pub(in crate::frontend) execution: &'a crate::frontend::stage_execution::StageExecution,
+    pub(in crate::frontend) stop_contract: crate::frontend::linear_proposal::VerifyStopContract,
     pub(in crate::frontend) config: &'a StageConfig,
     pub(in crate::frontend) prefill_chunk_policy: &'a PrefillChunkPolicy,
     pub(in crate::frontend) activation_width: i32,
@@ -381,6 +413,13 @@ impl EmbeddedStageZeroGeneration<'_> {
         if self.split_dflash() {
             self.split_dflash_health.observe(stats);
         }
+    }
+
+    /// Whether this stage opened a stream for the final stage's replies.
+    pub(in crate::frontend) fn prediction_return_opened(&self) -> bool {
+        self.prediction_return
+            .as_ref()
+            .is_some_and(|prediction_return| prediction_return.opened())
     }
 
     /// Draft depth to request of the final stage on decode and verify messages.

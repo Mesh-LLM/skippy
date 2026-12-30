@@ -416,6 +416,7 @@ impl StageOpenAiBackend {
                 hook_runtime: request.hook_runtime,
                 cancellation: request.cancellation,
                 ids: request.ids,
+                stop_contract: request.stop_contract,
             },
             on_token,
         )
@@ -518,9 +519,10 @@ impl StageOpenAiBackend {
         lane_pool: &Arc<PersistentStageLanePool>,
         mut lane: PersistentStageLane,
         result: &InferenceResult<()>,
+        progress: super::GenerationProgress,
         session_key: &str,
     ) -> InferenceResult<()> {
-        if result.is_err() {
+        if result.is_err() || progress.cancelled {
             // The generation error may be the downstream peer disappearing.
             // A graceful Stop/ACK exchange would then turn the bounded decode
             // failure into an unbounded teardown wait. Retire the suspect lane
@@ -529,7 +531,11 @@ impl StageOpenAiBackend {
             // connection handler can reclaim the request's execution session
             // before the replacement admits another request on a one-lane
             // stage.
-            self.drop_embedded_runtime_session(request, session_key, SessionEnd::Failed);
+            self.drop_embedded_runtime_session(
+                request,
+                session_key,
+                SessionEnd::for_retired_lane(progress, result),
+            );
             let lane_id = lane.id;
             drop(lane);
             // The request's error is returned once this does: replace the
@@ -556,28 +562,33 @@ impl StageOpenAiBackend {
             return Ok(());
         }
 
-        let stop_result = stop_lane_session(
-            &mut lane.stream,
-            &stop_message(
-                request.ids.request_id,
-                request.ids.session_id,
-                request.ids.request_class(),
-            ),
-            false,
+        let stop_msg = stop_message(
+            request.ids.request_id,
+            request.ids.session_id,
+            request.ids.request_class(),
         );
+        let stop_result = write_stage_message(&mut lane.stream, &stop_msg)
+            .map_err(openai_io_error)
+            .and_then(|()| {
+                crate::frontend::embedded_execution::receive_embedded_stage_reply(
+                    &mut lane.stream,
+                    None,
+                    WireReplyKind::Ack,
+                    request.cancellation,
+                )
+                .map(|_| ())
+            });
         self.drop_embedded_runtime_session(request, session_key, SessionEnd::Completed);
 
         let lane_id = lane.id;
-        let stop_result = stop_result.map_err(openai_io_error);
         match &stop_result {
-            Ok(_) => lane_pool.return_lane(lane),
+            Ok(()) => lane_pool.return_lane(lane),
             Err(_) => {
                 drop(lane);
-                lane_pool.replace_lane(lane_id);
+                lane_pool.replace_lane_in_background(lane_id);
             }
         }
-        stop_result?;
-        Ok(())
+        stop_result
     }
 
     fn drop_embedded_runtime_session(
@@ -644,6 +655,54 @@ enum SessionEnd {
     Completed,
     /// The request or its downstream failed; the session is suspect.
     Failed,
+}
+
+impl SessionEnd {
+    fn for_retired_lane(progress: super::GenerationProgress, result: &InferenceResult<()>) -> Self {
+        // The peer's stream may contain an unread reply. A completed local
+        // prompt is still exportable if the client alone ended the decode.
+        if progress.prefill_completed
+            && ((progress.cancelled && result.is_ok()) || super::is_cancelled_error(result))
+        {
+            Self::Completed
+        } else {
+            Self::Failed
+        }
+    }
+}
+
+#[test]
+fn only_client_cancellation_after_prefill_preserves_the_local_export() {
+    use super::GenerationProgress;
+    for prefill_completed in [false, true] {
+        let progress = |cancelled| GenerationProgress {
+            prefill_completed,
+            cancelled,
+        };
+        let expected = if prefill_completed {
+            SessionEnd::Completed
+        } else {
+            SessionEnd::Failed
+        };
+        assert_eq!(
+            SessionEnd::for_retired_lane(progress(true), &Ok(())),
+            expected
+        );
+        assert_eq!(
+            SessionEnd::for_retired_lane(
+                progress(false),
+                &Err(InferenceError::cancelled("client left"))
+            ),
+            expected
+        );
+        assert_eq!(
+            SessionEnd::for_retired_lane(
+                progress(true),
+                &Err(InferenceError::backend("stage failed"))
+            ),
+            SessionEnd::Failed
+        );
+    }
 }
 
 pub(super) fn decode_uses_context_sideband(

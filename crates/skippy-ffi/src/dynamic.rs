@@ -1,31 +1,34 @@
+mod compatibility;
+
 use libloading::Library;
 use std::{
     ffi::{c_char, c_int, c_void},
     sync::OnceLock,
 };
 
-use crate::llama_draft::LlamaDraftApi;
+use crate::llama_draft::{LlamaDraftApi, LlamaDraftDeviceApi, LlamaDraftSamplingApi};
 use crate::runtime::{
     SkippyClearRuntimeEventReporterFn, SkippyModelOpenFromPartsWithEventsFn,
     SkippyModelOpenWithEventsFn, SkippySetRuntimeEventReporterFn,
 };
 use crate::{
-    ABI_VERSION_MAJOR, ABI_VERSION_MINOR, ABI_VERSION_PATCH, AbiVersion, ActivationBoundaryDesc,
-    ActivationDesc, AsrAbortCallback, AsrInfoV1, AsrModel, AsrResult, AsrSegmentV1,
-    AsrTranscribeParamsV1, BackendDevice, CacheGenRecordV1, CheckpointView, ClefInfoV1, ClefModel,
-    Error, GenerationSignalWindow, IterationRequest, KvPageChunk, KvPageComponentRole, KvPageDesc,
-    LayaInfoV1, LayaMemoryV1, LayaModel, LayaSequence, LlamaLogCallback, LlamaModelQuantizeParams,
-    LlamaPerfContextFn, Model, ModelInfo, MtmdBitmap, MtmdContext, MtmdContextParams,
-    MtmdDecoderPos, MtmdGenAudioInfo, MtmdHelperBitmapWrapper, MtmdHelperDecodeBudget,
-    MtmdHelperGenAudio, MtmdHelperGenAudioInput, MtmdHelperInitOpt, MtmdHelperVideo,
-    MtmdInputChunkType, MtmdInputChunks, MtmdInputText, NativeMtpDraft, NativeRuntimeLoadError,
-    NgramCache, Opaque, ReceiptAnchor, ReceiptGlueRequest, ReceiptMemoryFn, ReceiptReplayStep,
-    ReceiptStateFn, ReceiptUbatchFn, RuntimeConfig, SamplingConfig, Session,
-    SkippyDecodeStepSampledMtpFn, SkippyModelAttachMtpDraftModelFn,
-    SkippySessionExportResidentFullStateFn, StagePlan, StagePlanDescV1, StagePlanProfileDescV1,
-    StagePlanStateDescV1, StagePlanStringRefV1, StagePlanValueDescV1, StagePlanValueKind,
-    StagePlanner, StagePlannerConfigV1, Status, SystemOneSlot, TensorInfo, TokenLogprobs,
-    TokenSignal, WorkloadInfoV1, runtime_abi_supported,
+    ActivationBoundaryDesc, ActivationDesc, AsrAbortCallback, AsrInfoV1, AsrModel, AsrResult,
+    AsrSegmentV1, AsrTranscribeParamsV1, BackendDevice, CacheGenRecordV1, CheckpointView,
+    ClefInfoV1, ClefModel, Error, GenerationSignalWindow, IterationRequest, KvPageChunk,
+    KvPageComponentRole, KvPageDesc, LayaInfoV1, LayaMemoryV1, LayaModel, LayaSequence,
+    LlamaLogCallback, LlamaModelQuantizeParams, LlamaPerfContextFn, Model, ModelInfo, MtmdBitmap,
+    MtmdContext, MtmdContextParams, MtmdDecoderPos, MtmdGenAudioInfo, MtmdHelperBitmapWrapper,
+    MtmdHelperDecodeBudget, MtmdHelperGenAudio, MtmdHelperGenAudioInput, MtmdHelperInitOpt,
+    MtmdHelperVideo, MtmdInputChunkType, MtmdInputChunks, MtmdInputText, NativeMtpDraft,
+    NativeRuntimeLoadError, NgramCache, Opaque, OutputHeadProjector, ReceiptAnchor,
+    ReceiptGlueRequest, ReceiptMemoryFn, ReceiptReplayStep, ReceiptStateFn, ReceiptUbatchFn,
+    RuntimeConfig, SamplingConfig, Session, SkippyDecodeStepSampledMtpFn,
+    SkippyModelAttachMtpDraftModelFn, SkippyModelLlamaContextFn, SkippyOutputHeadProjectorArgmaxFn,
+    SkippyOutputHeadProjectorCreateFn, SkippyOutputHeadProjectorFreeFn,
+    SkippySessionExportResidentFullStateFn, SkippyVerifyBatchSampledFn, StagePlan, StagePlanDescV1,
+    StagePlanProfileDescV1, StagePlanStateDescV1, StagePlanStringRefV1, StagePlanValueDescV1,
+    StagePlanValueKind, StagePlanner, StagePlannerConfigV1, Status, SystemOneSlot, TensorInfo,
+    TokenLogprobs, TokenSignal, VerifyRequest, WorkloadInfoV1,
 };
 
 static SYMBOLS: OnceLock<Symbols> = OnceLock::new();
@@ -84,48 +87,6 @@ fn symbols() -> &'static Symbols {
         .expect("Skippy native runtime library has not been loaded")
 }
 
-/// Runs before any other call into the runtime. Opening the libraries is safe:
-/// only ggml's CPU backend is compiled for these features, and it has no
-/// load-time code.
-fn check_cpu_features(libraries: &[Library]) -> Result<(), NativeRuntimeLoadError> {
-    crate::cpu_features::check(&crate::cpu_features::this_cpu(), |query| {
-        libraries.iter().any(|library| {
-            // SAFETY: each query takes nothing and returns a compile-time constant.
-            unsafe { library.get::<unsafe extern "C" fn() -> c_int>(query) }
-                .is_ok_and(|compiled_for| unsafe { compiled_for() } != 0)
-        })
-    })
-}
-
-type SkippyAbiVersionFn = unsafe extern "C" fn() -> AbiVersion;
-
-fn check_runtime_abi(libraries: &[Library]) -> Result<(), NativeRuntimeLoadError> {
-    let mut abi_version = None;
-    for library in libraries.iter().rev() {
-        if let Ok(symbol) = unsafe { library.get::<SkippyAbiVersionFn>(b"skippy_abi_version\0") } {
-            abi_version = Some(unsafe { symbol() });
-            break;
-        }
-    }
-    let Some(version) = abi_version else {
-        return Err(NativeRuntimeLoadError::Load(
-            "native runtime symbol not found: skippy_abi_version".to_string(),
-        ));
-    };
-    if !runtime_abi_supported(version) {
-        return Err(NativeRuntimeLoadError::Load(format!(
-            "native runtime ABI {}.{}.{} is not compatible with required ABI {}.{}.{}",
-            version.major,
-            version.minor,
-            version.patch,
-            ABI_VERSION_MAJOR,
-            ABI_VERSION_MINOR,
-            ABI_VERSION_PATCH,
-        )));
-    }
-    Ok(())
-}
-
 macro_rules! dynamic_symbols {
     ($($name:ident($($arg:ident: $arg_ty:ty),* $(,)?) $(-> $ret:ty)?;)+) => {
         #[allow(non_snake_case)]
@@ -151,8 +112,7 @@ macro_rules! dynamic_symbols {
                             .map_err(|err| NativeRuntimeLoadError::Load(err.to_string()))?,
                     );
                 }
-                check_cpu_features(&libraries)?;
-                check_runtime_abi(&libraries)?;
+                compatibility::check(&libraries)?;
                 $(
                     let mut $name = None;
                     for library in libraries.iter().rev() {
@@ -641,7 +601,36 @@ pub(crate) fn llama_draft_api() -> Option<&'static LlamaDraftApi> {
     CACHE
         .get_or_init(|| {
             let symbols = symbols();
+            let device_features = (|| -> Option<LlamaDraftDeviceApi> {
+                Some(LlamaDraftDeviceApi {
+                    set_capture: symbols
+                        .lookup_optional(b"llama_set_embeddings_layer_inp_dev\0")?,
+                    supports_rows: symbols.lookup_optional(b"llama_supports_embd_row\0")?,
+                    batch_init: symbols.lookup_optional(b"llama_batch_ext_init\0")?,
+                    batch_free: symbols.lookup_optional(b"llama_batch_ext_free\0")?,
+                    batch_clear: symbols.lookup_optional(b"llama_batch_ext_clear\0")?,
+                    add_row: symbols.lookup_optional(b"llama_batch_ext_add_embd_row\0")?,
+                    set_pos: symbols.lookup_optional(b"llama_batch_ext_set_pos\0")?,
+                    set_output: symbols.lookup_optional(b"llama_batch_ext_set_output_logits\0")?,
+                    process: symbols.lookup_optional(b"llama_process\0")?,
+                    synchronize: symbols.lookup_optional(b"llama_synchronize\0")?,
+                })
+            })();
+            let sampling = (|| -> Option<LlamaDraftSamplingApi> {
+                Some(LlamaDraftSamplingApi {
+                    chain_default_params: symbols
+                        .lookup_optional(b"llama_sampler_chain_default_params\0")?,
+                    chain_init: symbols.lookup_optional(b"llama_sampler_chain_init\0")?,
+                    chain_add: symbols.lookup_optional(b"llama_sampler_chain_add\0")?,
+                    init_greedy: symbols.lookup_optional(b"llama_sampler_init_greedy\0")?,
+                    free: symbols.lookup_optional(b"llama_sampler_free\0")?,
+                    set_sampler: symbols.lookup_optional(b"llama_set_sampler\0")?,
+                    get_token: symbols.lookup_optional(b"llama_get_sampled_token_ith\0")?,
+                })
+            })();
             Some(LlamaDraftApi {
+                device_features,
+                sampling,
                 model_default_params: symbols.lookup_optional(b"llama_model_default_params\0")?,
                 context_default_params: symbols
                     .lookup_optional(b"llama_context_default_params\0")?,
@@ -716,6 +705,47 @@ pub fn skippy_session_export_resident_full_state_fn()
     *CACHE.get_or_init(|| {
         symbols().lookup_optional::<SkippySessionExportResidentFullStateFn>(
             b"skippy_session_export_resident_full_state\0",
+        )
+    })
+}
+
+pub fn skippy_verify_batch_sampled_fn() -> Option<SkippyVerifyBatchSampledFn> {
+    static CACHE: OnceLock<Option<SkippyVerifyBatchSampledFn>> = OnceLock::new();
+    *CACHE.get_or_init(|| {
+        symbols().lookup_optional::<SkippyVerifyBatchSampledFn>(b"skippy_verify_batch_sampled\0")
+    })
+}
+
+pub fn skippy_model_llama_context_fn() -> Option<SkippyModelLlamaContextFn> {
+    static CACHE: OnceLock<Option<SkippyModelLlamaContextFn>> = OnceLock::new();
+    *CACHE.get_or_init(|| {
+        symbols().lookup_optional::<SkippyModelLlamaContextFn>(b"skippy_model_llama_context\0")
+    })
+}
+
+pub fn skippy_output_head_projector_create_fn() -> Option<SkippyOutputHeadProjectorCreateFn> {
+    static CACHE: OnceLock<Option<SkippyOutputHeadProjectorCreateFn>> = OnceLock::new();
+    *CACHE.get_or_init(|| {
+        symbols().lookup_optional::<SkippyOutputHeadProjectorCreateFn>(
+            b"skippy_output_head_projector_create\0",
+        )
+    })
+}
+
+pub fn skippy_output_head_projector_free_fn() -> Option<SkippyOutputHeadProjectorFreeFn> {
+    static CACHE: OnceLock<Option<SkippyOutputHeadProjectorFreeFn>> = OnceLock::new();
+    *CACHE.get_or_init(|| {
+        symbols().lookup_optional::<SkippyOutputHeadProjectorFreeFn>(
+            b"skippy_output_head_projector_free\0",
+        )
+    })
+}
+
+pub fn skippy_output_head_projector_argmax_fn() -> Option<SkippyOutputHeadProjectorArgmaxFn> {
+    static CACHE: OnceLock<Option<SkippyOutputHeadProjectorArgmaxFn>> = OnceLock::new();
+    *CACHE.get_or_init(|| {
+        symbols().lookup_optional::<SkippyOutputHeadProjectorArgmaxFn>(
+            b"skippy_output_head_projector_argmax\0",
         )
     })
 }
@@ -881,6 +911,73 @@ pub unsafe fn skippy_session_export_resident_full_state(
             output,
             output_capacity,
             out_bytes,
+            out_error,
+        )
+    }
+}
+
+#[allow(clippy::missing_safety_doc)]
+pub unsafe fn skippy_verify_batch_sampled(
+    requests: *const VerifyRequest,
+    request_count: usize,
+    out_error: *mut *mut Error,
+) -> Status {
+    let Some(function) = skippy_verify_batch_sampled_fn() else {
+        return Status::Unsupported;
+    };
+    unsafe { function(requests, request_count, out_error) }
+}
+
+#[allow(clippy::missing_safety_doc)]
+pub unsafe fn skippy_model_llama_context(
+    model: *const Model,
+) -> *const crate::bindings::skippy::llama_context {
+    let Some(function) = skippy_model_llama_context_fn() else {
+        return std::ptr::null();
+    };
+    unsafe { function(model) }
+}
+
+#[allow(clippy::missing_safety_doc)]
+pub unsafe fn skippy_output_head_projector_create(
+    target_ctx: *const crate::bindings::skippy::llama_context,
+    out_projector: *mut *mut OutputHeadProjector,
+    out_error: *mut *mut Error,
+) -> Status {
+    let Some(function) = skippy_output_head_projector_create_fn() else {
+        return Status::Unsupported;
+    };
+    unsafe { function(target_ctx, out_projector, out_error) }
+}
+
+#[allow(clippy::missing_safety_doc)]
+pub unsafe fn skippy_output_head_projector_free(projector: *mut OutputHeadProjector) {
+    if let Some(function) = skippy_output_head_projector_free_fn() {
+        unsafe { function(projector) };
+    }
+}
+
+#[allow(clippy::missing_safety_doc)]
+pub unsafe fn skippy_output_head_projector_argmax(
+    projector: *mut OutputHeadProjector,
+    hidden_states: *const f32,
+    row_count: usize,
+    hidden_width: usize,
+    out_tokens: *mut i32,
+    out_token_capacity: usize,
+    out_error: *mut *mut Error,
+) -> Status {
+    let Some(function) = skippy_output_head_projector_argmax_fn() else {
+        return Status::Unsupported;
+    };
+    unsafe {
+        function(
+            projector,
+            hidden_states,
+            row_count,
+            hidden_width,
+            out_tokens,
+            out_token_capacity,
             out_error,
         )
     }

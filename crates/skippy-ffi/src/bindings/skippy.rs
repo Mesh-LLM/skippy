@@ -6,7 +6,7 @@
 
 pub const SKIPPY_ABI_VERSION_MAJOR: u32 = 0;
 pub const SKIPPY_ABI_VERSION_MINOR: u32 = 2;
-pub const SKIPPY_ABI_VERSION_PATCH: u32 = 2;
+pub const SKIPPY_ABI_VERSION_PATCH: u32 = 3;
 pub const SKIPPY_ACTIVATION_FRAME_VERSION: u32 = 2;
 pub const SKIPPY_ACTIVATION_BOUNDARY_DESC_VERSION: u32 = 2;
 pub const SKIPPY_ACTIVATION_IDENTITY_BYTES: u32 = 32;
@@ -648,7 +648,7 @@ pub struct skippy_runtime_config {
     pub host_expert_layer_start: i32,
     #[doc = " @brief One past the last such block index. `host_expert_layer_end <= host_expert_layer_start` keeps every routed expert on the accelerator, and a range wider than 4096 blocks is ignored the same way: no supported model approaches that block count, and the bound keeps override construction proportional to the model. Routing and precision are unchanged; only weight placement differs."]
     pub host_expert_layer_end: i32,
-    #[doc = " @brief Recurrent-state rollback depth (mirrors upstream `n_rs_seq`) for recurrent and hybrid models. 0 disables rollback snapshots; positive values request that depth, bounded to 64. Verifying an N-token speculative input window, including its committed anchor, in place needs at least N; otherwise verification uses a host checkpoint and replay while model computation remains on its selected backend. `SKIPPY_RS_SEQ` overrides the depth, including explicit 0. The native default configuration and a NULL configuration request 2 for legacy C callers."]
+    #[doc = " @brief Recurrent-state rollback depth (mirrors upstream `n_rs_seq`) for recurrent and hybrid models. 0 disables rollback snapshots; positive values request that depth, bounded to 64. Verifying an N-token speculative input window, including its committed anchor, in place needs at least N; otherwise verification uses a host checkpoint and replay while model computation remains on its selected backend. `SKIPPY_RS_SEQ` overrides the depth, including explicit 0; a model whose memory has no host checkpoint to fall back on (DeepSeek-V4) refuses to open when fewer snapshots than requested would be kept: the override is below the requested depth, or that depth is above 64. The native default configuration and a NULL configuration request 2 for legacy C callers; a NULL configuration is never refused."]
     pub recurrent_rollback_tokens: u32,
 }
 unsafe extern "C" {
@@ -714,6 +714,10 @@ unsafe extern "C" {
 unsafe extern "C" {
     #[doc = " @brief Returns the underlying llama.cpp model for native read-only integrations."]
     pub fn skippy_model_llama_model(model: *const skippy_model) -> *const llama_model;
+}
+unsafe extern "C" {
+    #[doc = " @brief Returns the underlying llama.cpp context owned by this model, if any."]
+    pub fn skippy_model_llama_context(model: *const skippy_model) -> *const llama_context;
 }
 unsafe extern "C" {
     #[doc = " @brief Reads the configured stage graph's observed output boundary descriptor."]
@@ -1079,6 +1083,11 @@ unsafe extern "C" {
 pub struct skippy_ngram_cache {
     _unused: [u8; 0],
 }
+#[repr(C)]
+#[derive(Debug)]
+pub struct skippy_output_head_projector {
+    _unused: [u8; 0],
+}
 #[doc = " @brief A bounded native MTP proposal returned alongside target decoding."]
 #[repr(C)]
 #[derive(Debug, Copy, Clone, PartialEq)]
@@ -1130,6 +1139,30 @@ unsafe extern "C" {
         output_tokens: *mut llama_token,
         output_token_capacity: usize,
         out_token_count: *mut usize,
+        out_error: *mut *mut skippy_error,
+    ) -> skippy_status;
+}
+unsafe extern "C" {
+    #[doc = " @brief Creates an output-head argmax projector from a target context's output (or tied embedding) weights."]
+    pub fn skippy_output_head_projector_create(
+        target_ctx: *const llama_context,
+        out_projector: *mut *mut skippy_output_head_projector,
+        out_error: *mut *mut skippy_error,
+    ) -> skippy_status;
+}
+unsafe extern "C" {
+    #[doc = " @brief Releases an output-head argmax projector."]
+    pub fn skippy_output_head_projector_free(projector: *mut skippy_output_head_projector);
+}
+unsafe extern "C" {
+    #[doc = " @brief Projects `[row_count, hidden_width]` F32 hidden states to argmax token IDs."]
+    pub fn skippy_output_head_projector_argmax(
+        projector: *mut skippy_output_head_projector,
+        hidden_states: *const f32,
+        row_count: usize,
+        hidden_width: usize,
+        out_tokens: *mut llama_token,
+        out_token_capacity: usize,
         out_error: *mut *mut skippy_error,
     ) -> skippy_status;
 }
@@ -1213,6 +1246,28 @@ pub struct skippy_iteration_request {
     pub sample_last: bool,
     #[doc = " Optional final-row readout; mutually exclusive with sample_last."]
     pub readout: *const skippy_token_score_request,
+}
+#[doc = " @brief One independently sampled speculative window in a shared forward."]
+#[repr(C)]
+#[derive(Debug, Copy, Clone, PartialEq)]
+pub struct skippy_verify_request {
+    pub session: *mut skippy_session,
+    pub token_ids: *const llama_token,
+    pub token_count: usize,
+    pub sampling: *const skippy_sampling_config,
+    pub output_tokens: *mut llama_token,
+    pub output_capacity: usize,
+    pub out_token_count: *mut usize,
+    pub out_status: *mut skippy_status,
+    pub out_error: *mut *mut skippy_error,
+}
+unsafe extern "C" {
+    #[doc = " @brief Verify equal-length windows on independent lanes of one terminal model.\n\n Every window retains its own rollback checkpoint and sampler history. Sampling\n stops at the first rejected proposal in each lane. The caller must trim or\n retire every window before reusing that lane. The combined windows must fit\n one native microbatch. Activation-frontier stages are not supported here.\n\n Post-decode sampling failures are reported per lane via `out_status` and\n `out_error` and mark only the failing lane `reset_required`, while healthy\n lanes retain their sampled tokens and checkpoints and the call returns\n `SKIPPY_STATUS_OK`. Pre-decode and decode failures return a batch error."]
+    pub fn skippy_verify_batch_sampled(
+        requests: *const skippy_verify_request,
+        request_count: usize,
+        out_error: *mut *mut skippy_error,
+    ) -> skippy_status;
 }
 unsafe extern "C" {
     #[doc = " @brief Executes mixed prefill chunks and decode tokens in one model iteration.\n\n Requests may have different token counts. Activation outputs are request-major.\n Sampled outputs are compact and explicitly map back to the request indexes\n whose final rows requested logits. GLM-DSA inputs in one iteration must use\n the same sideband width and stream count."]

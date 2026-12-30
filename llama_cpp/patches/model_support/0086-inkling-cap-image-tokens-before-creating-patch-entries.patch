@@ -1,0 +1,253 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Skippy CI <ci@skippy.local>
+Date: Wed, 23 Dec 2026 01:19:44 -0500
+Subject: [PATCH] inkling: cap image tokens before creating patch entries
+
+The projector never set an image token limit and its preprocessor never read
+one, so an image became two float patches per 40x40 cell at its full size.
+Set the limit when the projector loads (4096 tokens, the default of the other
+dynamic-size projectors, unless image_max_tokens says otherwise) and shrink a
+larger image to it before resizing.
+
+The grid follows calc_size_preserved_ratio. That function kept a strip's short
+side at one patch without shortening the long one, so a 1000000x1 image was
+64000 tokens under a limit of 4096. It now cuts the long side to the limit,
+for every preprocessor that uses it, Inkling 2's included.
+It also counts pixels in 64 bits: at 50000x50000 the count overflowed and the
+limit was skipped.
+
+Remove mtmd_image_preprocess_inkling, a second copy of the patch split without
+a limit that nothing called.
+
+Register test-mtmd-impl with the stage tests as skippy_mtmd_impl: they build
+without tests/, so nothing ran it. The Kokoro template case stays out of that
+lane, because it looks for its template next to __FILE__, which the stage build
+maps to a path that doesn't exist.
+---
+ CMakeLists.txt            |  8 ++++++
+ tests/test-mtmd-impl.cpp  | 42 +++++++++++++++++++++++++++++
+ tools/mtmd/mtmd-image.cpp | 56 +++++++++++----------------------------
+ tools/mtmd/mtmd-image.h   | 14 ----------
+ tools/mtmd/mtmd-model.cpp |  1 +
+ 5 files changed, 66 insertions(+), 55 deletions(-)
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 190e3f31f4873b55d968704904e7e0f9ed373e66..181b57c38e9a3f4edbf8c7268eb532b21c159ec6 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -282,6 +282,14 @@ if (LLAMA_BUILD_MTMD AND NOT (LLAMA_BUILD_COMMON AND LLAMA_BUILD_TOOLS))
+     add_subdirectory(tools/mtmd)
+ endif()
+ 
++# The stage tests build without tests/, so this one is registered here. The left out
++# case opens a template next to __FILE__, which the stage build maps to /skippy.
++if (LLAMA_STAGE_BUILD_TESTS AND TARGET mtmd AND TARGET llama-common)
++    add_executable(skippy-mtmd-impl tests/test-mtmd-impl.cpp)
++    target_link_libraries(skippy-mtmd-impl PRIVATE mtmd llama-common)
++    add_test(NAME skippy_mtmd_impl COMMAND skippy-mtmd-impl "(?!test_kokoro_tts_template).*")
++endif()
++
+ llama_apply_app_manifests()
+ 
+ #
+diff --git a/tests/test-mtmd-impl.cpp b/tests/test-mtmd-impl.cpp
+index ef7a87c078bcc7b34960dde2aec8e09c9281776e..9e341a6656cf2371200838b39345ce6c55cf2101 100644
+--- a/tests/test-mtmd-impl.cpp
++++ b/tests/test-mtmd-impl.cpp
+@@ -110,8 +110,40 @@ MAKE_TEST(test_inkling_projector_without_patch_embedding) {
+     auto params = mtmd_context_params_default();
+     params.use_gpu = false;
+     const auto usage = mtmd_get_memory_usage(path.string().c_str(), params);
++    params.image_max_tokens = 256;
++    const auto limited = mtmd_get_memory_usage(path.string().c_str(), params);
+     std::filesystem::remove(path);
+     t.assert_equal("Inkling projector admits its own stem", false, usage.backend_mem_usage.empty());
++    t.assert_equal("default image token limit", 4096, usage.image_max_tokens);
++    t.assert_equal("configured image token limit", 256, limited.image_max_tokens);
++}
++
++MAKE_TEST(test_image_preprocessor_inkling_token_limit) {
++    // { image size, token limit, expected patch columns, expected patch rows }
++    // above the limit the grid is that of transformers' smart_resize with a factor of 40,
++    // except that a strip one patch wide or high is cut to the limit too
++    const std::vector<std::tuple<mtmd_image_size, int, int, int>> cases = {
++        { {  100,   50 }, 4096,  3,  2 },
++        { {  170,  170 },   25,  5,  5 },
++        { {  170,  170 },   16,  4,  4 },
++        { { 4000, 3000 }, 4096, 73, 55 },
++        { { 4000, 3000 },  256, 18, 13 },
++        { { 4000,   40 },   16, 16,  1 },
++        { {   40, 4000 },   16,  1, 16 },
++    };
++
++    mtmd_model model;
++    model.hparams.patch_size = 40;
++    const mtmd_image_preprocessor_inkling preproc(&model);
++    for (const auto & [size, max_tokens, cols, rows] : cases) {
++        model.hparams.set_limit_image_tokens(1, max_tokens);
++        mtmd_image_u8 image;
++        image.set_size(size, true);
++        const std::string name = std::to_string(size.width) + "x" + std::to_string(size.height) +
++            " limited to " + std::to_string(max_tokens) + " tokens";
++        // every token is a pair of entries
++        t.assert_equal(name, size_t(2 * cols * rows), preproc.preprocess(image).entries.size());
++    }
+ }
+ 
+ MAKE_TEST(test_image_preprocessor_longest_edge) {
+@@ -144,6 +176,11 @@ MAKE_TEST(test_image_preprocessor_dyn_size) {
+         { 16, {  400, 400 }, {  384, 384 } },
+         { 16, {  640, 240 }, {  640, 256 } },
+         { 14, {  966, 560 }, {  952, 560 } },
++        // a strip keeps one merged patch across, and its length alone meets the limit
++        { 16, { 1000000, 1 }, { 131072,     32 } },
++        { 14, { 1, 1000000 }, {     28, 114688 } },
++        // more pixels than an int can count
++        { 16, { 50000, 50000 }, { 2048, 2048 } },
+     };
+ 
+     for (const auto & [patch_size, input, expected] : cases) {
+@@ -378,6 +415,11 @@ MAKE_TEST(test_image_preprocessor_inkling2v) {
+     t.assert_true("capped area", capped.entries[0].nx() * capped.entries[0].ny() <= hparams.image_max_pixels);
+     t.assert_equal("capped width aligned", 0, capped.entries[0].nx() % 40);
+     t.assert_equal("capped height aligned", 0, capped.entries[0].ny() % 40);
++    hparams.set_limit_image_tokens(1, 4096);
++    large.set_size({1000000, 1}, true);
++    const auto strip = preproc.preprocess(large);
++    t.assert_equal("capped strip columns", 4096, strip.entries[0].nx() / 40);
++    t.assert_equal("capped strip rows", 1, strip.entries[0].ny() / 40);
+ }
+ 
+ //
+diff --git a/tools/mtmd/mtmd-image.cpp b/tools/mtmd/mtmd-image.cpp
+index 47997535068bb9f5c7812cfef89ccb46dc381f99..c713f3bf78d16a03f6da78a420d8bd33428cbfdd 100644
+--- a/tools/mtmd/mtmd-image.cpp
++++ b/tools/mtmd/mtmd-image.cpp
+@@ -147,11 +147,15 @@ struct img_tool {
+             h_bar = std::max(opts.align_size, round_by_factor(height));
+         }
+ 
+-        if (opts.max_pixels > 0 && h_bar * w_bar > opts.max_pixels) {
++        if (opts.max_pixels > 0 && (int64_t) h_bar * w_bar > opts.max_pixels) {
+             const auto beta = std::sqrt(static_cast<float>(height) * width / opts.max_pixels);
+             h_bar = std::max(opts.align_size, floor_by_factor(height / beta));
+             w_bar = std::max(opts.align_size, floor_by_factor(width  / beta));
+-        } else if (opts.min_pixels > 0 && h_bar * w_bar < opts.min_pixels) {
++            // a strip keeps a side of align_size, so its long side alone has to meet the limit
++            const int longest = std::max(1, opts.max_pixels / (opts.align_size * opts.align_size)) * opts.align_size;
++            h_bar = std::min(h_bar, longest);
++            w_bar = std::min(w_bar, longest);
++        } else if (opts.min_pixels > 0 && (int64_t) h_bar * w_bar < opts.min_pixels) {
+             const auto beta = std::sqrt(static_cast<float>(opts.min_pixels) / (static_cast<float>(height) * width));
+             h_bar = ceil_by_factor(height * beta);
+             w_bar = ceil_by_factor(width * beta);
+@@ -512,60 +516,30 @@ private:
+ };
+ 
+ 
+-static mtmd_image_u8 mtmd_inkling_resize(const mtmd_image_u8 & img, resize_algo algo) {
++static mtmd_image_u8 mtmd_inkling_resize(const mtmd_image_u8 & img, resize_algo algo, int max_pixels) {
+     constexpr int patch_size = 40;
+     const mtmd_image_size source_size = img.get_size();
+-    const mtmd_image_size target_size = {
++    mtmd_image_size target_size = {
+         std::max(patch_size, ((source_size.width + patch_size - 1) / patch_size) * patch_size),
+         std::max(patch_size, ((source_size.height + patch_size - 1) / patch_size) * patch_size),
+     };
++    if (max_pixels > 0 && (int64_t) target_size.width * target_size.height > max_pixels) {
++        img_tool::calc_size_opt opts;
++        opts.align_size = patch_size;
++        opts.max_pixels = max_pixels;
++        target_size = img_tool::calc_size_preserved_ratio(source_size, opts);
++    }
+ 
+     mtmd_image_u8 resized;
+     img_tool::resize(img, resized, target_size, algo, PAD_CEIL);
+     return resized;
+ }
+ 
+-mtmd_inkling_image_preproc_out mtmd_image_preprocess_inkling(
+-        const mtmd_image_u8 & img,
+-        resize_algo algo) {
+-    constexpr int patch_size = 40;
+-    constexpr int temporal_patch_size = 2;
+-
+-    const mtmd_image_u8 resized = mtmd_inkling_resize(img, algo);
+-    const mtmd_image_size resized_size = resized.get_size();
+-    mtmd_inkling_image_preproc_out output;
+-    output.source_size = img.get_size();
+-    output.resized_size = resized_size;
+-    output.patch_rows = resized_size.height / patch_size;
+-    output.patch_cols = resized_size.width / patch_size;
+-    output.resized_rgb = resized.get_ro_buf();
+-    output.pixel_values_bthwc.reserve(
+-        (size_t) output.patch_rows * output.patch_cols * temporal_patch_size * patch_size * patch_size * 3);
+-
+-    for (int row = 0; row < output.patch_rows; ++row) {
+-        for (int col = 0; col < output.patch_cols; ++col) {
+-            for (int temporal = 0; temporal < temporal_patch_size; ++temporal) {
+-                (void) temporal;
+-                for (int y = 0; y < patch_size; ++y) {
+-                    for (int x = 0; x < patch_size; ++x) {
+-                        const auto pixel = resized.get_pixel(col * patch_size + x, row * patch_size + y);
+-                        output.pixel_values_bthwc.push_back((float) pixel[0] / 255.0f);
+-                        output.pixel_values_bthwc.push_back((float) pixel[1] / 255.0f);
+-                        output.pixel_values_bthwc.push_back((float) pixel[2] / 255.0f);
+-                    }
+-                }
+-            }
+-        }
+-    }
+-
+-    return output;
+-}
+-
+ mtmd_image_preproc_out mtmd_image_preprocessor_inkling::preprocess(const mtmd_image_u8 & img) const {
+     constexpr int patch_size = 40;
+     constexpr int temporal_patch_size = 2;
+ 
+-    const mtmd_image_u8 resized = mtmd_inkling_resize(img, hparams.image_resize_algo);
++    const mtmd_image_u8 resized = mtmd_inkling_resize(img, hparams.image_resize_algo, hparams.image_max_pixels);
+     const mtmd_image_size resized_size = resized.get_size();
+     const int patch_rows = resized_size.height / patch_size;
+     const int patch_cols = resized_size.width / patch_size;
+diff --git a/tools/mtmd/mtmd-image.h b/tools/mtmd/mtmd-image.h
+index 4a03e6873c25b3e595108b736e1ee77d855962e0..d3b7605d9a67578a04258cf7e9e296e4cec742cd 100644
+--- a/tools/mtmd/mtmd-image.h
++++ b/tools/mtmd/mtmd-image.h
+@@ -26,20 +26,6 @@ struct mtmd_image_preproc_out {
+     }
+ };
+ 
+-// Inkling hMLP preprocessing; pixel_values_bthwc is row-major BTHWC [n_patches, 2, 40, 40, 3].
+-struct mtmd_inkling_image_preproc_out {
+-    mtmd_image_size source_size;
+-    mtmd_image_size resized_size;
+-    int patch_rows = 0;
+-    int patch_cols = 0;
+-    std::vector<uint8_t> resized_rgb;
+-    std::vector<float> pixel_values_bthwc;
+-};
+-
+-mtmd_inkling_image_preproc_out mtmd_image_preprocess_inkling(
+-        const mtmd_image_u8 & img,
+-        resize_algo algo = RESIZE_ALGO_LANCZOS);
+-
+ // base class, models must inherit from this class
+ struct mtmd_image_preprocessor {
+     const mtmd_hparams & hparams;
+diff --git a/tools/mtmd/mtmd-model.cpp b/tools/mtmd/mtmd-model.cpp
+index 54e45bd1442767adf61438c9d9c91f77d7001092..b7f7a2bbe3e6eca306268d7521638bf75722f1a7 100644
+--- a/tools/mtmd/mtmd-model.cpp
++++ b/tools/mtmd/mtmd-model.cpp
+@@ -299,6 +299,7 @@ struct mtmd_model_loader {
+                         if (is_vision) {
+                             hparams.image_resize_algo = RESIZE_ALGO_BICUBIC;
+                             hparams.image_resize_pad  = PAD_NONE;
++                            hparams.set_limit_image_tokens(1, 4096);
+                             hparams.warmup_image_size = hparams.patch_size;
+                         } else {
+                             hparams.audio_chunk_len   = 0;
+-- 
+2.54.0 (Apple Git-157)
+

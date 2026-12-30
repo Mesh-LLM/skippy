@@ -313,8 +313,7 @@ pub(super) fn handle_generation_control(
             configure_prediction_return_stream(
                 config,
                 topology,
-                message.request_id,
-                message.session_id,
+                message,
                 downstream_connect_timeout_secs,
                 prediction_return_sinks,
                 return_channels,
@@ -390,7 +389,7 @@ pub(super) fn handle_prefix_cache_control(
     let scheduler_message = message.clone();
     let scheduler_token_ids = token_ids.clone();
     let local = iteration_scheduler
-        .execute_runtime("binary-prefix-control", move |runtime| {
+        .execute_global_mutation("binary-prefix-control", move |runtime| {
             Ok(maybe_prefix_cache_control(
                 &scheduler_config,
                 runtime,

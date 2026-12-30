@@ -22,7 +22,9 @@ axum = { version = "0.8", features = ["multipart", "json"] }
 clap = { version = "4", features = ["derive", "env"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "tiff", "webp"] }
 ndarray = "0.17"
-ort = { version = "=2.0.0-rc.12", features = ["ndarray"] }
+# The default features without `copy-dylibs`: it places DLLs by Cargo's old build directory layout, and stops
+# the build on Windows with Cargo 1.100. ONNX Runtime is linked statically, so there is nothing to place.
+ort = { version = "=2.0.0-rc.12", default-features = false, features = ["api-24", "download-binaries", "ndarray", "std", "tls-native", "tracing"] }
 unicode-normalization = "0.1"
 
 pdfium-render = { version = "0.9", default-features = false, features = ["pdfium_7763", "image_025", "thread_safe"] }
