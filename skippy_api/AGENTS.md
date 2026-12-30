@@ -441,7 +441,7 @@ just skippy-llama-api-planner-probe <model.gguf>      # plan/probe a model
   `llama_model_has_decoder` for all but T5ENCODER), and the label test the
   upstream API suggests fails the fixture: `bge-reranker-v2-m3` ships no
   labels, and its default count of 1 *is* its real score head. Gate the count
-  on the `cls.output.weight` tensor in the inventory, never on family; unknown
+  on the head tensor in the inventory (`ClassifierHead::detect`), never on family; unknown
   architectures keep the conservative default. Pinned by
   `end_to_end.rs::a_causal_decoder_is_not_a_reranker`.
 - **A throwing `std` call inside `noexcept` is `std::terminate` on the worst
