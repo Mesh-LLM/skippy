@@ -182,7 +182,17 @@ macro_rules! dynamic_symbols {
         }
 
         $(
-            #[allow(clippy::missing_safety_doc, clippy::too_many_arguments)]
+            /// Calls the dynamically loaded C ABI symbol `$name`.
+            ///
+            /// # Safety
+            ///
+            /// Caller must uphold the C ABI pointer validity, ownership, lifetime,
+            /// and concurrency contracts documented in `docs/native-api.md` and the
+            /// native headers.
+            #[allow(
+                clippy::too_many_arguments,
+                reason = "C ABI macro expands native symbols of varying arity"
+            )]
             pub unsafe fn $name($($arg: $arg_ty),*) $(-> $ret)? {
                 unsafe { (symbols().$name)($($arg),*) }
             }
@@ -818,7 +828,18 @@ fn skippy_parse_chat_response_json_fn() -> Option<SkippyParseChatResponseJsonFn>
     })
 }
 
-#[allow(clippy::missing_safety_doc, clippy::too_many_arguments)]
+/// Applies a model's chat template via the dynamically loaded C ABI symbol.
+///
+/// # Safety
+///
+/// `model` must be a valid live handle returned by `skippy_model_open*`. All non-null
+/// `*const c_char` inputs must be valid NUL-terminated C strings; output buffers must
+/// be writable for their declared capacities; `out_text_bytes`, `out_metadata_json_bytes`,
+/// and `out_error` must be valid writable pointers when non-null.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "C ABI signature mirrors native header"
+)]
 pub unsafe fn skippy_apply_chat_template_json(
     model: *mut Model,
     messages_json: *const c_char,
@@ -874,7 +895,13 @@ pub unsafe fn skippy_apply_chat_template_json(
     }
 }
 
-#[allow(clippy::missing_safety_doc, clippy::too_many_arguments)]
+/// Parses generated chat text using template metadata via the dynamically loaded C ABI symbol.
+///
+/// # Safety
+///
+/// `generated_text` and `metadata_json` must be valid NUL-terminated C strings;
+/// `output_message_json` must be writable for `output_message_json_capacity` bytes;
+/// `out_message_json_bytes` and `out_error` must be valid writable pointers when non-null.
 pub unsafe fn skippy_parse_chat_response_json(
     generated_text: *const c_char,
     metadata_json: *const c_char,
@@ -900,7 +927,13 @@ pub unsafe fn skippy_parse_chat_response_json(
     }
 }
 
-#[allow(clippy::missing_safety_doc, clippy::too_many_arguments)]
+/// Runs a sampled decode step with native MTP drafting via the dynamically loaded C ABI symbol.
+///
+/// # Safety
+///
+/// `session` must be a valid live session handle with exclusive access for this call;
+/// `sampling` must point to a valid `SamplingConfig`; `out_predicted_token`, `out_mtp_draft`,
+/// and `out_error` must be valid writable pointers when non-null.
 pub unsafe fn skippy_decode_step_sampled_mtp(
     session: *mut Session,
     token_id: i32,
@@ -926,7 +959,18 @@ pub unsafe fn skippy_decode_step_sampled_mtp(
     }
 }
 
-#[allow(clippy::missing_safety_doc, clippy::too_many_arguments)]
+/// Exports resident full session state via the dynamically loaded C ABI symbol.
+///
+/// # Safety
+///
+/// `session` must be a valid live session handle with exclusive access for this call;
+/// `token_ids` must be readable for `token_count` elements when `token_count > 0`;
+/// `output` must be writable for `output_capacity` bytes; `out_bytes` and `out_error`
+/// must be valid writable pointers when non-null.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "C ABI signature mirrors native header"
+)]
 pub unsafe fn skippy_session_export_resident_full_state(
     session: *mut Session,
     cache_seq_id: i32,
@@ -958,7 +1002,13 @@ pub unsafe fn skippy_session_export_resident_full_state(
     }
 }
 
-#[allow(clippy::missing_safety_doc)]
+/// Runs batched sampled speculative verification across sessions via the C ABI symbol.
+///
+/// # Safety
+///
+/// `requests` must be readable for `request_count` valid `VerifyRequest` elements referencing
+/// distinct live sessions (with valid per-request token, draft, and output buffers); `out_error`
+/// must be a valid writable pointer when non-null.
 pub unsafe fn skippy_verify_batch_sampled(
     requests: *const VerifyRequest,
     request_count: usize,
@@ -970,7 +1020,12 @@ pub unsafe fn skippy_verify_batch_sampled(
     unsafe { function(requests, request_count, out_error) }
 }
 
-#[allow(clippy::missing_safety_doc)]
+/// Returns the borrowed underlying `llama_context` pointer for a live `Model`.
+///
+/// # Safety
+///
+/// `model` must be a valid live handle returned by `skippy_model_open*`. The returned
+/// pointer is borrowed and remains valid only while `model` is alive.
 pub unsafe fn skippy_model_llama_context(
     model: *const Model,
 ) -> *const crate::bindings::skippy::llama_context {
@@ -980,7 +1035,13 @@ pub unsafe fn skippy_model_llama_context(
     unsafe { function(model) }
 }
 
-#[allow(clippy::missing_safety_doc)]
+/// Creates a chunked output-head projector borrowing weights from `target_ctx`.
+///
+/// # Safety
+///
+/// `target_ctx` must be a valid live `llama_context` whose owning `Model` strictly outlives
+/// the returned `OutputHeadProjector`; `out_projector` and `out_error` must be valid writable
+/// pointers when non-null.
 pub unsafe fn skippy_output_head_projector_create(
     target_ctx: *const crate::bindings::skippy::llama_context,
     out_projector: *mut *mut OutputHeadProjector,
@@ -992,14 +1053,27 @@ pub unsafe fn skippy_output_head_projector_create(
     unsafe { function(target_ctx, out_projector, out_error) }
 }
 
-#[allow(clippy::missing_safety_doc)]
+/// Frees an `OutputHeadProjector` created by `skippy_output_head_projector_create`.
+///
+/// # Safety
+///
+/// `projector` must be null or a valid pointer previously returned by
+/// `skippy_output_head_projector_create` that has not already been freed, and must be
+/// freed before the owning `Model` is destroyed.
 pub unsafe fn skippy_output_head_projector_free(projector: *mut OutputHeadProjector) {
     if let Some(function) = skippy_output_head_projector_free_fn() {
         unsafe { function(projector) };
     }
 }
 
-#[allow(clippy::missing_safety_doc)]
+/// Projects hidden-state rows to argmax token IDs using `projector`.
+///
+/// # Safety
+///
+/// `projector` and its owning `Model` must remain live for the duration of the call;
+/// `hidden_states` must be readable for `row_count * hidden_width` `f32` values;
+/// `out_tokens` must be writable for `out_token_capacity >= row_count` `i32` values;
+/// `out_error` must be a valid writable pointer when non-null.
 pub unsafe fn skippy_output_head_projector_argmax(
     projector: *mut OutputHeadProjector,
     hidden_states: *const f32,

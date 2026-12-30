@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 //! Standalone Skippy command execution and output formatting.
 //!
 //! The model-command argument contract lives here; this crate executes parsed

@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 pub mod compact;
 pub mod content;
 pub mod policy;

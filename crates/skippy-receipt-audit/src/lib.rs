@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 //! The audit of an inference receipt against a claimed GGUF, on the
 //! client's own machine.
 //!
