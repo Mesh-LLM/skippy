@@ -3,6 +3,8 @@
 import json
 import os
 import re
+import shlex
+import shutil
 import socket
 import subprocess
 import sys
@@ -14,6 +16,8 @@ from . import ci_artifacts as artifacts
 from .ci_process import command, environment, start, stop
 from .ci_targets import require_host, validate_native_identity
 from .ci_vulkan import preflight as vulkan_preflight
+
+READINESS_SECONDS = 600
 
 
 def verify_product(host, runtime, product_input, product):
@@ -107,8 +111,8 @@ def require_device(logs, server, deadline, backend):
     raise RuntimeError("packaged server did not report a GPU device and positive layer offload")
 
 
-def completion(server, endpoint, deadline):
-    readiness_deadline = min(time.monotonic() + 600, deadline)
+def completion(server, endpoint, deadline, seconds=120):
+    readiness_deadline = min(time.monotonic() + READINESS_SECONDS, deadline)
     while time.monotonic() < readiness_deadline and server.poll() is None:
         try:
             curl([endpoint + "/models"], 2)
@@ -119,10 +123,16 @@ def completion(server, endpoint, deadline):
         raise RuntimeError("server readiness deadline or early exit")
     request = {"model": "qwen3-ci", "messages": [{"role": "user", "content": "Say hello."}],
                "max_tokens": 4, "temperature": 0}
-    response = json.loads(curl([
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise RuntimeError("completion deadline expired before inference")
+    payload = curl([
         "--header", "content-type: application/json", "--data-binary", json.dumps(request),
         endpoint + "/chat/completions",
-    ], 120))
+    ], min(seconds, remaining))
+    if time.monotonic() > deadline:
+        raise RuntimeError("server replied after the completion deadline")
+    response = json.loads(payload)
     tokens = response["usage"]["completion_tokens"]
     if (response["object"] != "chat.completion"
             or response["choices"][0]["message"]["role"] != "assistant"
@@ -145,6 +155,42 @@ def require_metal_tensor(logs):
                            "Metal tensor API; its kernels failed to compile or were skipped")
 
 
+def require_cpu_fallback(directory):
+    """Leave the packaged runtime only its CPU library for older machines.
+
+    The usual one becomes unreadable, so a completion proves that nothing opened it.
+    """
+    manifest = artifacts.read_json(directory / "manifest.json")
+    runtime = manifest["runtime"]
+    del runtime["platform"]["cpu_variants"][0]
+    for name in runtime["platform"]["cpu_variants"][0]["libraries"]:
+        (directory / name).write_bytes(b"not a library")
+        runtime["files"][name] = artifacts.digest(directory / name)
+    artifacts.write_json(directory / "manifest.json", manifest)
+
+
+def require_refusal(argv, overrides, directory, evidence):
+    """Control for an emulated CPU without AVX2: it refuses the package if `cpu_variants` is missing."""
+    path = directory / "manifest.json"
+    packaged = path.read_bytes()
+    manifest = json.loads(packaged)
+    del manifest["runtime"]["platform"]["cpu_variants"]
+    log = evidence / "avx2-refusal.log"
+    try:
+        artifacts.write_json(path, manifest)
+        result = subprocess.run(argv, env=environment(overrides), stdin=subprocess.DEVNULL,
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=600)
+    except subprocess.TimeoutExpired as error:
+        log.write_bytes(error.output or b"")
+        raise RuntimeError(f"AVX2 refusal control timed out after {error.timeout}s. See {log}") from error
+    finally:
+        path.write_bytes(packaged)
+    log.write_bytes(result.stdout)
+    if result.returncode == 0 or b"CPU features this machine lacks: AVX2" not in result.stdout:
+        raise RuntimeError(f"the emulated CPU did not refuse an AVX2 library (status {result.returncode}):\n"
+                           + result.stdout[-4000:].decode(errors="replace"))
+
+
 def smoke(host, runtime, product_input):
     model_path = os.environ.get("SKIPPY_CI_MODEL")
     if not model_path:
@@ -159,24 +205,34 @@ def smoke(host, runtime, product_input):
         root = Path(tmp)
         product = root / "product"
         binary = str(verify_product(host, runtime, product_input, product))
+        if os.environ.get("SKIPPY_CI_CPU_FALLBACK"):
+            require_cpu_fallback(product / "native-runtimes" / variant)
+        emulator = shlex.split(os.environ.get("SKIPPY_CI_EMULATOR", ""))
         digest = model_digest(model)
         with socket.socket() as listener:
             listener.bind(("127.0.0.1", 0))
             address = f"127.0.0.1:{listener.getsockname()[1]}"
         argv = [
-            binary, "--debug", "--runtime-bundle", str(product / "native-runtimes"),
+            *emulator, binary, "--debug", "--runtime-bundle", str(product / "native-runtimes"),
             "--runtime-selection", backend, "--runtime-cache", str(root / "cache"),
             "serve", "--model-path", str(model), "--model-id", "qwen3-ci",
             "--bind-addr", address, "--ctx-size", "2048", "--n-gpu-layers", "999" if gpu else "0",
         ]
+        overrides = {"HF_HUB_OFFLINE": "1", "HOME": tmp, "USERPROFILE": tmp}
         output.mkdir(parents=True, exist_ok=True)
+        if emulator:
+            # Keep warmup small for the 15-token prompt. Emulating the default
+            # 512 tokens can exhaust the CLI's own 60-second startup deadline.
+            argv.extend(["--microbatch-size", "16", "--startup-timeout-secs", str(READINESS_SECONDS)])
+            require_refusal(argv, overrides, product / "native-runtimes" / variant, output)
+            shutil.rmtree(root / "cache", ignore_errors=True)
         logs = [output / "stdout.log", output / "stderr.log"]
         with logs[0].open("wb") as stdout, logs[1].open("wb") as stderr:
-            with start(argv, {"HF_HUB_OFFLINE": "1", "HOME": tmp, "USERPROFILE": tmp},
-                       stdout=stdout, stderr=stderr) as server:
+            with start(argv, overrides, stdout=stdout, stderr=stderr) as server:
                 try:
                     deadline = time.monotonic() + 850
-                    response = completion(server, "http://" + address + "/v1", deadline)
+                    response = completion(server, "http://" + address + "/v1", deadline,
+                                          600 if emulator else 120)
                     if gpu:
                         require_device(logs, server, deadline, backend)
                     if server.poll() is not None:

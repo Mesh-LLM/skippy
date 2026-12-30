@@ -79,6 +79,33 @@ test('macOS packaging checks the pinned Rust toolchain before building', () => {
   assert.ok(action.indexOf('ci-macos-rust.sh') < action.indexOf('just ci-host'));
 });
 
+test('Linux x64 prepares the pinned emulator before checking out candidate code', () => {
+  const job = workflow.split('\n  package_linux_x86_64_cpu:\n')[1].split(/\n  \w+:\n/)[0];
+  const [setup, checkout] = job.split('uses: actions/checkout@');
+  assert.ok(checkout);
+  assert.match(setup, /QEMU_SHA256: [0-9a-f]{64}\n/);
+  const verify = setup.indexOf('sha256sum --check');
+  const extract = setup.indexOf('dpkg-deb --fsys-tarfile');
+  assert.ok(verify >= 0 && verify < extract && extract < setup.indexOf('>> "$GITHUB_PATH"'));
+  assert.doesNotMatch(setup, /scripts\/|uses: \.\//);
+});
+
+test('only x64 CPU packages run a second smoke without opening another shared cache', () => {
+  for (const row of rows) {
+    const job = `package_${row.id.replaceAll('-', '_')}`;
+    const body = workflow.split(`\n  ${job}:\n`)[1].split(/\n  \w+:\n/)[0];
+    assert.equal(body.includes("old-cpu-smoke: 'true'"), ['linux-x86_64-cpu', 'windows-x86_64-cpu'].includes(row.id), job);
+  }
+  const action = readFileSync(join(__dirname, '../actions/ci-package/action.yml'), 'utf8');
+  const fallback = action.split('    - name: Upload package\n')[1].split('    - uses: ./.github/actions/report-sccache')[0];
+  assert.doesNotMatch(fallback, /uses: (?:actions\/cache|\.\/.github\/actions\/(?:cache|ci-smoke))/);
+  assert.match(fallback, /inputs\.old-cpu-smoke == 'true' && runner\.os == 'Windows'\n +shell: bash\n +run: just ci-model-fetch/);
+  assert.doesNotMatch(fallback, /bash scripts\//);
+  assert.match(fallback, /SKIPPY_CI_EMULATOR: .*runner\.os == 'Linux' && 'qemu-x86_64 -cpu SandyBridge'/);
+  assert.match(fallback, /SKIPPY_CI_CPU_FALLBACK: .*runner\.os == 'Windows' && '1'/);
+  assert.match(fallback, /run: just ci-smoke "\$RUNTIME_ID" "dist\/products\/\$RUNTIME_ID"/);
+});
+
 test('separate device smoke consumes prebuilt artifacts without restoring build caches', () => {
   const action = readFileSync(join(__dirname, '../actions/ci-smoke/action.yml'), 'utf8');
   assert.doesNotMatch(action, /uses: \.\/.github\/actions\/cache/);
