@@ -695,7 +695,7 @@ and Responses) or the legacy `reasoning_budget_tokens`, `thinking_budget_tokens`
 | `--guardrails-retry-exhaustion` | `guardrails_retry_exhaustion` | Retry exhaustion: error or pass-last-text |
 | `--guardrails-reserved-tool-prefix` | `guardrails_reserved_tool_prefix` | Tool-name prefix reserved by guardrails |
 | `--guardrails-all-models` | `guardrails_all_models` | Apply guardrails to every model |
-| `--compact` | `compact` | Automatically compact chat history |
+| `--compact` | `compact` | Remove old tool results near the context limit; off by default |
 | `--compact-drop-reasoning` | `compact_drop_reasoning` | Allow compaction to drop historical reasoning |
 | `--guardrails-small-model-threshold` | `guardrails_small_model_threshold` | Small-model threshold in billions of parameters |
 | `--bind-addr` | `bind_addr` | See `skippy serve --help` for values and defaults. |

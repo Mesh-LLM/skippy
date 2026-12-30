@@ -104,8 +104,8 @@ skippy serve --model Qwen3-0.6B-Q4_K_M --prompt
 ```
 
 Serving defaults are owned by Skippy, with an
-8,192-token completion ceiling, clamped to remaining context space, automatic
-chat compaction, and disabled compatibility guardrails. Memory-aware context
+8,192-token completion ceiling, clamped to remaining context space, with
+chat compaction and compatibility guardrails off. Memory-aware context
 and concurrency planning, F16 KV, 512-token batch/microbatch limits, prefix
 caching, and prefill policies also use the same defaults. Automatic speculation
 uses integrated native MTP at depth one when supported, or a compatible installed
