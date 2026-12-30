@@ -24,8 +24,8 @@ Subject: [PATCH] test(skippy): cover live graph and state contracts
  src/skippy/tests/stage_plan_header.c          |   10 +
  src/skippy/tests/stage_plan_header.cpp        |   13 +
  src/skippy/tests/stage_slice_plan.cpp         | 1200 ++++++++++++
- common/sampling.cpp                           |   11 +
- tests/CMakeLists.txt                          |   36 +
+ common/sampling.cpp                           |    9 +
+ tests/CMakeLists.txt                          |   35 +
  tests/test-chat-auto-parser.cpp               |   47 +
  tests/test-chat.cpp                           |  188 +-
  tests/test-deepseek4-mtp.h                    |   88 +
@@ -43,7 +43,7 @@ Subject: [PATCH] test(skippy): cover live graph and state contracts
  tests/test-skippy-rerank-template.cpp         |   34 +
  tests/test-skippy-sampling-suppress.cpp       |   90 +
  ...st-skippy-verify-checkpoint-retirement.cpp |   26 +
- 39 files changed, 10387 insertions(+), 30 deletions(-)
+ 39 files changed, 10384 insertions(+), 30 deletions(-)
  create mode 100644 src/skippy/tests/cast_destination_regression.h
  create mode 100644 src/skippy/tests/embedding_input_regression.h
  create mode 100644 src/skippy/tests/graph_build_inputs.cpp
@@ -7814,14 +7814,13 @@ index 0000000000000000000000000000000000000000..21f659cbd3ba2c14ae0cbf24417334da
 +    return result;
 +}
 diff --git a/common/sampling.cpp b/common/sampling.cpp
-index 1783581f1338b73ce0e06690d465c799ffd368a8..d0fa894ad0c43f8af822bd263b6dccd325afddea 100644
+index 1783581f1338b73ce0e06690d465c799ffd368a8..b321d69ff89bd401503df563363c6610a9963480 100644
 --- a/common/sampling.cpp
 +++ b/common/sampling.cpp
-@@ -465,6 +465,17 @@ struct common_sampler * common_sampler_init(
+@@ -465,6 +465,15 @@ struct common_sampler * common_sampler_init(
      }
  }
  
-+#ifdef SKIPPY_TEST_REASONING_BUDGET
 +common_sampler * common_sampler_init_for_budget_test(llama_sampler * budget);
 +// Own the supplied budget in a sampler that can replay tokens without a model.
 +common_sampler * common_sampler_init_for_budget_test(llama_sampler * budget) {
@@ -7830,16 +7829,15 @@ index 1783581f1338b73ce0e06690d465c799ffd368a8..d0fa894ad0c43f8af822bd263b6dccd3
 +        ring_buffer<llama_token>(32), {}, {}, std::mt19937{},
 +    };
 +}
-+#endif
 +
  void common_sampler_free(struct common_sampler * gsmpl) {
      if (!gsmpl) {
          return;
 diff --git a/tests/CMakeLists.txt b/tests/CMakeLists.txt
-index 46fd38d5f585170bceae9e6a648850dfdfa90fc5..846c0275dd7715b67d1c45597ce2fe5cfab7b017 100644
+index 46fd38d5f585170bceae9e6a648850dfdfa90fc5..3f6218e13f75152185292df3dfb6b5bb662ddd24 100644
 --- a/tests/CMakeLists.txt
 +++ b/tests/CMakeLists.txt
-@@ -181,10 +181,20 @@ set(LLAMA_CONTEXT_TEST_SRC
+@@ -181,7 +181,16 @@ set(LLAMA_CONTEXT_TEST_SRC
  )
  llama_build(${LLAMA_CONTEXT_TEST_SRC})
  
@@ -7856,11 +7854,7 @@ index 46fd38d5f585170bceae9e6a648850dfdfa90fc5..846c0275dd7715b67d1c45597ce2fe5c
      # these tests are disabled on Windows because they use internal functions not exported with LLAMA_API (when building with shared libraries)
      llama_build_and_test(test-unicode.cpp  LABEL behavior  LINK llama)
      llama_build_and_test(test-sampling.cpp  LABEL behavior  LINK llama)
-+    target_compile_definitions(llama PRIVATE SKIPPY_TEST_REASONING_BUDGET)
-     llama_build_and_test(test-reasoning-budget.cpp  LABEL behavior)
-     llama_build_and_test(test-grammar-parser.cpp  LABEL behavior  LINK llama)
-     llama_build_and_test(test-grammar-integration.cpp  LABEL behavior)
-@@ -263,6 +273,24 @@ set_tests_properties(test-generate-models PROPERTIES
+@@ -263,6 +272,24 @@ set_tests_properties(test-generate-models PROPERTIES
      FIXTURES_SETUP generate-models
  )
  
@@ -7885,7 +7879,7 @@ index 46fd38d5f585170bceae9e6a648850dfdfa90fc5..846c0275dd7715b67d1c45597ce2fe5c
  # Target model for test-speculative-rejection-sampling
  set(SPEC_TARGET_DIR "${CMAKE_CURRENT_BINARY_DIR}/test-speculative-models/target")
  file(MAKE_DIRECTORY "${SPEC_TARGET_DIR}")
-@@ -300,6 +328,10 @@ llama_build(test-fusion.cpp)
+@@ -300,6 +327,10 @@ llama_build(test-fusion.cpp)
  llama_build_and_test(test-chat-peg-parser.cpp peg-parser/simple-tokenize.cpp  LABEL behavior)
  llama_build_and_test(test-jinja.cpp  LABEL behavior)
  llama_test(test-jinja  NAME test-jinja-py  ARGS -py  LABEL "python behavior")
@@ -7896,7 +7890,7 @@ index 46fd38d5f585170bceae9e6a648850dfdfa90fc5..846c0275dd7715b67d1c45597ce2fe5c
  llama_test_cmd(python3
      NAME test-conversion-fp8
      LABEL "python behavior"
-@@ -315,6 +347,10 @@ llama_test_cmd(python3
+@@ -315,6 +346,10 @@ llama_test_cmd(python3
  llama_build_and_test(test-json-schema.cpp  LABEL behavior)
  llama_build_and_test(test-chat-auto-parser.cpp  LABEL behavior  WORKING_DIRECTORY ${PROJECT_SOURCE_DIR})
  llama_build_and_test(test-chat-template.cpp  LABEL behavior)
