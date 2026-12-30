@@ -93,6 +93,11 @@ Use `.github/PULL_REQUEST_TEMPLATE.md` for PR descriptions, including when
 creating a PR through an agent or CLI. Replace prompts with evidence from the
 final diff; do not submit an empty template or only a list of changed files.
 Keep descriptions current when the scope changes.
+
+Read `.agents/skills/pr-handoff/SKILL.md` when recording design invariants on a
+PR and before pushing any follow-up commit, rebase, or CI/review fix onto an
+existing PR; never silence lints, add `unsafe`, coupled `bool` flags, ambient
+`env::var` reads, or silent fallbacks to work around stated PR invariants.
 The required `PR checks` gate rejects missing or incomplete acceptance criteria;
 verified Dependabot dependency-update PRs are exempt because the bot cannot
 complete human contributor declarations.
