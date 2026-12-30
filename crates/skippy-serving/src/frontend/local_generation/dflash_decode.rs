@@ -1495,6 +1495,10 @@ mod tests {
                 WindowAlignment::Independent,
                 DraftExecutionMode::InBand,
             );
+            // The policy needs two samples before it reports a measured cost.
+            blocks.serial_started = Some(Instant::now() - std::time::Duration::from_millis(1));
+            blocks.finish_serial_step();
+            blocks.finish_serial_compute(load(1, 0), 1, 100.0);
             blocks.serial_started = Some(Instant::now() - std::time::Duration::from_millis(1));
             blocks.before_history_verification(load(1, 0));
             assert!(blocks.serial_started.is_none());
