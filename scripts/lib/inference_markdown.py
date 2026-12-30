@@ -41,6 +41,7 @@ VERDICTS = {
     "inconclusive": "Inconclusive",
     "noise": "Within noise",
     "unconfirmed": "Unconfirmed regression",
+    "unconfirmed_improvement": "Unconfirmed improvement",
 }
 SHA = re.compile(r"[0-9a-f]{40}")
 HTTPS = re.compile(r"https://[a-zA-Z0-9.-]+[/a-zA-Z0-9_.~%?&=#:+-]*")
@@ -170,7 +171,43 @@ def outcome_table(run):
     return table([*headers, "Qualification", "Evidence"], results)
 
 
-def run_sections(run, heading, charts=(), *, show_baseline_link=True):
+def _recovered_promoted_values(run, runs=(), active_baselines=()):
+    """Recover conservative promoted baseline values for a run loaded from Parquet."""
+    ordered = sorted(
+        (item for item in runs if item.get("published") is True),
+        key=lambda item: utc(item["started_at"]),
+    )
+    run_started = utc(run["started_at"])
+    later_refs = {}
+    for candidate in ordered:
+        if candidate.get("id") == run.get("id") or utc(candidate["started_at"]) <= run_started:
+            continue
+        for config in candidate.get("configurations") or ():
+            for row in config.get("metrics") or ():
+                ref = row.get("reference")
+                if not ref:
+                    continue
+                key = (row["workload"], config["id"], row["metric"], row.get("contract_sha256"))
+                later_refs.setdefault(key, ref["value"])
+    saved = {
+        (item["workload"], item["configuration"], item["metric"], item.get("contract_sha256")): item["value"]
+        for item in (active_baselines or ())
+    }
+    recovered = {}
+    for config in run.get("configurations") or ():
+        for row in config.get("metrics") or ():
+            if row.get("baseline_update") != "promoted" or "promoted_value" in row:
+                continue
+            key = (row["workload"], config["id"], row["metric"])
+            fp_key = (*key, row.get("contract_sha256"))
+            if fp_key in later_refs:
+                recovered[key] = later_refs[fp_key]
+            elif fp_key in saved:
+                recovered[key] = saved[fp_key]
+    return recovered
+
+
+def run_sections(run, heading, charts=(), *, show_baseline_link=True, promoted_values=None):
     sections = [
         f'**{OUTCOMES[run["outcome"]]}** · {plain(run["profile"])} profile · '
         f'{sha(run["source_sha"])} · {utc(run["started_at"]):%Y-%m-%d %H:%M UTC} · Run {run_label(run)}',
@@ -216,9 +253,14 @@ def run_sections(run, heading, charts=(), *, show_baseline_link=True):
                 if run.get("published") is not True or config["outcome"] != "passed":
                     raise ValueError("baseline updates require a published run and passing configuration")
                 action = {"seeded": "Seeded", "promoted": "Promoted"}[row["baseline_update"]]
+                promoted = row.get("promoted_value")
+                if promoted is None and promoted_values is not None:
+                    promoted = promoted_values.get(key)
+                if promoted is None:
+                    promoted = row["measured"]
                 updates.append([
                     display_config, plain(workload_label(workload)), METRICS[metric][0], action,
-                    measurement(metric, row["measured"]),
+                    measurement(metric, promoted),
                 ])
     for workload, rows in workloads.items():
         sections.extend([
@@ -244,10 +286,13 @@ def ordered_runs(report):
 
 
 def run_summary(report, run_id):
-    for run in ordered_runs(report):
+    all_runs = ordered_runs(report)
+    active = report.get("active_baselines") or ()
+    for run in all_runs:
         if run["id"] == run_id:
             charts = run_charts(run, METRICS)
-            lines = ["# Inference qualification", "", *run_sections(run, "##", charts)]
+            promoted = _recovered_promoted_values(run, all_runs, active)
+            lines = ["# Inference qualification", "", *run_sections(run, "##", charts, promoted_values=promoted)]
             return "\n".join([*lines, ""])
     raise ValueError(f"unknown qualification run ID: {run_id!r}")
 
@@ -293,7 +338,7 @@ def dataset_charts(report):
     if not runs:
         return []
     timeline = [(utc(run["started_at"]), run) for run in reversed(runs)]
-    return history_charts(timeline, METRICS) or run_charts(runs[0], METRICS)
+    return history_charts(timeline, METRICS, report.get("active_baselines") or ()) or run_charts(runs[0], METRICS)
 
 
 def dataset_card(report, charts=None):
@@ -322,7 +367,8 @@ def dataset_card(report, charts=None):
         lines.extend(["", plain(report["note"])])
     lines.extend(["", "## Latest results (preview)" if preview else "## Latest results", ""])
     if runs:
-        lines.extend(run_sections(runs[0], "###", show_baseline_link=not preview))
+        promoted = _recovered_promoted_values(runs[0], runs, report.get("active_baselines") or ())
+        lines.extend(run_sections(runs[0], "###", show_baseline_link=not preview, promoted_values=promoted))
     else:
         lines.append("Awaiting the first nightly publication.")
 
