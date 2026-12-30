@@ -115,10 +115,10 @@ index 0b81fe43..50b5850d 100644
  
      impl DeterministicRng {
 diff --git a/crates/skippy-runtime/src/dflash.rs b/crates/skippy-runtime/src/dflash.rs
-index a8cb68f7..9102465c 100644
+index cd5e46d0..b45243d7 100644
 --- a/crates/skippy-runtime/src/dflash.rs
 +++ b/crates/skippy-runtime/src/dflash.rs
-@@ -614,8 +614,13 @@ impl DFlashDraft {
+@@ -643,8 +643,13 @@ impl DFlashDraft {
          }
          let layers = self.feature_layers(first_row, positions.len(), remote)?;
          let n_embd = self.n_embd_target;
@@ -134,7 +134,7 @@ index a8cb68f7..9102465c 100644
          })
      }
  
-@@ -757,18 +762,20 @@ impl DFlashDraft {
+@@ -786,18 +791,20 @@ impl DFlashDraft {
              return ane.ingest(seq_id, features, positions);
          }
          let row_len = features.len() / positions.len();
@@ -162,7 +162,7 @@ index a8cb68f7..9102465c 100644
      ) -> Result<()> {
          let ctx = self
              .native_ctx
-@@ -777,8 +784,7 @@ impl DFlashDraft {
+@@ -806,8 +813,7 @@ impl DFlashDraft {
              self.batch.clear();
              let chunk_row = chunk_index * self.n_ubatch;
              for (offset, &position) in chunk.iter().enumerate() {
@@ -172,7 +172,7 @@ index a8cb68f7..9102465c 100644
              }
              let rc = unsafe { (self.api.decode)(ctx.as_ptr(), self.batch.as_raw(self.mrope)) };
              if rc != 0 {
-@@ -1038,6 +1044,11 @@ fn draft_context_params(
+@@ -1067,6 +1073,11 @@ fn draft_context_params(
      let block_headroom = MAX_BLOCK_SIZE as u32;
      params.n_ctx = target_n_ctx.saturating_add(block_headroom.saturating_mul(lanes as u32));
      (params.n_batch, params.n_ubatch) = draft_batch_sizes(target_n_batch, target_n_ubatch);
@@ -184,40 +184,44 @@ index a8cb68f7..9102465c 100644
      params.n_seq_max = lanes as u32;
      // A quantized V cache turns on flash attention under `Auto`; the native
      // context refuses to initialize when the backend cannot provide it.
-@@ -1136,6 +1147,8 @@ pub(crate) struct DFlashSessionLink {
+@@ -1169,6 +1180,9 @@ pub(crate) struct DFlashSessionLink {
      capture_state: DFlashCaptureState,
      pending: Option<PendingIngest>,
      last_known_generation: Option<BackendLaneGeneration>,
 +    // Requested start, length and rows outside the draft window.
 +    local_prefix: Option<(usize, usize, usize)>,
++    local_unattended: bool,
  }
  
  impl DFlashSessionLink {
-@@ -1169,6 +1182,7 @@ impl DFlashSessionLink {
+@@ -1216,6 +1230,8 @@ impl DFlashSessionLink {
              capture_state: DFlashCaptureState::Active,
              pending: None,
              last_known_generation,
 +            local_prefix: None,
++            local_unattended: false,
          })
      }
  
-@@ -1191,6 +1205,7 @@ impl DFlashSessionLink {
+@@ -1242,6 +1258,8 @@ impl DFlashSessionLink {
              defer_next_ingest: false,
              capture_state: DFlashCaptureState::Active,
              pending: None,
 +            local_prefix: None,
++            local_unattended: false,
              last_known_generation: None,
          }
      }
-@@ -1203,6 +1218,7 @@ impl DFlashSessionLink {
+@@ -1254,6 +1272,8 @@ impl DFlashSessionLink {
              | TurnBoundaryKind::HealthReset
              | TurnBoundaryKind::OffPrimaryReset => {
                  self.pending = None;
 +                self.local_prefix = None;
++                self.local_unattended = false;
                  self.defer_next_ingest = false;
              }
              TurnBoundaryKind::Prefill
-@@ -1307,7 +1323,29 @@ impl DFlashSessionLink {
+@@ -1367,7 +1387,29 @@ impl DFlashSessionLink {
              self.bump_generation();
              return;
          };
@@ -248,7 +252,7 @@ index a8cb68f7..9102465c 100644
          let truncate_from = match self.context.plan_ingest(start, end) {
              IngestPlan::Ingest { truncate_from } => truncate_from,
              IngestPlan::Skip => {
-@@ -1377,6 +1415,9 @@ impl DFlashSessionLink {
+@@ -1437,6 +1479,9 @@ impl DFlashSessionLink {
              injected
          });
          self.refresh_ane_generation();
@@ -258,20 +262,32 @@ index a8cb68f7..9102465c 100644
          if phase == TargetPhase::Decode {
              self.record_ingest(started);
          }
-@@ -1811,6 +1852,27 @@ impl StageSession {
+@@ -1964,6 +2009,39 @@ impl StageSession {
          self.dflash.as_ref().map(|link| link.stats)
      }
  
-+    /// During an unattended local step the last target tap has no reader.
-+    pub fn dflash_local_final_capture(&mut self, enabled: bool) {
-+        if let Some(link) = self.dflash.as_ref() {
++    /// A complete local draft has no split-session state. Mark its own link
++    /// before turning off the final tap, and restore capture before unmarking.
++    pub fn dflash_local_mark_unattended(&mut self, unattended: bool, skip_final: bool) {
++        let Some(link) = self.dflash.as_mut() else {
++            return;
++        };
++        if unattended {
++            link.local_unattended = true;
++        }
++        if skip_final && link.local_unattended {
 +            link.with_draft(|draft, _| {
 +                if draft.info.target_layer_ids == [5, 23, 41, 48] && draft.local_layers == [true; 4]
 +                {
 +                    // SAFETY: the runtime worker serializes this target context.
-+                    unsafe { (draft.api.set_embeddings_layer_inp)(draft.target_ctx, 48, enabled) };
++                    unsafe {
++                        (draft.api.set_embeddings_layer_inp)(draft.target_ctx, 48, !unattended)
++                    };
 +                }
 +            });
++        }
++        if !unattended {
++            link.local_unattended = false;
 +        }
 +    }
 +
@@ -286,6 +302,44 @@ index a8cb68f7..9102465c 100644
      /// Feeds the target features of this session's rows in the last prefill
      /// chunk to the draft. Their injection is not counted as draft time.
      pub(crate) fn dflash_after_prefill(&mut self, rows: DecodedRows<'_>) {
+@@ -1981,6 +2059,11 @@ impl StageSession {
+ 
+     fn dflash_after_target(&mut self, rows: DecodedRows<'_>, phase: TargetPhase) {
+         if self.dflash_unattended()
++            || (phase == TargetPhase::Prefill
++                && self
++                    .dflash
++                    .as_ref()
++                    .is_some_and(|link| link.local_unattended))
+             || (phase == TargetPhase::Decode
+                 && self
+                     .dflash
+@@ -2876,6 +2959,25 @@ mod tests {
+         assert_eq!(link.context.take_clear_for_rewind(10), Some(10));
+     }
+ 
++    #[test]
++    fn first_local_prefill_skips_ingestion_without_split_state() {
++        for skip_final in [false, true] {
++            let mut session = drafting_session();
++            assert!(session.dflash_split.is_none());
++            session.dflash_mark_unattended(true);
++            assert!(!session.dflash_unattended());
++            let before = session.dflash.as_ref().unwrap().current_generation();
++            session.dflash_local_mark_unattended(true, skip_final);
++            session.dflash_after_prefill(DecodedRows::trailing(0, 4096));
++            let link = session.dflash.as_ref().unwrap();
++            assert!(link.local_unattended);
++            assert_ne!(link.current_generation(), before);
++            session.dflash_local_mark_unattended(false, skip_final);
++            assert!(!session.dflash.as_ref().unwrap().local_unattended);
++            assert!(session.dflash_split.is_none());
++        }
++    }
++
+     #[test]
+     fn verify_batch_restarts_only_unattended_lanes() {
+         let mut unattended = drafting_session();
 diff --git a/crates/skippy-runtime/src/dflash/draft_batch.rs b/crates/skippy-runtime/src/dflash/draft_batch.rs
 index a47186b7..6d975992 100644
 --- a/crates/skippy-runtime/src/dflash/draft_batch.rs
@@ -463,10 +517,10 @@ index 9ebb16ab..e16ab1d2 100644
          return Err(InferenceError::invalid_request(format!(
              "scheduler iteration exceeds the {token_limit}-token configured iteration limit"
 diff --git a/crates/skippy-serving/src/frontend/iteration_scheduler/direct_execution.rs b/crates/skippy-serving/src/frontend/iteration_scheduler/direct_execution.rs
-index a013b5f9..d50e1503 100644
+index a013b5f9..c2a953f0 100644
 --- a/crates/skippy-serving/src/frontend/iteration_scheduler/direct_execution.rs
 +++ b/crates/skippy-serving/src/frontend/iteration_scheduler/direct_execution.rs
-@@ -17,6 +17,60 @@ struct BatchTiming {
+@@ -17,6 +17,55 @@ struct BatchTiming {
      max_context_tokens: u64,
  }
  
@@ -484,8 +538,10 @@ index a013b5f9..d50e1503 100644
 +        }
 +        _ => None,
 +    };
++    let skip_final =
++        unattended.is_some() && std::env::var_os("GI_TAIL45").is_some_and(|v| v == "1");
 +    if let Some(session) = unattended {
-+        runtime.dflash_split_mark_unattended(session, true);
++        runtime.local_draft_unattended(session, true, skip_final);
 +    }
 +    let partial = match (runnable, runtime.local_draft_window) {
 +        ([(request, _)], Some(window))
@@ -507,19 +563,12 @@ index a013b5f9..d50e1503 100644
 +        }
 +        _ => None,
 +    };
-+    let skip_final = unattended.filter(|_| std::env::var_os("GI_TAIL45").is_some_and(|v| v == "1"));
-+    if let Some(session) = skip_final {
-+        runtime.local_final_capture(session, false);
-+    }
 +    let result = execute(runtime);
-+    if let Some(session) = skip_final {
-+        runtime.local_final_capture(session, true);
-+    }
 +    if let Some(session) = partial {
 +        runtime.local_draft_prefix(session, None);
 +    }
 +    if let Some(session) = unattended {
-+        runtime.dflash_split_mark_unattended(session, false);
++        runtime.local_draft_unattended(session, false, skip_final);
 +    }
 +    result
 +}
@@ -527,7 +576,7 @@ index a013b5f9..d50e1503 100644
  impl SchedulerWorker {
      /// What one direct batch may hold.
      pub(super) fn batch_limits(&self) -> BatchLimits {
-@@ -136,7 +190,9 @@ impl SchedulerWorker {
+@@ -136,7 +185,9 @@ impl SchedulerWorker {
              .map(|(request, _)| request.enqueued_at.elapsed().as_secs_f64() * 1_000.0)
              .collect();
          let step_started = Instant::now();
@@ -538,7 +587,7 @@ index a013b5f9..d50e1503 100644
          let step_elapsed = step_started.elapsed();
          let hold = hold_started.elapsed();
          let eog_flags = match &result {
-@@ -362,6 +418,52 @@ pub(super) fn drop_inactive(queue: &mut VecDeque<DirectIteration>) {
+@@ -362,6 +413,52 @@ pub(super) fn drop_inactive(queue: &mut VecDeque<DirectIteration>) {
          .collect();
  }
  
@@ -751,16 +800,28 @@ index 6d1b6a07..9a613ba7 100644
          idle_sessions: Vec::new(),
          max_idle_sessions: max_idle_sessions_from_stage_config(config),
 diff --git a/crates/skippy-serving/src/runtime_state/frame_operations.rs b/crates/skippy-serving/src/runtime_state/frame_operations.rs
-index 608c02ca..12794ab4 100644
+index 608c02ca..1a4d4f5c 100644
 --- a/crates/skippy-serving/src/runtime_state/frame_operations.rs
 +++ b/crates/skippy-serving/src/runtime_state/frame_operations.rs
-@@ -674,6 +674,26 @@ impl RuntimeState {
+@@ -674,6 +674,38 @@ impl RuntimeState {
          }
      }
  
-+    pub(crate) fn local_final_capture(&mut self, session_id: &str, enabled: bool) {
-+        if let Some(lane) = self.sessions.get_mut(session_id) {
-+            lane.session.dflash_local_final_capture(enabled);
++    pub(crate) fn local_draft_unattended(
++        &mut self,
++        session_id: &str,
++        unattended: bool,
++        skip_final: bool,
++    ) {
++        let session = if unattended {
++            self.session(session_id).ok()
++        } else {
++            self.sessions
++                .get_mut(session_id)
++                .map(|lane| &mut lane.session)
++        };
++        if let Some(session) = session {
++            session.dflash_local_mark_unattended(unattended, skip_final);
 +        }
 +    }
 +

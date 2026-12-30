@@ -1,6 +1,7 @@
 //! Optional long proposals from this request’s response or prompt. All tokens still
 //! pass through the normal target verification and rollback path.
 
+use crate::frontend::linear_proposal::LinearProposalExecution;
 use skippy_runtime::DFlashProposal;
 
 const SUFFIX: usize = 24;
@@ -32,7 +33,7 @@ impl HistoryWindow {
         Some(window)
     }
 
-    fn bounded(requested: usize, batch_size: usize) -> Option<Self> {
+    pub(super) fn bounded(requested: usize, batch_size: usize) -> Option<Self> {
         let rows = requested.min(batch_size).min(MAX_ROWS);
         (rows >= MIN_ROWS).then_some(Self {
             rows,
@@ -42,8 +43,20 @@ impl HistoryWindow {
         })
     }
 
-    /// Count all committed tokens, including neural spans and ordinary serial steps.
-    pub(super) fn record_verification(&mut self, accepted: usize, decoded: usize) {
+    /// Even a fully rejected proposal commits a target token. Start the
+    /// pause after those commits, before counting subsequent output.
+    pub(super) fn record_verification(
+        &mut self,
+        decoded_before: usize,
+        execution: &LinearProposalExecution,
+    ) {
+        self.record_outcome(
+            execution.decision.accepted_proposal_tokens,
+            decoded_before.saturating_add(execution.committed_tokens.len()),
+        );
+    }
+
+    fn record_outcome(&mut self, accepted: usize, decoded: usize) {
         if accepted == 0 && self.previous_miss {
             self.resume_at = decoded.saturating_add(8);
             self.previous_miss = false;
@@ -132,16 +145,16 @@ mod tests {
         let repeated = [7; 32];
         let prompt: Vec<_> = (0..15).collect();
         let prefix = &prompt[..10];
-        window.record_verification(0, 32);
-        window.record_verification(1, 34);
-        window.record_verification(0, 35);
+        window.record_outcome(0, 32);
+        window.record_outcome(1, 34);
+        window.record_outcome(0, 35);
         assert!(window.lookup(&[], &repeated, 35, 64).is_some());
-        window.record_verification(0, 36);
+        window.record_outcome(0, 36);
         assert!(window.lookup(&[], &repeated, 43, 64).is_none());
         assert!(window.lookup(&prompt, prefix, 43, 64).is_none());
         assert!(window.lookup(&[], &repeated, 44, 64).is_some());
         assert!(window.lookup(&prompt, prefix, 44, 64).is_some());
-        window.record_verification(0, 45);
+        window.record_outcome(0, 45);
         assert!(window.lookup(&[], &repeated, 45, 64).is_some());
     }
 

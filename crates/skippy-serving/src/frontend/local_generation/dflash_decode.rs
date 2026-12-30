@@ -1252,7 +1252,7 @@ impl StageOpenAiBackend {
             // Record its tokens above, but keep it out of neural calibration.
             if from_history {
                 if let Some(window) = dflash.history.as_mut() {
-                    window.record_verification(accepted, state.decoded_tokens);
+                    window.record_verification(state.decoded_tokens, &execution);
                 }
                 if let Some(rows) = dflash.rows.as_mut() {
                     rows.discard_history_cycle();
@@ -2039,6 +2039,20 @@ mod tests {
             piggybacked_off_primary: None,
             runtime_lock_acquires: 1,
         }
+    }
+
+    #[test]
+    fn history_pause_excludes_the_target_token_committed_on_rejection() {
+        let mut window = HistoryWindow::bounded(64, 64).unwrap();
+        let mut rejected = execution(0, true, false);
+        rejected.committed_tokens.push(7);
+        window.record_verification(35, &rejected);
+        window.record_verification(36, &rejected);
+        // Verification commits token 37. The next eight tokens are 38 through 45.
+        for decoded in 37..45 {
+            assert!(window.lookup(&[], &[7; 45], decoded, 64).is_none());
+        }
+        assert!(window.lookup(&[], &[7; 45], 45, 64).is_some());
     }
 
     #[test]
