@@ -1,5 +1,4 @@
 use super::*;
-use crate::kv_integration::scheduling::RadixHitPolicy;
 use crate::kv_integration::{KvLifecycleEvent, ResidentMissDiagnosis, ResidentMissReason};
 
 impl StageOpenAiBackend {
@@ -23,16 +22,10 @@ impl StageOpenAiBackend {
         let estimated_cold_prefill_ms = self
             .generation_service_estimator
             .estimated_prefill_ms(prefill_tokens.len());
-        let policy = RadixHitPolicy::for_generation(
-            self.generation_limit.active_requests(),
-            self.generation_queue_depth
-                .load(std::sync::atomic::Ordering::Acquire),
-        );
-        let exact = kv.restore_prepared_with_policy(
+        let exact = kv.restore_prepared_exact_state(
             runtime,
             session_id,
             prepared,
-            policy,
             estimated_cold_prefill_ms,
         );
         let exact = match exact {
@@ -192,14 +185,15 @@ impl StageOpenAiBackend {
             Err(error) => self.emit_kv_restore_error(ids, "exact_error", &error),
         }
         if cache_stats.cached_prompt_tokens > 0 {
-            cache_stats.restore_ms = kv_restore_started.elapsed().as_secs_f64() * 1_000.0;
+            cache_stats.restore_ms =
+                kv_restore_started.elapsed().as_secs_f64() * 1_000.0 + prepared.load_ms();
         }
         if let Some(kv_restore_timer) = kv_restore_timer {
             let mut attrs = self.openai_attrs(ids);
             attrs.insert("skippy.kv.identity_ms".to_string(), json!(kv_identity_ms));
             attrs.insert(
                 "skippy.kv.restore_ms".to_string(),
-                json!(kv_restore_timer.elapsed_ms()),
+                json!(kv_restore_timer.elapsed_ms() + prepared.load_ms()),
             );
             attrs.insert(
                 "skippy.kv.identity_count".to_string(),

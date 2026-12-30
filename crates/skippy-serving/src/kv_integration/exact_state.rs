@@ -5,7 +5,6 @@ use anyhow::{Context, Result};
 use skippy_cache::ExactStatePayload;
 use skippy_scheduler::step_plan::{CacheRestoreShape, OnlineStepCost, StepCostModel};
 
-use crate::kv_integration::scheduling::RadixHitPolicy;
 use crate::runtime_state::RuntimeState;
 
 use super::{
@@ -17,6 +16,15 @@ use super::{
 const MAX_PREFIX_PROBES: usize = 64;
 
 mod resident_preference;
+mod staging;
+
+// A split pipeline must stay on its common checkpoint boundary.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RadixHitPolicy {
+    Keep,
+    ConsiderExtension,
+}
+
 use resident_preference::DurableRestoreLookup;
 pub(crate) use resident_preference::PreparedExactStateRestore;
 mod restore;
@@ -279,12 +287,12 @@ impl KvStageIntegration {
         runtime: &mut RuntimeState,
         session_id: &str,
         prepared: &PreparedExactStateRestore,
-        policy: RadixHitPolicy,
         cold_prefill_cost: Option<f64>,
     ) -> Result<Option<ExactStateRestore>> {
         if !self.should_lookup() || self.exact_state_payload().is_none() {
             return Ok(None);
         }
+        let mut ready = prepared.ready.take();
         for candidate in self.ordered_restore_candidates(prepared) {
             let identity = candidate.identity;
             let lookup_started = Instant::now();
@@ -317,13 +325,11 @@ impl KvStageIntegration {
             let matched = fallback
                 .as_ref()
                 .map_or(0, |(hit, _)| hit.stored_tokens.len());
-            if let Some(durable) = candidate.durable_extension(
-                lookup_started,
-                matched,
-                policy,
-                self.checkpoint_policy.stride_tokens,
-            ) && let Some(restored) =
-                self.restore_from_l3(runtime, session_id, identity, durable, cold_prefill_cost)?
+            if let Some(staged) = ready.take_if(|staged| {
+                (matched == 0 || prepared.policy == RadixHitPolicy::ConsiderExtension)
+                    && staged.matches(&candidate, matched)
+            }) && let Some(restored) =
+                self.import_staged(runtime, session_id, identity, *staged, cold_prefill_cost)?
             {
                 return restore::finish_restore(runtime, session_id, identity, restored);
             }
@@ -978,392 +984,6 @@ impl KvStageIntegration {
                 Ok(None)
             }
         }
-    }
-}
-
-impl KvStageIntegration {
-    /// Try a longer durable prefix. If another fill owns it, return to
-    /// the radix fallback without issuing a duplicate read.
-    fn restore_from_l3(
-        &self,
-        runtime: &mut RuntimeState,
-        session_id: &str,
-        identity: &PrefillKvIdentity,
-        lookup: DurableRestoreLookup<'_>,
-        cold_prefill_cost: Option<f64>,
-    ) -> Result<Option<ExactStateRestore>> {
-        let Some(l3) = &self.l3 else {
-            return Ok(None);
-        };
-        // Locate first (cheap index probes), then single-flight the expensive
-        // load on the located entry's manifest key: same-length queries for
-        // different prefixes never suppress each other, and different-length
-        // queries resolving to one entry never load it twice.
-        let location = lookup.location;
-        // L3 remains the authority for L2: locate and validate the current
-        // manifest identity before a host-RAM mirror may serve the request.
-        if let Some(restored) =
-            self.restore_from_l2(runtime, session_id, identity, location, lookup.started)?
-        {
-            return Ok(Some(restored));
-        }
-        // Segment and manifest digests intentionally deduplicate bytes across
-        // numerical states. A fill claim must not: one state's fill cannot
-        // warm another state's radix namespace, even when their payload bytes
-        // happen to be identical.
-        let fill_claim = l3_fill_claim_key(l3, location);
-        {
-            let mut inflight = self
-                .inflight_fills
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if !inflight.insert(fill_claim.clone()) {
-                return Ok(None);
-            }
-        }
-        let outcome =
-            self.fill_and_import(runtime, session_id, identity, l3, lookup, cold_prefill_cost);
-        // On success the claim travels with the re-warm record and the worker
-        // releases it once the entry is radix-resident. On any other outcome
-        // release it here.
-        let handed_to_worker = matches!(&outcome, Ok(Some(restored)) if restored.rewarm_enqueued);
-        if !handed_to_worker {
-            self.inflight_fills
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .remove(&fill_claim);
-        }
-        outcome
-    }
-
-    /// Whether the record is worth restoring for this request, by the
-    /// scheduler's step cost model: a restore predicted slower than
-    /// prefilling the tokens it covers is skipped, and the record stays in
-    /// place for a request it does help. A bounded probe lets a past refusal
-    /// be reconsidered as the tier warms up. Every restore proceeds without a
-    /// step policy, and the load below reports a missing or foreign manifest
-    /// as a miss. The record's shape is the one the prepare phase read off
-    /// the manifest, so this decision never reads the disk under the
-    /// runtime lock; a shape the prepare could not read restores anyway,
-    /// matching a shape load failure.
-    fn restore_beats_prefill(
-        &self,
-        shape: Option<skippy_cache::L3RestoreShape>,
-        prefill_tokens: usize,
-        prompt_tokens: usize,
-    ) -> bool {
-        let Some(published) = self.step_cost.get() else {
-            return true;
-        };
-        let Some(shape) = shape else {
-            return true;
-        };
-        // One read per decision: the step policy rewrites the copy between
-        // steps, on this same thread.
-        let cost = published
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        self.restore_probe.admits_restore(
-            &cost,
-            &CacheRestoreShape {
-                bytes: shape.bytes,
-                chain_depth: shape.chain_depth,
-            },
-            prefill_tokens,
-            prompt_tokens,
-            Instant::now(),
-        )
-    }
-
-    fn fill_and_import(
-        &self,
-        runtime: &mut RuntimeState,
-        session_id: &str,
-        identity: &PrefillKvIdentity,
-        l3: &std::sync::Arc<skippy_cache::L3Tier>,
-        lookup: DurableRestoreLookup<'_>,
-        cold_prefill_cost: Option<f64>,
-    ) -> Result<Option<ExactStateRestore>> {
-        let location = lookup.location;
-        let lookup_started = lookup.started;
-        // Native page capability is checked from manifest metadata before the
-        // tier reads any segment bytes. Runtime ABI, platform and numerical
-        // mode are already bound by the tier's exact-state identity; the page
-        // descriptor completes the representation check.
-        let Ok(native_kv_desc) = preflight_l3_kv_location(location) else {
-            return Ok(None);
-        };
-        if !self.restore_beats_prefill(
-            lookup.shape,
-            lookup.saved_prefill.get(),
-            identity.token_ids.len(),
-        ) {
-            tracing::debug!(
-                namespace = %identity.namespace,
-                tokens = location.token_count,
-                "durable prefix left in place: its prefill is predicted faster than the restore"
-            );
-            return Ok(None);
-        }
-        let fill_started = Instant::now();
-        // A load failure (corrupt segment, now quarantined) is a miss, not a
-        // request failure. Import failures below do propagate: the transaction
-        // rolls the lane back and the caller falls back to cold prefill.
-        let fill = match l3.load(location) {
-            Ok(fill) => fill,
-            Err(_) => {
-                if let Some(l2) = &self.l2 {
-                    l2.invalidate_digest(&location.manifest_key);
-                }
-                return Ok(None);
-            }
-        };
-        if fill.payload.byte_len() == 0 {
-            return Ok(None);
-        }
-        if (location.native_kv_passthrough || location.kv_archive.is_some())
-            && (fill.token_count != location.token_count
-                || fill.kv_desc_json != location.kv_desc_json
-                || fill.kv_archive != location.kv_archive
-                || fill.kv_decoded_bytes != location.kv_decoded_bytes)
-        {
-            return Ok(None);
-        }
-        if !self.native_payload_is_complete(fill.payload.kind()) {
-            return Ok(None);
-        }
-        let fill_ms = fill_started.elapsed().as_secs_f64() * 1000.0;
-        let token_count = fill.token_count;
-        let kv_desc: Option<skippy_runtime::RuntimeKvPageDesc> = native_kv_desc.or_else(|| {
-            fill.kv_desc_json
-                .as_deref()
-                .and_then(|json| serde_json::from_str(json).ok())
-        });
-        let lookup_ms = lookup_started.elapsed().as_secs_f64() * 1000.0;
-        let Some((kv_import_ms, recurrent_import_ms)) =
-            self.import_l3_payload(runtime, session_id, &fill, kv_desc.as_ref())?
-        else {
-            return Ok(None);
-        };
-        let logical_bytes = if fill.kv_archive.is_some() {
-            fill.kv_decoded_bytes.saturating_add(
-                fill.payload
-                    .recurrent_state_bytes()
-                    .map(|bytes| bytes.len() as u64)
-                    .unwrap_or_default(),
-            )
-        } else {
-            fill.payload.byte_len()
-        };
-        let payload_kind = fill.payload.kind();
-        let restore_took = lookup_started.elapsed();
-        runtime.note_restore(
-            CacheRestoreShape {
-                bytes: logical_bytes,
-                chain_depth: fill.chain_depth,
-            },
-            restore_took,
-        );
-        l3.benefit_observe_l3_restore(
-            &identity.namespace,
-            &identity.token_ids[..token_count as usize],
-            location,
-            cold_prefill_cost,
-            restore_took.as_secs_f64() * 1_000.0,
-        );
-        let resident = self.records_resident_prefixes();
-        let tokens = &identity.token_ids[..token_count as usize];
-        if resident {
-            self.rewarm_resident_prefix(runtime, session_id, identity, tokens)?;
-        }
-        // L2 admits a fill under the key its whole payload hashes to; a chained
-        // record is keyed by its chain digest instead, so it stays on disk.
-        let l2_promotion_digest = if fill.kv_archive.is_some() || fill.chained {
-            None
-        } else {
-            self.l2.as_ref().and_then(|l2| {
-                l2.consider_l3_fill(&location.manifest_key, token_count, fill.payload.byte_len())
-                    .then(|| location.manifest_key.clone())
-            })
-        };
-        if fill.kv_archive.is_some() || (resident && l2_promotion_digest.is_none()) {
-            return Ok(Some(ExactStateRestore {
-                page_id: identity.page_id.clone(),
-                token_count: token_count as usize,
-                payload_kind,
-                logical_bytes,
-                entries: 0,
-                reconstruct_ms: 0.0,
-                reconstruct_bytes: 0,
-                reconstruct_blocks: 0,
-                lookup_ms,
-                kv_import_ms,
-                recurrent_import_ms,
-                source: match fill.kv_archive {
-                    Some(skippy_cache::KvArchiveCodec::CacheGen) => "l3-cachegen",
-                    Some(skippy_cache::KvArchiveCodec::TurboQuant) => "l3-turboquant",
-                    None => "l3",
-                },
-                fill_ms,
-                rewarm_enqueued: false,
-            }));
-        }
-        let rewarm_enqueued = ExactStateAdmissionCredit::acquire(
-            self.exact_state_admission_budget,
-            &self.admission_outstanding,
-            &self.admission_best_effort_outstanding,
-            CaptureAdmission::BestEffort,
-        )
-        .is_some_and(|admission_credit| {
-            matches!(
-                self.enqueue_exact_state_record(PendingExactStateRecord {
-                    page_id: identity.page_id.clone(),
-                    payload: fill.payload,
-                    extra: ExactStateExtra { kv_desc },
-                    namespace: identity.namespace.clone(),
-                    retention_priority: identity
-                        .exact_state_retention_priority(CaptureAdmission::BestEffort),
-                    token_ids: identity.token_ids[..token_count as usize].to_vec(),
-                    l3_fill_claim: Some(l3_fill_claim_key(l3, location)),
-                    write_through_l3: false,
-                    l2_promotion_digest,
-                    l3_cost: None,
-                    admission_credit,
-                }),
-                ExactStateRecordAdmission::Queued
-            )
-        });
-        Ok(Some(ExactStateRestore {
-            page_id: identity.page_id.clone(),
-            token_count: token_count as usize,
-            payload_kind,
-            logical_bytes,
-            entries: 0,
-            reconstruct_ms: 0.0,
-            reconstruct_bytes: 0,
-            reconstruct_blocks: 0,
-            lookup_ms,
-            kv_import_ms,
-            recurrent_import_ms,
-            source: "l3",
-            fill_ms,
-            rewarm_enqueued,
-        }))
-    }
-
-    fn import_l3_payload(
-        &self,
-        runtime: &mut RuntimeState,
-        session_id: &str,
-        fill: &skippy_cache::L3Fill,
-        kv_desc: Option<&skippy_runtime::RuntimeKvPageDesc>,
-    ) -> Result<Option<(f64, f64)>> {
-        let token_count = fill.token_count;
-        let mut kv_import_ms = 0.0;
-        let mut recurrent_import_ms = 0.0;
-        match fill.payload.kind().into() {
-            StagePrefixCachePayload::FullState => {
-                let (full_state, _) = fill
-                    .payload
-                    .full_state_bytes_timed()
-                    .context("reconstruct L3 full-state payload")?;
-                if full_state.is_empty() {
-                    return Ok(None);
-                }
-                let import_started = Instant::now();
-                runtime.import_full_state_for_token_count(
-                    session_id,
-                    full_state.as_ref(),
-                    token_count,
-                )?;
-                kv_import_ms = import_started.elapsed().as_secs_f64() * 1000.0;
-            }
-            StagePrefixCachePayload::KvRecurrent => {
-                // Every check runs before the first import. Once bytes have
-                // gone into the session, the only acceptable exit is `Err`,
-                // which the transaction rolls back; an `Ok(None)` after a
-                // partial import would hand a dirty lane to cold prefill.
-                let kv = fill
-                    .payload
-                    .kv_bytes()
-                    .context("reconstruct L3 KV payload")?;
-                let recurrent = fill
-                    .payload
-                    .recurrent_state_bytes()
-                    .context("reconstruct L3 recurrent payload")?;
-                if !self.native_components_are_complete(
-                    kv.as_ref().map_or(0, |bytes| bytes.len() as u64),
-                    recurrent.len() as u64,
-                    kv_desc.is_some(),
-                ) {
-                    return Ok(None);
-                }
-                if recurrent.is_empty() && !self.dense_without_recurrent {
-                    return Ok(None);
-                }
-                let kv_page = match (kv.as_ref(), kv_desc) {
-                    (Some(kv), Some(desc)) => {
-                        // Same fail-closed checks as a radix restore: a
-                        // descriptor that does not describe these bytes, or a
-                        // page that is not the whole prefix, is a miss.
-                        let payload_valid = if let Some(codec) = fill.kv_archive {
-                            usize::try_from(desc.payload_bytes)
-                                .ok()
-                                .is_some_and(|raw_len| archive_valid(kv, raw_len, codec))
-                        } else {
-                            desc.validate_payload(kv.len()).is_ok()
-                        };
-                        if !payload_valid
-                            || desc.token_start != 0
-                            || desc.token_count != token_count
-                        {
-                            return Ok(None);
-                        }
-                        Some((kv, desc))
-                    }
-                    (Some(kv), None) if !kv.is_empty() => return Ok(None),
-                    _ => None,
-                };
-
-                if self
-                    .loaded_memory_cache
-                    .is_some_and(|caps| caps.resident && caps.resident_attention)
-                    && kv_page.is_none()
-                {
-                    return Ok(None);
-                }
-                if let Some((kv, desc)) = kv_page {
-                    let import_started = Instant::now();
-                    match fill.kv_archive {
-                        // CacheGen restores through the device importer, which
-                        // decodes its own archive format.
-                        Some(skippy_cache::KvArchiveCodec::CacheGen) => {
-                            runtime.import_cachegen_kv_page(session_id, desc, kv.as_ref())?;
-                        }
-                        // TurboQuant decodes on the host, a token range at a time,
-                        // into native pages the runtime imports.
-                        Some(skippy_cache::KvArchiveCodec::TurboQuant) => {
-                            runtime.import_turboquant_kv_page(session_id, desc, kv.as_ref())?;
-                        }
-                        None => runtime.import_kv_page(session_id, desc, kv.as_ref())?,
-                    }
-                    kv_import_ms = import_started.elapsed().as_secs_f64() * 1000.0;
-                }
-                let import_started = Instant::now();
-                if recurrent.is_empty() {
-                    runtime.set_session_position(session_id, token_count)?;
-                } else {
-                    runtime.import_recurrent_state_for_token_count(
-                        session_id,
-                        recurrent.as_ref(),
-                        token_count,
-                    )?;
-                }
-                recurrent_import_ms = import_started.elapsed().as_secs_f64() * 1000.0;
-            }
-            _ => return Ok(None),
-        }
-        Ok(Some((kv_import_ms, recurrent_import_ms)))
     }
 }
 

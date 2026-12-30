@@ -10,7 +10,6 @@ pub(super) struct RestoreCandidate<'a> {
 }
 
 pub(super) struct DurableRestoreLookup<'a> {
-    pub(super) started: Instant,
     pub(super) saved_prefill: std::num::NonZeroUsize,
     pub(super) location: &'a skippy_cache::L3Location,
     pub(super) shape: Option<skippy_cache::L3RestoreShape>,
@@ -21,9 +20,7 @@ impl<'a> RestoreCandidate<'a> {
     #[must_use]
     pub(super) fn durable_extension(
         &self,
-        started: Instant,
         radix_tokens: usize,
-        policy: RadixHitPolicy,
         stride_tokens: u64,
     ) -> Option<DurableRestoreLookup<'a>> {
         let location = self.location?;
@@ -31,13 +28,10 @@ impl<'a> RestoreCandidate<'a> {
         let saved_prefill = std::num::NonZeroUsize::new(tokens.checked_sub(radix_tokens)?)?;
         // A small extension still imports the whole checkpoint. Require a
         // full shared stride before pricing it, even during cost-model warmup.
-        if radix_tokens != 0
-            && (policy == RadixHitPolicy::Keep || (saved_prefill.get() as u64) < stride_tokens)
-        {
+        if radix_tokens != 0 && (saved_prefill.get() as u64) < stride_tokens {
             return None;
         }
         Some(DurableRestoreLookup {
-            started,
             saved_prefill,
             location,
             shape: self.shape,
@@ -45,15 +39,22 @@ impl<'a> RestoreCandidate<'a> {
     }
 }
 
-/// Durable metadata resolved before entering a scheduled runtime operation.
-/// A missing location is a completed lookup, not permission to probe again.
+/// One request owns at most one staged payload. A miss never retries disk
+/// work on the scheduler, even if the RAM entry disappears before import.
 pub(crate) struct PreparedExactStateRestore {
+    pub(super) ready: std::cell::Cell<Option<Box<staging::ReadyRestore>>>,
+    load_time: Duration,
+    pub(super) policy: RadixHitPolicy,
     identities: Vec<PrefillKvIdentity>,
     locations: Vec<Option<skippy_cache::L3Location>>,
     shapes: Vec<Option<skippy_cache::L3RestoreShape>>,
 }
 
 impl PreparedExactStateRestore {
+    pub(crate) fn load_ms(&self) -> f64 {
+        self.load_time.as_secs_f64() * 1000.0
+    }
+
     /// The exact identity order paired with these completed durable probes.
     pub(crate) fn identities(&self) -> &[PrefillKvIdentity] {
         &self.identities
@@ -61,12 +62,26 @@ impl PreparedExactStateRestore {
 }
 
 impl KvStageIntegration {
-    /// Locate durable candidates without holding the scheduler's runtime lock.
-    /// Resident eligibility is deliberately checked later, during restore.
+    pub(crate) fn prepare_local_restore(
+        &self,
+        identities: &[PrefillKvIdentity],
+    ) -> PreparedExactStateRestore {
+        self.prepare_restore(identities, false, RadixHitPolicy::ConsiderExtension)
+    }
+
     pub(crate) fn prepare_exact_state_restore(
         &self,
         identities: &[PrefillKvIdentity],
         shared_durable_fallback: bool,
+    ) -> PreparedExactStateRestore {
+        self.prepare_restore(identities, shared_durable_fallback, RadixHitPolicy::Keep)
+    }
+
+    fn prepare_restore(
+        &self,
+        identities: &[PrefillKvIdentity],
+        shared_durable_fallback: bool,
+        policy: RadixHitPolicy,
     ) -> PreparedExactStateRestore {
         let probes: Vec<_> = identities
             .iter()
@@ -102,11 +117,22 @@ impl KvStageIntegration {
             .into_iter()
             .map(|probe| probe.unwrap_or((None, None)))
             .unzip();
-        PreparedExactStateRestore {
+        let mut prepared = PreparedExactStateRestore {
+            ready: Default::default(),
+            load_time: Duration::ZERO,
+            policy,
             identities: identities.to_vec(),
             locations,
             shapes,
+        };
+        if prepared.locations.iter().any(Option::is_some) {
+            let start = Instant::now();
+            prepared
+                .ready
+                .set(self.stage_restore(&prepared).map(Box::new));
+            prepared.load_time = start.elapsed();
         }
+        prepared
     }
 
     pub(super) fn ordered_restore_candidates<'a>(
@@ -151,8 +177,8 @@ impl KvStageIntegration {
                 ))
             })
             .collect::<Vec<_>>();
-        // Never load a candidate shorter than the native fallback. Ties stay
-        // in shared memory. Actual fill still owns descriptor/cost admission.
+        // Never load a candidate shorter than the native fallback. Check again after staging
+        // because another request may have warmed a longer prefix.
         durable.sort_by_key(|(count, _)| std::cmp::Reverse(*count));
         durable
             .into_iter()

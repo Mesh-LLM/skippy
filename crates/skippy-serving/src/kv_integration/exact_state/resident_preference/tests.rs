@@ -117,87 +117,101 @@ fn durable_cost_only_counts_prefill_beyond_the_radix_hit() {
     let (mut kv, identity) = fixture(root.path());
     kv.payload = StagePrefixCachePayload::KvRecurrent;
     spill(&kv, &identity);
-    let prepared = kv.prepare_exact_state_restore(&[identity], false);
+    let prepared = kv.prepare_local_restore(&[identity]);
     let candidate = kv.ordered_restore_candidates(&prepared).pop().unwrap();
-    assert_eq!(
-        candidate
-            .durable_extension(Instant::now(), 0, RadixHitPolicy::Keep, 16)
-            .unwrap()
-            .saved_prefill
-            .get(),
-        8
-    );
     for (matched, expected) in [(0, Some(8)), (6, Some(2)), (7, None), (8, None), (9, None)] {
-        let lookup = candidate.durable_extension(
-            Instant::now(),
-            matched,
-            RadixHitPolicy::for_generation(1, 0),
-            2,
-        );
+        let lookup = candidate.durable_extension(matched, 2);
         assert_eq!(lookup.map(|l| l.saved_prefill.get()), expected);
     }
 }
 
+fn record_ram(kv: &KvStageIntegration, identity: &PrefillKvIdentity, count: usize) {
+    kv.radix
+        .lock()
+        .unwrap()
+        .insert_recurrent(
+            identity.namespace.clone(),
+            &identity.token_ids[..count],
+            32,
+            crate::kv_integration::RadixExactEntry::new(
+                "ram".into(),
+                ExactStatePayload::full_state(vec![9]),
+                ExactStateExtra::default(),
+                false,
+            ),
+        )
+        .unwrap();
+}
+
 #[test]
-fn longer_fill_competes_with_a_radix_hit_and_releases_the_lease() {
-    for (matched, active, queued, busy, expect_read) in [
-        (4, 1, 0, false, true),
-        (4, 2, 0, false, false),
-        (4, 1, 1, false, false),
-        (4, 0, 0, false, false),
-        (8, 1, 0, false, false),
-        (4, 1, 0, true, false),
-    ] {
+fn stage_only_reads_longer_extensions_and_import_never_retries_disk() {
+    for (matched, expected_bytes) in [(4, 272), (8, 0)] {
         let root = tempfile::tempdir().unwrap();
         let (mut kv, identity) = fixture(root.path());
         kv.payload = StagePrefixCachePayload::KvRecurrent;
         spill(&kv, &identity);
-        let prepared = kv.prepare_exact_state_restore(std::slice::from_ref(&identity), false);
+        record_ram(&kv, &identity, matched);
         let l3 = kv.l3.as_ref().unwrap();
-        let key = l3_fill_claim_key(l3, prepared.locations[0].as_ref().unwrap());
-        if busy {
-            kv.inflight_fills.lock().unwrap().insert(key.clone());
-        }
-        let tokens = &identity.token_ids[..matched];
-        kv.radix
-            .lock()
-            .unwrap()
-            .insert_recurrent(
-                identity.namespace.clone(),
-                tokens,
-                32,
-                crate::kv_integration::RadixExactEntry::new(
-                    "ram".into(),
-                    ExactStatePayload::full_state(vec![9]),
-                    ExactStateExtra::default(),
-                    false,
-                ),
-            )
-            .unwrap();
-        // A modelless runtime rejects either import. A skipped fallback would
-        // instead return a miss, and a leaked lease would block eviction.
-        let mut runtime = RuntimeState::new_modelless_for_test(1);
         let before = l3.activity().bytes_read;
+        let prepared = kv.prepare_local_restore(std::slice::from_ref(&identity));
+        assert_eq!(l3.activity().bytes_read - before, expected_bytes);
+        // Either import fails on a modelless runtime. Both must release the
+        // reservation, leave a clean lane and consume no more disk bytes.
+        let mut runtime = RuntimeState::new_modelless_for_test(1);
         assert!(
-            kv.restore_prepared_with_policy(
-                &mut runtime,
-                "target",
-                &prepared,
-                RadixHitPolicy::for_generation(active, queued),
-                None
-            )
-            .is_err()
+            kv.restore_prepared_exact_state(&mut runtime, "target", &prepared, None)
+                .is_err()
         );
-        assert_eq!(l3.activity().bytes_read > before, expect_read);
-        assert_eq!(kv.inflight_fills.lock().unwrap().contains(&key), busy);
+        assert_eq!(l3.activity().bytes_read - before, expected_bytes);
+        assert!(kv.inflight_fills.lock().unwrap().is_empty());
         assert!(
             !kv.radix
                 .lock()
                 .unwrap()
-                .release_recurrent(&identity.namespace, tokens)
+                .release_recurrent(&identity.namespace, &identity.token_ids[..matched])
         );
         assert_eq!(runtime.active_session_count(), 0);
     }
+}
+
+#[test]
+fn abandoned_staged_fill_releases_claim_and_competitor_keeps_ram() {
+    let root = tempfile::tempdir().unwrap();
+    let (mut kv, identity) = fixture(root.path());
+    kv.payload = StagePrefixCachePayload::KvRecurrent;
+    spill(&kv, &identity);
+    record_ram(&kv, &identity, 4);
+    let prepare = || kv.prepare_local_restore(std::slice::from_ref(&identity));
+    let first = prepare();
+    assert_eq!(kv.inflight_fills.lock().unwrap().len(), 1);
+    let other = prepare();
+    let mut runtime = RuntimeState::new_modelless_for_test(1);
+    assert!(
+        kv.restore_prepared_exact_state(&mut runtime, "second", &other, None)
+            .is_err()
+    );
+    assert_eq!(kv.l3.as_ref().unwrap().activity().bytes_read, 272);
+    drop(first);
+    assert!(kv.inflight_fills.lock().unwrap().is_empty());
+    drop(prepare());
+    assert_eq!(kv.l3.as_ref().unwrap().activity().bytes_read, 544);
+}
+
+#[test]
+fn resident_growing_during_fill_supersedes_staged_bytes() {
+    let root = tempfile::tempdir().unwrap();
+    let (kv, identity) = fixture(root.path());
+    spill(&kv, &identity);
+    let prepared = kv.prepare_local_restore(std::slice::from_ref(&identity));
+    assert_eq!(kv.inflight_fills.lock().unwrap().len(), 1);
+    resident(&kv, &identity, 8, 9);
+    let mut runtime = RuntimeState::new_modelless_for_test(1);
+    assert!(
+        kv.restore_prepared_exact_state(&mut runtime, "target", &prepared, None)
+            .unwrap()
+            .is_none()
+    );
+    assert!(kv.inflight_fills.lock().unwrap().is_empty());
 }
 
 #[test]
@@ -228,15 +242,9 @@ fn scheduler() -> IterationScheduler {
 }
 
 #[cfg(unix)]
-fn paused_prefix_link(root: &Path) -> (std::path::PathBuf, Vec<u8>) {
+fn pause_file(directory: &Path) -> (std::path::PathBuf, Vec<u8>) {
     use std::os::unix::ffi::OsStrExt;
-    let namespace = std::fs::read_dir(root.join("prefixes"))
-        .unwrap()
-        .next()
-        .unwrap()
-        .unwrap()
-        .path();
-    let path = std::fs::read_dir(namespace)
+    let path = std::fs::read_dir(directory)
         .unwrap()
         .next()
         .unwrap()
@@ -264,11 +272,11 @@ fn wait_for_lookup_reader(path: &Path) -> std::fs::File {
             Err(error) if error.raw_os_error() == Some(libc::ENXIO) => {
                 assert!(
                     Instant::now() < deadline,
-                    "lookup never opened its disk prefix link"
+                    "lookup never opened its checkpoint file"
                 );
                 std::thread::yield_now();
             }
-            Err(error) => panic!("open paused prefix link: {error}"),
+            Err(error) => panic!("open paused checkpoint file: {error}"),
         }
     }
 }
@@ -276,12 +284,32 @@ fn wait_for_lookup_reader(path: &Path) -> std::fs::File {
 #[test]
 #[cfg(unix)]
 fn stalled_disk_lookup_allows_unrelated_runtime_work_and_rechecks_growing_resident() {
+    check_stalled_read("prefixes");
+}
+
+#[test]
+#[cfg(unix)]
+fn stalled_payload_assembly_does_not_block_the_scheduler() {
+    check_stalled_read("pack-indexes");
+}
+
+#[cfg(unix)]
+fn check_stalled_read(directory: &str) {
     use std::{io::Write as _, sync::mpsc, thread};
     let root = tempfile::tempdir().unwrap();
     let (kv, identity) = fixture(root.path());
     spill(&kv, &identity);
     resident(&kv, &identity, 4, 8);
-    let (path, bytes) = paused_prefix_link(root.path());
+    let mut dir = root.path().join(directory);
+    if directory == "prefixes" {
+        dir = std::fs::read_dir(dir)
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+    }
+    let (path, bytes) = pause_file(&dir);
     let kv = Arc::new(kv);
     let request_kv = Arc::clone(&kv);
     let request_identity = identity.clone();
@@ -298,9 +326,10 @@ fn stalled_disk_lookup_allows_unrelated_runtime_work_and_rechecks_growing_reside
             Ok((prepared, restored.is_none()))
         })
     });
-    // Writer-open succeeds only after locate_longest opens the actual FIFO.
+    // Opening the writer synchronizes with the reader inside lookup or assembly.
     // Keep it empty: the real fs::read remains blocked, not a simulated sleep.
     let mut writer = wait_for_lookup_reader(&path);
+    let claims = kv.inflight_fills.lock().unwrap().len();
     let (progress_tx, progress_rx) = mpsc::channel();
     let progress = thread::spawn(move || {
         let result = scheduler.execute_runtime("unrelated-during-disk-lookup", |runtime| {
@@ -314,6 +343,11 @@ fn stalled_disk_lookup_allows_unrelated_runtime_work_and_rechecks_growing_reside
     drop(writer); // Release the disk reader even when the progress assertion fails.
     let (prepared, resident_won) = lookup.join().unwrap().unwrap();
     progress.join().unwrap();
+    if directory == "pack-indexes" {
+        assert_eq!(claims, 1, "the checkpoint load must already be in flight");
+        assert_eq!(kv.l3.as_ref().unwrap().activity().bytes_read, 272);
+        assert!(kv.inflight_fills.lock().unwrap().is_empty());
+    }
     assert_eq!(
         completed.unwrap().unwrap(),
         0,

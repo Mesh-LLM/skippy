@@ -9,24 +9,6 @@ use skippy_protocol::{BatchConfig, StageConfig, StagePrefillAdmission};
 
 pub const PREFILL_ADMISSION_ENV: &str = "SKIPPY_PREFILL_ADMISSION";
 
-/// A durable upgrade occupies the shared runtime even when another request
-/// already has a warm prefix. Callers without a load signal keep the RAM hit.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum RadixHitPolicy {
-    Keep,
-    ConsiderExtension,
-}
-
-impl RadixHitPolicy {
-    #[must_use]
-    pub(crate) fn for_generation(active: usize, queued: usize) -> Self {
-        match (active, queued) {
-            (1, 0) => Self::ConsiderExtension,
-            _ => Self::Keep,
-        }
-    }
-}
-
 // The internal default stays Serialized: it is what a cache operation without a
 // configured policy (no kv integration, lazy queue entries) assumes. The configured
 // default lives in `StagePrefillAdmission`.
