@@ -617,6 +617,7 @@ if [[ "$LLAMA_STAGE_BUILD_TESTS" == "ON" ]]; then
     skippy-concurrent-sampling
     skippy-selected-logits
     skippy-noalloc-graph-planning
+    skippy-recurrent-copy
     skippy-recurrent-retention
     skippy-renamed-multishard-planning
     skippy-stage-slice-plan
@@ -632,6 +633,7 @@ if [[ "$LLAMA_STAGE_FULL_REPLAY" == "ON" ]]; then
     test-skippy-kv-cells-contiguous
     test-skippy-kv-page-export
     test-skippy-kv-rows-aligned
+    test-skippy-afmoe-cuda-kv-rows
     test-skippy-kv-place-together
     test-skippy-kv-release-compact
     test-skippy-task-pool

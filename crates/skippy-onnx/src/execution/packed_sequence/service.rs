@@ -23,8 +23,8 @@ use super::{
     compile::Generated,
 };
 use crate::ane_scheduler::{
-    AneAssignment, AneCostUnits, AneGrant, AneModelKey, AnePriority, AneRequest, AneScheduler,
-    AneWorkload,
+    AneAssignment, AneCostUnits, AneGrant, AneModelKey, AneRequest, AneScheduler, AneWorkload,
+    FallbackPolicy,
 };
 use crate::execution::{
     Device, SessionOptions,
@@ -297,15 +297,9 @@ impl Worker {
             return Ok(Outcome::Fallback(features));
         }
         let ane_grant = if let Some(scheduler) = &self.ane_scheduler {
-            let request = AneRequest {
-                model: self.model_key,
-                workload: AneWorkload::PackedSequence,
-                priority: AnePriority::Normal,
-                units: AneCostUnits::new(5.0).unwrap_or(AneCostUnits::ONE),
-                exclusive_model: true,
-                can_fallback_cpu: true,
-                resident_warm: true,
-            };
+            let request = AneRequest::new(self.model_key, AneWorkload::PackedSequence)
+                .with_units(AneCostUnits::new(5.0).unwrap_or(AneCostUnits::ONE))
+                .with_fallback_policy(FallbackPolicy::CpuFallback);
             match scheduler.try_schedule_sync(request) {
                 Ok(Some(AneAssignment::Ane(mut grant))) => {
                     grant.defer_observation();
@@ -1133,7 +1127,7 @@ mod tests {
     #[test]
     fn saturated_ane_scheduler_routes_packed_sequence_worker_to_fallback() -> Result<()> {
         use crate::ane_scheduler::{
-            AneLimits, AneSchedulerConfig, AneSlots, ContentionCap, FallbackWait,
+            AneLimits, AnePriority, AneSchedulerConfig, AneSlots, ContentionCap, FallbackWait,
             LatencyBoundedAnePolicy, LatencyBoundedParams, MaxWait,
         };
         use std::num::{NonZeroU32, NonZeroUsize};
@@ -1148,18 +1142,17 @@ mod tests {
                 contention_cap: ContentionCap::from_millis(NonZeroU32::new(50).unwrap()),
                 max_wait: MaxWait::DEFAULT,
                 fallback_wait: FallbackWait::IMMEDIATE,
+                ..LatencyBoundedParams::default()
             })),
             ..AneSchedulerConfig::default()
         });
-        let occupied = scheduler.try_schedule_sync(AneRequest {
-            model: AneModelKey::from_name("other-model"),
-            workload: AneWorkload::CoreMlGraph,
-            priority: AnePriority::Interactive,
-            units: AneCostUnits::ONE,
-            exclusive_model: true,
-            can_fallback_cpu: false,
-            resident_warm: true,
-        });
+        let occupied = scheduler.try_schedule_sync(
+            AneRequest::new(
+                AneModelKey::from_name("other-model"),
+                AneWorkload::CoreMlGraph,
+            )
+            .with_priority(AnePriority::Interactive),
+        );
         assert!(matches!(occupied, Ok(Some(AneAssignment::Ane(_)))));
 
         let (send, jobs) = mpsc::sync_channel::<Request>(1);

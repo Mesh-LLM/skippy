@@ -115,10 +115,10 @@ index 0b81fe43..50b5850d 100644
  
      impl DeterministicRng {
 diff --git a/crates/skippy-runtime/src/dflash.rs b/crates/skippy-runtime/src/dflash.rs
-index 66836975..bdb00277 100644
+index a8cb68f7..a378e568 100644
 --- a/crates/skippy-runtime/src/dflash.rs
 +++ b/crates/skippy-runtime/src/dflash.rs
-@@ -466,8 +466,13 @@ impl DFlashDraft {
+@@ -614,8 +614,13 @@ impl DFlashDraft {
          }
          let layers = self.feature_layers(first_row, positions.len(), remote)?;
          let n_embd = self.n_embd_target;
@@ -134,7 +134,7 @@ index 66836975..bdb00277 100644
          })
      }
  
-@@ -550,18 +555,20 @@ impl DFlashDraft {
+@@ -757,18 +762,20 @@ impl DFlashDraft {
              return ane.ingest(seq_id, features, positions);
          }
          let row_len = features.len() / positions.len();
@@ -162,7 +162,7 @@ index 66836975..bdb00277 100644
      ) -> Result<()> {
          let ctx = self
              .native_ctx
-@@ -570,8 +577,7 @@ impl DFlashDraft {
+@@ -777,8 +784,7 @@ impl DFlashDraft {
              self.batch.clear();
              let chunk_row = chunk_index * self.n_ubatch;
              for (offset, &position) in chunk.iter().enumerate() {
@@ -172,7 +172,7 @@ index 66836975..bdb00277 100644
              }
              let rc = unsafe { (self.api.decode)(ctx.as_ptr(), self.batch.as_raw(self.mrope)) };
              if rc != 0 {
-@@ -933,6 +939,11 @@ fn draft_context_params(
+@@ -1038,6 +1044,11 @@ fn draft_context_params(
      let block_headroom = MAX_BLOCK_SIZE as u32;
      params.n_ctx = target_n_ctx.saturating_add(block_headroom.saturating_mul(lanes as u32));
      (params.n_batch, params.n_ubatch) = draft_batch_sizes(target_n_batch, target_n_ubatch);
@@ -184,32 +184,81 @@ index 66836975..bdb00277 100644
      params.n_seq_max = lanes as u32;
      // A quantized V cache turns on flash attention under `Auto`; the native
      // context refuses to initialize when the backend cannot provide it.
-@@ -1021,6 +1032,8 @@ pub(crate) struct DFlashSessionLink {
-     /// Hold back the next decode's feature rows until the next proposal.
-     defer_next_ingest: bool,
+@@ -1136,6 +1147,8 @@ pub(crate) struct DFlashSessionLink {
+     capture_state: DFlashCaptureState,
      pending: Option<PendingIngest>,
+     last_known_generation: Option<BackendLaneGeneration>,
 +    // Requested start, length and rows outside the draft window.
 +    local_prefix: Option<(usize, usize, usize)>,
  }
  
  impl DFlashSessionLink {
-@@ -1042,6 +1055,7 @@ impl DFlashSessionLink {
-             stats: DFlashDraftStats::default(),
-             defer_next_ingest: false,
+@@ -1169,6 +1182,7 @@ impl DFlashSessionLink {
+             capture_state: DFlashCaptureState::Active,
              pending: None,
+             last_known_generation,
 +            local_prefix: None,
          })
      }
  
-@@ -1057,6 +1071,7 @@ impl DFlashSessionLink {
-             stats: DFlashDraftStats::default(),
+@@ -1191,6 +1205,7 @@ impl DFlashSessionLink {
              defer_next_ingest: false,
+             capture_state: DFlashCaptureState::Active,
              pending: None,
 +            local_prefix: None,
+             last_known_generation: None,
          }
      }
- 
-@@ -1316,6 +1331,28 @@ impl StageSession {
+@@ -1203,6 +1218,7 @@ impl DFlashSessionLink {
+             | TurnBoundaryKind::HealthReset
+             | TurnBoundaryKind::OffPrimaryReset => {
+                 self.pending = None;
++                self.local_prefix = None;
+                 self.defer_next_ingest = false;
+             }
+             TurnBoundaryKind::Prefill
+@@ -1307,7 +1323,29 @@ impl DFlashSessionLink {
+             self.bump_generation();
+             return;
+         };
+-        let start = end - count;
++        let mut start = end - count;
++        let mut rows = rows;
++        if let Some((expected, offered, skip)) = self.local_prefix.take()
++            && phase == TargetPhase::Prefill
++            && remote.is_none()
++            && self.input_layer.is_none()
++            && !defer
++            && offered == span_count
++            && start == expected as u64
++            && skip > 0
++            && skip < span_count
++            && let DecodedRows::Trailing { first_row, count } = &mut rows
++        {
++            *first_row += skip;
++            *count -= skip;
++            start += skip as u64;
++            self.with_draft(|draft, seq_id| draft.clear(seq_id));
++            self.refresh_ane_generation();
++            self.context.restarted_at(start);
++            if std::env::var_os("GI_SUFFIX_TRACE").is_some() {
++                eprintln!("SUFFIX31,{expected},{offered},{skip},{start},{end}");
++            }
++        }
+         let truncate_from = match self.context.plan_ingest(start, end) {
+             IngestPlan::Ingest { truncate_from } => truncate_from,
+             IngestPlan::Skip => {
+@@ -1377,6 +1415,9 @@ impl DFlashSessionLink {
+             injected
+         });
+         self.refresh_ane_generation();
++        if phase == TargetPhase::Prefill && std::env::var_os("GI_SUFFIX_TRACE").is_some() {
++            eprintln!("PACK31,{start},{end},{}", started.elapsed().as_nanos());
++        }
+         if phase == TargetPhase::Decode {
+             self.record_ingest(started);
+         }
+@@ -1811,6 +1852,28 @@ impl StageSession {
          self.dflash.as_ref().map(|link| link.stats)
      }
  
@@ -238,48 +287,8 @@ index 66836975..bdb00277 100644
      /// Feeds the target features of this session's rows in the last prefill
      /// chunk to the draft. Their injection is not counted as draft time.
      pub(crate) fn dflash_after_prefill(&mut self, rows: DecodedRows<'_>) {
-@@ -1366,7 +1403,28 @@ impl StageSession {
-             link.context.lose(count);
-             return;
-         };
--        let start = end - count;
-+        let mut start = end - count;
-+        let mut rows = rows;
-+        if let Some((expected, offered, skip)) = link.local_prefix.take()
-+            && phase == TargetPhase::Prefill
-+            && remote.is_none()
-+            && link.input_layer.is_none()
-+            && !defer
-+            && offered == span_count
-+            && start == expected as u64
-+            && skip > 0
-+            && skip < span_count
-+            && let DecodedRows::Trailing { first_row, count } = &mut rows
-+        {
-+            *first_row += skip;
-+            *count -= skip;
-+            start += skip as u64;
-+            link.with_draft(|draft, seq_id| draft.clear(seq_id));
-+            link.context.restarted_at(start);
-+            if std::env::var_os("GI_SUFFIX_TRACE").is_some() {
-+                eprintln!("SUFFIX31,{expected},{offered},{skip},{start},{end}");
-+            }
-+        }
-         let truncate_from = match link.context.plan_ingest(start, end) {
-             IngestPlan::Ingest { truncate_from } => truncate_from,
-             IngestPlan::Skip => return,
-@@ -1424,6 +1482,9 @@ impl StageSession {
-             }
-             injected
-         });
-+        if phase == TargetPhase::Prefill && std::env::var_os("GI_SUFFIX_TRACE").is_some() {
-+            eprintln!("PACK31,{start},{end},{}", started.elapsed().as_nanos());
-+        }
-         if phase == TargetPhase::Decode {
-             link.record_ingest(started);
-         }
 diff --git a/crates/skippy-runtime/src/dflash/draft_batch.rs b/crates/skippy-runtime/src/dflash/draft_batch.rs
-index e02b7d23..ec8ed6c0 100644
+index a47186b7..6d975992 100644
 --- a/crates/skippy-runtime/src/dflash/draft_batch.rs
 +++ b/crates/skippy-runtime/src/dflash/draft_batch.rs
 @@ -40,6 +40,32 @@ impl DraftBatch {
@@ -315,7 +324,7 @@ index e02b7d23..ec8ed6c0 100644
      /// Appends one target-feature row. `features` must be the full encoder
      /// input width (every extracted target layer, concatenated).
      pub(crate) fn push_features(
-@@ -140,6 +166,52 @@ fn finite_feature(value: f32) -> f32 {
+@@ -164,6 +190,52 @@ fn finite_feature(value: f32) -> f32 {
  mod tests {
      use super::*;
  
@@ -369,10 +378,10 @@ index e02b7d23..ec8ed6c0 100644
      fn feature_rows_concatenate_layers_in_extraction_order() {
          let layer_a = [1.0, 2.0, 3.0, 4.0];
 diff --git a/crates/skippy-serving/src/frontend/generation/draft_runner.rs b/crates/skippy-serving/src/frontend/generation/draft_runner.rs
-index 22615615..8066417d 100644
+index fc5c27b0..12bd346c 100644
 --- a/crates/skippy-serving/src/frontend/generation/draft_runner.rs
 +++ b/crates/skippy-serving/src/frontend/generation/draft_runner.rs
-@@ -306,11 +306,18 @@ fn attach_planned_dflash_draft(
+@@ -320,11 +320,18 @@ fn attach_planned_dflash_draft(
          device: speculative.draft_device.clone(),
      };
      let mut runtime = lock_runtime(runtime);
@@ -395,10 +404,10 @@ index 22615615..8066417d 100644
  
  pub(in crate::frontend) fn draft_runtime_config(
 diff --git a/crates/skippy-serving/src/frontend/iteration_scheduler.rs b/crates/skippy-serving/src/frontend/iteration_scheduler.rs
-index 2e302cff..e144e880 100644
+index c9902031..48b93f5f 100644
 --- a/crates/skippy-serving/src/frontend/iteration_scheduler.rs
 +++ b/crates/skippy-serving/src/frontend/iteration_scheduler.rs
-@@ -70,7 +70,24 @@ use std::sync::{Arc, Condvar, Mutex};
+@@ -76,7 +76,24 @@ use std::sync::{Arc, Condvar, Mutex};
  use std::thread::{self, JoinHandle};
  use std::time::{Duration, Instant};
  
@@ -423,8 +432,8 @@ index 2e302cff..e144e880 100644
 +
  const CANCELLATION_POLL_INTERVAL: Duration = Duration::from_millis(10);
  const MIN_COMMAND_QUEUE_CAPACITY: usize = 8;
- const MAX_COMMANDS_PER_TURN: usize = 64;
-@@ -2443,7 +2460,7 @@ fn build_scheduler_config(
+ const MAX_SPECULATIVE_PASSES: usize = 4;
+@@ -3179,7 +3196,7 @@ fn build_scheduler_config(
  ) -> SchedulerConfig {
      let max_tokens_per_iteration = usize::try_from(n_batch.unwrap_or(2048))
          .unwrap_or(MAX_NATIVE_ITERATION_TOKENS)
@@ -455,10 +464,10 @@ index 9ebb16ab..e16ab1d2 100644
          return Err(InferenceError::invalid_request(format!(
              "scheduler iteration exceeds the {token_limit}-token configured iteration limit"
 diff --git a/crates/skippy-serving/src/frontend/iteration_scheduler/direct_execution.rs b/crates/skippy-serving/src/frontend/iteration_scheduler/direct_execution.rs
-index c1897b4d..787f02c6 100644
+index a013b5f9..a59ccefe 100644
 --- a/crates/skippy-serving/src/frontend/iteration_scheduler/direct_execution.rs
 +++ b/crates/skippy-serving/src/frontend/iteration_scheduler/direct_execution.rs
-@@ -128,7 +128,54 @@ impl SchedulerWorker {
+@@ -136,7 +136,54 @@ impl SchedulerWorker {
              .map(|(request, _)| request.enqueued_at.elapsed().as_secs_f64() * 1_000.0)
              .collect();
          let step_started = Instant::now();
@@ -513,7 +522,7 @@ index c1897b4d..787f02c6 100644
          let step_elapsed = step_started.elapsed();
          let hold = hold_started.elapsed();
          let eog_flags = match &result {
-@@ -354,6 +401,52 @@ pub(super) fn drop_inactive(queue: &mut VecDeque<DirectIteration>) {
+@@ -362,6 +409,52 @@ pub(super) fn drop_inactive(queue: &mut VecDeque<DirectIteration>) {
          .collect();
  }
  
@@ -680,10 +689,10 @@ index 21efb873..f1536391 100644
              let should_sample = sample_last && tail.is_empty();
              let remaining_prompt_tokens = prompt
 diff --git a/crates/skippy-serving/src/kv_integration/config.rs b/crates/skippy-serving/src/kv_integration/config.rs
-index 20dc6ab6..0cc5c989 100644
+index 5e040954..9dd4420d 100644
 --- a/crates/skippy-serving/src/kv_integration/config.rs
 +++ b/crates/skippy-serving/src/kv_integration/config.rs
-@@ -1099,7 +1099,12 @@ fn shared_checkpoint_align(config: &StageConfig) -> NonZeroU64 {
+@@ -1098,7 +1098,12 @@ fn shared_checkpoint_align(config: &StageConfig) -> NonZeroU64 {
          CheckpointAlign::Microbatch => NonZeroU64::new(u64::from(
              config
                  .n_ubatch
@@ -698,10 +707,10 @@ index 20dc6ab6..0cc5c989 100644
          .unwrap_or(NonZeroU64::MIN),
      }
 diff --git a/crates/skippy-serving/src/runtime_state.rs b/crates/skippy-serving/src/runtime_state.rs
-index 2d7279d3..e9b92818 100644
+index 6d1b6a07..9a613ba7 100644
 --- a/crates/skippy-serving/src/runtime_state.rs
 +++ b/crates/skippy-serving/src/runtime_state.rs
-@@ -81,6 +81,7 @@ pub struct RuntimeState {
+@@ -84,6 +84,7 @@ pub struct RuntimeState {
      /// "all execution lanes are busy" errors long before the runtime
      /// has actually run out of capacity.
      free_lane_indices: Vec<usize>,
@@ -709,7 +718,7 @@ index 2d7279d3..e9b92818 100644
      sessions: BTreeMap<String, RuntimeLaneSession>,
      idle_sessions: Vec<RuntimeLaneSession>,
      /// Upper bound on `idle_sessions.len()`, from `model_fit.cache_idle_slots`.
-@@ -337,6 +338,7 @@ impl RuntimeState {
+@@ -367,6 +368,7 @@ impl RuntimeState {
              context_capacity: ContextCapacity::modelless(ctx_size),
              next_lane_index: 0,
              free_lane_indices: Vec::new(),
@@ -717,7 +726,7 @@ index 2d7279d3..e9b92818 100644
              sessions: BTreeMap::new(),
              idle_sessions: Vec::new(),
              max_idle_sessions: None,
-@@ -516,6 +518,7 @@ fn runtime_from_loaded_model(
+@@ -546,6 +548,7 @@ fn runtime_from_loaded_model(
          context_capacity,
          next_lane_index: 0,
          free_lane_indices: Vec::new(),
@@ -726,10 +735,10 @@ index 2d7279d3..e9b92818 100644
          idle_sessions: Vec::new(),
          max_idle_sessions: max_idle_sessions_from_stage_config(config),
 diff --git a/crates/skippy-serving/src/runtime_state/frame_operations.rs b/crates/skippy-serving/src/runtime_state/frame_operations.rs
-index be5c6811..15c26bcc 100644
+index 608c02ca..12794ab4 100644
 --- a/crates/skippy-serving/src/runtime_state/frame_operations.rs
 +++ b/crates/skippy-serving/src/runtime_state/frame_operations.rs
-@@ -583,6 +583,26 @@ impl RuntimeState {
+@@ -674,6 +674,26 @@ impl RuntimeState {
          }
      }
  

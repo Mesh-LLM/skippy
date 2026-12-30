@@ -4,11 +4,12 @@ use crate::runtime_state::RuntimeState;
 
 pub(super) struct PublicFrontendLaunch {
     pub config: StageConfig,
+    pub topology: Option<skippy_protocol::StageTopology>,
     pub runtime: Arc<Mutex<RuntimeState>>,
     pub iteration_scheduler: IterationScheduler,
     pub telemetry: Telemetry,
-    pub prediction_returns: Arc<PredictionReturnHub>,
-    pub shutdown_requested: Arc<AtomicBool>,
+    pub prediction_returns: Option<Arc<PredictionReturnHub>>,
+    pub shutdown_requested: ShutdownWatch,
     pub openai: Option<super::super::EmbeddedOpenAiStageOptions>,
     pub continuous_batching: bool,
     pub native_mtp_enabled: bool,
@@ -23,6 +24,7 @@ pub(super) struct PublicFrontendLaunch {
 pub(super) fn start(launch: PublicFrontendLaunch) -> Result<Option<EmbeddedFrontendTask>> {
     let PublicFrontendLaunch {
         config,
+        topology,
         runtime,
         iteration_scheduler,
         telemetry,
@@ -47,12 +49,15 @@ pub(super) fn start(launch: PublicFrontendLaunch) -> Result<Option<EmbeddedFront
         let openai_runtime = runtime.clone();
         let openai_iteration_scheduler = iteration_scheduler.clone();
         let openai_telemetry = telemetry.clone();
-        let openai_prediction_returns = prediction_returns.clone();
+        let openai_prediction_returns = prediction_returns
+            .ok_or_else(|| anyhow!("driver stage requires a prediction return hub"))?;
+        let mut shutdown_requested = shutdown_requested;
         frontend_task = Some(EmbeddedFrontendTask(Some(tokio::spawn(async move {
             frontend::serve_embedded_openai_with_scheduler(
                 EmbeddedOpenAiArgs {
                     bind_addr: openai_options.bind_addr,
                     config: openai_config,
+                    topology,
                     runtime: openai_runtime,
                     model_id: openai_options.model_id,
                     default_max_tokens: openai_options.default_max_tokens,
@@ -101,7 +106,7 @@ pub(super) fn start(launch: PublicFrontendLaunch) -> Result<Option<EmbeddedFront
                     l3_manager,
                 },
                 openai_iteration_scheduler,
-                wait_for_shutdown(shutdown_requested),
+                async move { shutdown_requested.wait().await },
             )
             .await
         }))));

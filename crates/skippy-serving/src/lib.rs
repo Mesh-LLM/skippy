@@ -16,6 +16,7 @@ mod grammar_bounds;
 pub mod kv_integration;
 pub mod kv_proto;
 mod listener;
+pub mod local_execution;
 #[doc(hidden)]
 pub mod local_stream_link;
 pub mod readiness;
@@ -55,6 +56,7 @@ pub mod thinking_probe;
 pub mod tokenizer;
 
 // Re-export key types for consumers
+pub use crate::runtime_state::draft_batch::RuntimeDraftRequest;
 pub use embedded::{
     EmbeddedRuntimeOptions, EmbeddedRuntimeStatus, EmbeddedServerHandle, EmbeddedServerStatus,
     EmbeddedState, SkippyRuntimeHandle, start_binary_stage, start_binary_stage_with_sessions,
@@ -72,8 +74,8 @@ pub use frontend::{
     InferenceGuardrailsTarget, LayaSystemOneBackend, LinearProposal, LinearProposalDiscardReason,
     LinearProposalDisposition, LinearProposalIngress, LinearProposalQuery, LinearProposalReceipt,
     LinearProposalSourceOutcome, LinearProposalSourceResponse, LinearProposalSourceTelemetry,
-    NativeMtpProposalConfig, NgramExtensionConfig, NgramProposalConfig, NgramProposerKind,
-    OpaqueProposalDecisionId, PreviousRequestDefaults, SpeculativeDecodeConfig,
+    NativeMtpDraftAttachFailed, NativeMtpProposalConfig, NgramExtensionConfig, NgramProposalConfig,
+    NgramProposerKind, OpaqueProposalDecisionId, PreviousRequestDefaults, SpeculativeDecodeConfig,
     SpeechRecognitionBackend, SpeechTranscriber, StageShutdown, VerifyWindowConfig,
     capture_live_request_defaults, embedded_openai_backend, replace_live_request_defaults,
     restore_live_request_defaults,
@@ -83,4 +85,8 @@ pub use frontend::{RegisteredRequestDefaultsProbe, register_request_defaults_pro
 #[doc(hidden)]
 pub use local_stream_link::{LocalPressurePublisher, LocalPressureSubscriber, LocalStreamLink};
 pub use skippy_protocol::StageConfig;
+pub use skippy_runtime::{
+    AttachedDFlashProposer, DraftBatchOutput, DraftBatchRequest, DraftKind, DraftProposal,
+    DraftProposer,
+};
 pub use tokenizer::{MAX_TOKENIZE_TOKENS, TokenizerCapability, TokenizerCapabilityError};

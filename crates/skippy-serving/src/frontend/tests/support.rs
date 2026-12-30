@@ -1,6 +1,24 @@
 use super::*;
 use skippy_inference_api::chat::ChatCompletionRequest;
 
+pub(in crate::frontend) fn split_cancellation_peer() -> (std::net::TcpListener, StageConfig) {
+    use std::net::TcpListener;
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock downstream");
+    let config = StageConfig {
+        stage_id: "stage-0".to_string(),
+        stage_index: 0,
+        bind_addr: "127.0.0.1:0".to_string(),
+        downstream: Some(PeerConfig {
+            persistent_lane_marker: true,
+            stage_id: "stage-1".to_string(),
+            stage_index: 1,
+            endpoint: listener.local_addr().unwrap().to_string(),
+        }),
+        ..StageConfig::default()
+    };
+    (listener, config)
+}
+
 pub(super) fn prefix_cache_test_config() -> StageConfig {
     StageConfig {
         run_id: "run".to_string(),
@@ -176,6 +194,9 @@ pub(super) fn local_openai_backend(
         linear_proposal_ingress: None,
         kv: None,
         iteration_scheduler,
+        speculative_block_policy: Arc::new(Mutex::new(
+            skippy_scheduler::SpeculativeBlockPolicy::new(),
+        )),
         decision_calibration: None,
     })
 }

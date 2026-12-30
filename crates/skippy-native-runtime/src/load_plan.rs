@@ -1,7 +1,7 @@
-use crate::InstalledNativeRuntime;
+use crate::{CandidateRejection, InstalledNativeRuntime, detected_cpu_features};
 use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::{collections::BTreeSet, path::PathBuf};
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct NativeRuntimeLoadPlan {
@@ -12,13 +12,32 @@ pub struct NativeRuntimeLoadPlan {
 }
 
 impl InstalledNativeRuntime {
+    /// The libraries to load on this machine, in order, with those of the CPU
+    /// variant it can run in place of the ones they replace.
     pub fn load_plan(&self) -> Result<NativeRuntimeLoadPlan> {
-        let libraries = self
-            .manifest
-            .runtime
+        self.load_plan_for(detected_cpu_features().as_ref())
+    }
+
+    pub(crate) fn load_plan_for(
+        &self,
+        cpu_features: Option<&BTreeSet<String>>,
+    ) -> Result<NativeRuntimeLoadPlan> {
+        let runtime = &self.manifest.runtime;
+        let variant = match runtime.platform.cpu_variant(cpu_features) {
+            Ok(variant) => variant,
+            Err(missing) => bail!(
+                "native runtime {}: {}",
+                self.native_runtime_id,
+                CandidateRejection::CpuFeaturesMissing { missing }
+            ),
+        };
+        let libraries = runtime
             .libraries
             .iter()
-            .map(|path| self.path.join(path))
+            .map(|listed| {
+                let replacement = variant.and_then(|variant| variant.libraries.get(listed));
+                self.path.join(replacement.unwrap_or(listed))
+            })
             .collect::<Vec<_>>();
         if libraries.is_empty() {
             bail!(
