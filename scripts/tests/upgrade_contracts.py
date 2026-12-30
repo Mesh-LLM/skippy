@@ -129,6 +129,13 @@ class Repair(unittest.TestCase):
             write_native_recipe(root)
             self.assertNotEqual(read_json(root / "crates/skippy-api/src/native-recipe.json")["patch_queue_sha256"], before)
 
+    def test_recorded_recipe_matches_the_patch_queue(self):
+        # The crates.io package has no patch queue to recompute it from.
+        from lib.native_recipe import RECIPE, native_recipe
+        self.assertEqual(
+            read_json(ROOT / RECIPE), native_recipe(ROOT),
+            f"{RECIPE} is out of date, run: PYTHONPATH=scripts python3 -m lib.native_recipe")
+
     def test_agent_recipe_update_is_discarded_before_controller_recomputes_identity(self):
         from lib.native_recipe import write_native_recipe
         for existing in (False, True):

@@ -40,7 +40,7 @@ fn bundled_recipe(crate_dir: &std::path::Path) -> (String, String) {
 
 fn series_patches(patch_dir: &Path, subdir: &str) -> Vec<(String, PathBuf)> {
     // Keep this series validation and ordering contract in lockstep with
-    // scripts/lib/upgrade_selection.py::write_native_recipe. Together they
+    // scripts/lib/native_recipe.py::native_recipe. Together they
     // define the v2 patch_queue_sha256 consumed below.
     let directory = patch_dir.join(subdir);
     if !directory.exists() {
