@@ -233,6 +233,11 @@ impl<'a> SchemaCheck<'a> {
             .as_str()
             .filter(|reference| reference.starts_with("#/"))
             .ok_or_else(|| place.invalid("$ref must point inside this schema (#/...)"))?;
+        if has_escape(reference) {
+            return Err(place.invalid(&format!(
+                "cannot follow the escape in $ref {reference:?}; rename its target"
+            )));
+        }
         match self.references.get(reference) {
             // The target contains this reference. The generated value ends the
             // recursion, not the schema.
@@ -293,7 +298,7 @@ impl<'a> SchemaCheck<'a> {
         Ok(())
     }
 
-    /// Follows a pointer as the converter does, without decoding escapes.
+    /// Follows a pointer as the converter does, name by name as written.
     fn resolve(&self, reference: &str) -> Option<&'a Value> {
         reference
             .split('/')
@@ -597,6 +602,17 @@ fn rule_name(name: &str) -> String {
     rule
 }
 
+/// Whether a reference spells a character as `~0` or `~1`, as a JSON pointer
+/// does, or as `%` and two hex digits, as a URI does. The converter would look
+/// for a member with that spelling as its name.
+fn has_escape(reference: &str) -> bool {
+    let bytes = reference.as_bytes();
+    bytes.windows(2).any(|pair| matches!(pair, b"~0" | b"~1"))
+        || bytes.windows(3).any(|part| {
+            part[0] == b'%' && part[1].is_ascii_hexdigit() && part[2].is_ascii_hexdigit()
+        })
+}
+
 fn fingerprint(rule: &str) -> u64 {
     let mut hasher = DefaultHasher::new();
     rule.hash(&mut hasher);
@@ -858,6 +874,31 @@ mod tests {
         let constrained = json!({"type":"array","items":{"$ref":"#/$defs/A","pattern":"^a$"},
             "$defs":{"A":{"type":"string"}}});
         assert!(message(strict(&constrained)).contains("pattern"));
+    }
+
+    #[test]
+    fn refuses_a_reference_with_an_escape() {
+        let text = json!({"type":"string"});
+        let number = json!({"type":"integer"});
+        for (written, name) in [
+            ("a~1b", "a/b"),
+            ("a~0b", "a~b"),
+            ("a%20b", "a b"),
+            ("%C3%84", "Ä"),
+        ] {
+            for definitions in [
+                json!({name:text,written:number}),
+                json!({written:number}),
+                json!({name:text}),
+            ] {
+                let schema = json!({"$ref":format!("#/$defs/{written}"),"$defs":definitions});
+                let refused = message(strict(&schema));
+                assert!(refused.contains("escape in $ref"), "{schema}: {refused}");
+            }
+        }
+        for name in ["a~b", "a~", "50%", "5%x", "Ä"] {
+            strict(&referencing(&json!({name:text}))).unwrap();
+        }
     }
 
     #[test]
