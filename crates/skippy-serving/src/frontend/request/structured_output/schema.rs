@@ -147,9 +147,10 @@ impl<'a> SchemaCheck<'a> {
         place: &Place,
         depth: usize,
     ) -> InferenceResult<usize> {
-        if let [kind] = kinds {
+        if let Some(Value::String(kind)) = object.get("type") {
             return self.structure_of(object, kind, place, depth);
         }
+        // The converter numbers the types of a list, also when it lists one.
         self.spend(kinds.len(), place)?;
         let mut height = 0;
         for (index, kind) in kinds.iter().enumerate() {
@@ -945,6 +946,30 @@ mod tests {
                 "properties":{"item":text}},"Order_1_item":text}),
         ] {
             assert!(strict(&referencing(&definitions)).is_err(), "{definitions}");
+        }
+    }
+
+    #[test]
+    fn numbers_the_rule_of_a_type_in_a_list_of_one() {
+        let text = json!({"type":"string"});
+        let order =
+            json!({"type":["object"],"additionalProperties":false,"properties":{"item":text}});
+        let list = json!({"type":["array"],"items":text});
+        for (schema, name) in [
+            (&order, "Order_0"),
+            (&order, "Order_0_item"),
+            (&order, "Order_0_item_kv"),
+            (&list, "Order_0_item"),
+        ] {
+            let definitions = json!({"Order":schema,name:text});
+            let refused = message(strict(&referencing(&definitions)));
+            assert!(
+                refused.contains("share the grammar rule"),
+                "{name}: {refused}"
+            );
+        }
+        for schema in [&order, &list] {
+            strict(&referencing(&json!({"Order":schema,"Order_item":text}))).unwrap();
         }
     }
 
