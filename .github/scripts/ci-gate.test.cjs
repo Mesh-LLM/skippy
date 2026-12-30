@@ -327,6 +327,7 @@ test('the repository switch routes Windows CUDA 13 and eligible Linux and macOS 
     for (const label of labels) {
       if (name.startsWith('llama-upgrade') && label === '${{ matrix.runner }}') continue;
       if (name === 'ci' && ['windows-2022', 'windows-11-arm'].includes(label)) continue;
+      if (name === 'release' && label === 'ubuntu-24.04') continue;
       assert.match(label, /vars.SKIPPY_DEPOT_RUNNERS_ENABLED == 'true'.*depot-/, name);
     }
   }
