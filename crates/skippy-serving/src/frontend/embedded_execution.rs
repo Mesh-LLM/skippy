@@ -375,7 +375,11 @@ impl StageOpenAiBackend {
         }
         let wait_timer = PhaseTimer::start();
         let reply = if require_direct_return {
-            receive_direct_prediction_return(request.prediction_return.as_ref(), expected_reply)?
+            receive_direct_prediction_return(
+                request.prediction_return.as_ref(),
+                expected_reply,
+                request.cancellation,
+            )?
         } else {
             receive_embedded_stage_reply(
                 downstream,
@@ -418,18 +422,37 @@ impl StageOpenAiBackend {
 fn receive_direct_prediction_return(
     prediction_return: Option<&PredictionReturnReceiver>,
     expected_reply: WireReplyKind,
+    cancellation: Option<&CancellationToken>,
 ) -> InferenceResult<StageReply> {
     let prediction_return = prediction_return.ok_or_else(|| {
         InferenceError::backend("direct prediction return was required but is not configured")
     })?;
-    prediction_return
-        .recv_expected_timeout(expected_reply, stage_reply_timeout())
-        .map_err(openai_backend_error)?
-        .ok_or_else(|| {
-            InferenceError::backend(format!(
+    let started = Instant::now();
+    let timeout = stage_reply_timeout();
+    loop {
+        if cancellation.is_some_and(CancellationToken::is_cancelled) {
+            return Err(InferenceError::cancelled(
+                "request cancelled while waiting for a stage reply",
+            ));
+        }
+        let remaining = timeout.saturating_sub(started.elapsed());
+        if remaining.is_zero() {
+            return Err(InferenceError::backend(format!(
                 "timed out waiting for {expected_reply:?} reply from direct prediction return"
-            ))
-        })
+            )));
+        }
+        let wait = if cancellation.is_some() {
+            remaining.min(DIRECT_RETURN_FALLBACK_POLL)
+        } else {
+            remaining
+        };
+        if let Some(reply) = prediction_return
+            .recv_expected_timeout(expected_reply, wait)
+            .map_err(openai_backend_error)?
+        {
+            return Ok(reply);
+        }
+    }
 }
 
 pub(crate) fn receive_embedded_stage_reply(
@@ -1049,6 +1072,33 @@ mod tests {
             "direct return wake took {max_wake_ms:.2}ms with a {}ms fallback poll; reply wait is polling, not event-driven",
             WIDE_FALLBACK_POLL.as_millis()
         );
+    }
+
+    #[test]
+    fn cancellation_interrupts_a_silent_direct_prediction_return() {
+        let hub = Arc::new(PredictionReturnHub::default());
+        let receiver = hub.register(91, 93).unwrap();
+        let cancellation = CancellationToken::new();
+        let canceller = {
+            let cancellation = cancellation.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(DIRECT_RETURN_FALLBACK_POLL * 3);
+                cancellation.cancel();
+            })
+        };
+        let started = Instant::now();
+        let error = receive_direct_prediction_return(
+            Some(&receiver),
+            WireReplyKind::PredictedToken,
+            Some(&cancellation),
+        )
+        .unwrap_err();
+        canceller.join().unwrap();
+        assert_eq!(
+            error.kind(),
+            skippy_inference_api::InferenceErrorKind::Cancelled
+        );
+        assert!(started.elapsed() < Duration::from_secs(5));
     }
 
     /// A cancelled request stops waiting for a stage that will never reply.

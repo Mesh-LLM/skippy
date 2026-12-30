@@ -61,7 +61,7 @@ impl StageOpenAiBackend {
             .cancellation
             .is_some_and(skippy_inference_api::CancellationToken::is_cancelled)
         {
-            return Err(InferenceError::backend("request cancelled"));
+            return Err(InferenceError::cancelled("request cancelled"));
         }
         let remaining_new_tokens =
             (request.max_tokens as usize).saturating_sub(state.decoded_tokens);
@@ -161,7 +161,7 @@ impl StageOpenAiBackend {
             .cancellation
             .is_some_and(skippy_inference_api::CancellationToken::is_cancelled)
         {
-            return Err(InferenceError::backend("request cancelled"));
+            return Err(InferenceError::cancelled("request cancelled"));
         }
         let Some(queried) = queried else {
             return Ok(LinearProposalProgress::NotUsed);
