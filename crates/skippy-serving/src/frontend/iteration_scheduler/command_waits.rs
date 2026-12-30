@@ -20,7 +20,7 @@ const CAPTURE_STEP_WAIT: Duration = Duration::from_millis(25);
 /// Windows ends a timed wait at a tick of its system timer, 15.6 ms apart, so
 /// a 2 ms window would hold every batch for up to a whole tick. A sleep uses a
 /// precise timer there, so the window is made of short ones instead.
-fn recv_within<T>(
+pub(super) fn recv_within<T>(
     receiver: &std_mpsc::Receiver<T>,
     window: Duration,
 ) -> Result<T, std_mpsc::RecvTimeoutError> {
@@ -224,7 +224,7 @@ impl SchedulerWorker {
         timeout: Duration,
     ) -> bool {
         let span = ActiveSpan::start(self.telemetry.as_ref(), name, SpanLevel::Debug);
-        let command = self.commands.recv_timeout(timeout);
+        let command = recv_within(&self.commands, timeout);
         span.end();
         match command {
             Ok(SchedulerCommand::Shutdown) | Err(std_mpsc::RecvTimeoutError::Disconnected) => {
