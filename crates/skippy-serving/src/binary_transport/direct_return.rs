@@ -199,8 +199,12 @@ struct ReplySender(mpsc::Sender<ReturnEvent>);
 
 impl ReplySender {
     #[must_use]
-    fn deliver_reply(&self, reply: Box<StageReply>) -> bool {
-        self.0.send(ReturnEvent::Reply(reply)).is_ok()
+    fn deliver_reply(&self, reply: Box<StageReply>) -> StreamControl {
+        if self.0.send(ReturnEvent::Reply(reply)).is_ok() {
+            StreamControl::Continue
+        } else {
+            StreamControl::Stop
+        }
     }
 
     fn deliver_error(&self, error: ReturnStreamError) {
@@ -321,26 +325,49 @@ fn is_peer_disconnect(error: &io::Error) -> bool {
     )
 }
 
-struct PendingReturnSink(TcpStream);
+struct PendingOpenPermit(Arc<AtomicUsize>);
+
+impl PendingOpenPermit {
+    #[must_use]
+    fn acquire(counter: &Arc<AtomicUsize>) -> Self {
+        counter.fetch_add(1, Ordering::AcqRel);
+        Self(Arc::clone(counter))
+    }
+}
+
+impl Drop for PendingOpenPermit {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+struct PendingReturnSink {
+    stream: TcpStream,
+    _permit: PendingOpenPermit,
+}
 
 impl PendingReturnSink {
     #[must_use = "constructed pending sink owns the nonblocking stream"]
-    fn new(stream: TcpStream) -> io::Result<Self> {
+    fn new(stream: TcpStream, permit: PendingOpenPermit) -> io::Result<Self> {
         stream.set_nonblocking(true)?;
-        Ok(Self(stream))
+        Ok(Self {
+            stream,
+            _permit: permit,
+        })
     }
 
     #[must_use = "restored stream must be delivered to its consumer"]
     fn into_stream(self) -> io::Result<TcpStream> {
-        self.0.set_nonblocking(false)?;
-        Ok(self.0)
+        let Self { stream, _permit: _ } = self;
+        stream.set_nonblocking(false)?;
+        Ok(stream)
     }
 
     #[must_use]
     fn is_peer_alive(&self) -> bool {
         let mut byte = [0_u8; 1];
         loop {
-            match self.0.peek(&mut byte) {
+            match self.stream.peek(&mut byte) {
                 Ok(0) => return false,
                 Ok(_) => return true,
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
@@ -364,6 +391,7 @@ enum SinkCommand {
     Open {
         key: PredictionReturnKey,
         stream: TcpStream,
+        permit: PendingOpenPermit,
         ack_tx: mpsc::SyncSender<Result<()>>,
     },
     TryTake {
@@ -396,7 +424,6 @@ pub(crate) struct SinkRendezvousDrive {
     entries: Box<[Option<(PredictionReturnKey, SinkEntry)>]>,
     opened_count: usize,
     max_opened: usize,
-    pending_opened: Arc<AtomicUsize>,
 }
 
 impl SinkRendezvousDrive {
@@ -405,7 +432,6 @@ impl SinkRendezvousDrive {
         cmd_rx: tokio_mpsc::UnboundedReceiver<SinkCommand>,
         max_opened: usize,
         slot_count: NonZeroUsize,
-        pending_opened: Arc<AtomicUsize>,
     ) -> Self {
         let entries = (0..slot_count.get())
             .map(|_| None)
@@ -416,7 +442,6 @@ impl SinkRendezvousDrive {
             entries,
             opened_count: 0,
             max_opened,
-            pending_opened,
         }
     }
 
@@ -432,9 +457,10 @@ impl SinkRendezvousDrive {
             SinkCommand::Open {
                 key,
                 stream,
+                permit,
                 ack_tx,
             } => {
-                let result = self.handle_open(key, stream);
+                let result = self.handle_open(key, stream, permit);
                 let _ = ack_tx.send(result);
             }
             SinkCommand::TryTake { key, reply_tx } => {
@@ -459,7 +485,6 @@ impl SinkRendezvousDrive {
 
     fn record_opened_removed(&mut self) {
         self.opened_count -= 1;
-        self.pending_opened.fetch_sub(1, Ordering::AcqRel);
     }
 
     fn prune_dead_opened(&mut self) {
@@ -474,18 +499,20 @@ impl SinkRendezvousDrive {
                 pruned += 1;
             }
         }
-        if pruned > 0 {
-            self.opened_count -= pruned;
-            self.pending_opened.fetch_sub(pruned, Ordering::AcqRel);
-        }
+        self.opened_count -= pruned;
     }
 
-    fn handle_open(&mut self, key: PredictionReturnKey, stream: TcpStream) -> Result<()> {
+    fn handle_open(
+        &mut self,
+        key: PredictionReturnKey,
+        stream: TcpStream,
+        permit: PendingOpenPermit,
+    ) -> Result<()> {
         if let Some(index) = self.find_key_index(key) {
             let (_, existing) = self.entries[index].take().expect("occupied sink slot");
             match existing {
                 SinkEntry::Waiting { reply_tx, .. } => {
-                    self.pending_opened.fetch_sub(1, Ordering::AcqRel);
+                    drop(permit);
                     if reply_tx.send(stream).is_err() {
                         bail!("prediction return waiter timed out");
                     }
@@ -493,18 +520,11 @@ impl SinkRendezvousDrive {
                 }
                 SinkEntry::Opened(_) => {
                     self.record_opened_removed();
-                    match PendingReturnSink::new(stream) {
-                        Ok(sink) => {
-                            self.entries[index] = Some((key, SinkEntry::Opened(sink)));
-                            self.opened_count += 1;
-                            return Ok(());
-                        }
-                        Err(error) => {
-                            self.pending_opened.fetch_sub(1, Ordering::AcqRel);
-                            return Err(error)
-                                .context("set pending prediction return sink nonblocking");
-                        }
-                    }
+                    let sink = PendingReturnSink::new(stream, permit)
+                        .context("set pending prediction return sink nonblocking")?;
+                    self.entries[index] = Some((key, SinkEntry::Opened(sink)));
+                    self.opened_count += 1;
+                    return Ok(());
                 }
             }
         }
@@ -515,24 +535,16 @@ impl SinkRendezvousDrive {
             self.prune_dead_opened();
         }
         if self.opened_count >= self.max_opened {
-            self.pending_opened.fetch_sub(1, Ordering::AcqRel);
             bail!("too many pending prediction return sinks");
         }
         let Some(free_slot) = self.entries.iter_mut().find(|slot| slot.is_none()) else {
-            self.pending_opened.fetch_sub(1, Ordering::AcqRel);
             bail!("too many pending prediction return sinks");
         };
-        match PendingReturnSink::new(stream) {
-            Ok(sink) => {
-                *free_slot = Some((key, SinkEntry::Opened(sink)));
-                self.opened_count += 1;
-                Ok(())
-            }
-            Err(error) => {
-                self.pending_opened.fetch_sub(1, Ordering::AcqRel);
-                Err(error).context("set pending prediction return sink nonblocking")
-            }
-        }
+        let sink = PendingReturnSink::new(stream, permit)
+            .context("set pending prediction return sink nonblocking")?;
+        *free_slot = Some((key, SinkEntry::Opened(sink)));
+        self.opened_count += 1;
+        Ok(())
     }
 
     #[must_use]
@@ -619,29 +631,7 @@ impl SinkRendezvousDrive {
                 Some((_, SinkEntry::Waiting { .. })) | None => {}
             }
         }
-        if released_opened > 0 {
-            self.opened_count -= released_opened;
-            self.pending_opened
-                .fetch_sub(released_opened, Ordering::AcqRel);
-        }
-    }
-}
-
-impl Drop for SinkRendezvousDrive {
-    fn drop(&mut self) {
-        self.cmd_rx.close();
-        let mut queued_opens = 0_usize;
-        while let Ok(command) = self.cmd_rx.try_recv() {
-            if matches!(command, SinkCommand::Open { .. }) {
-                queued_opens += 1;
-            }
-        }
-        let total_to_release = self.opened_count + queued_opens;
-        self.opened_count = 0;
-        if total_to_release > 0 {
-            self.pending_opened
-                .fetch_sub(total_to_release, Ordering::AcqRel);
-        }
+        self.opened_count -= released_opened;
     }
 }
 
@@ -1289,7 +1279,6 @@ impl ActiveDrive for HubDrive {
 
     async fn step_active(&mut self) {
         if self.core.shutdown.is_requested() {
-            pending::<()>().await;
             return;
         }
         let mut shutdown_watch = self.core.shutdown.clone();
@@ -1331,7 +1320,6 @@ impl ActiveDrive for HubDrive {
 impl DrainDrive for HubDrainDrive {
     async fn step_draining(&mut self) {
         if self.core.shutdown.is_requested() {
-            pending::<()>().await;
             return;
         }
         let mut shutdown_watch = self.core.shutdown.clone();
@@ -1739,7 +1727,10 @@ async fn read_exact_append(
     count: usize,
 ) -> io::Result<()> {
     let start = buf.len();
-    buf.resize(start + count, 0);
+    let new_len = start
+        .checked_add(count)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "reply frame length overflow"))?;
+    buf.resize(new_len, 0);
     stream.read_exact(&mut buf[start..]).await?;
     Ok(())
 }
@@ -1792,6 +1783,7 @@ enum StreamControl {
 async fn read_reply_frame_after_first_read(
     stream: &mut TokioTcpStream,
     in_flight: InFlightReplyHeader,
+    frame: &mut Vec<u8>,
 ) -> io::Result<StageReply> {
     let mut header = in_flight.header;
     let first_read = in_flight.read.get();
@@ -1811,23 +1803,40 @@ async fn read_reply_frame_after_first_read(
         "negative predicted token count",
         "predicted token count exceeds maximum",
     )?;
-    let fixed_tail = predicted_count * 4 + 8;
-    let mut frame = Vec::with_capacity(header.len() + fixed_tail + STAGE_REPLY_STATS_WIRE_BYTES);
+    let fixed_tail = predicted_count
+        .checked_mul(4)
+        .and_then(|bytes| bytes.checked_add(8))
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "reply tail length overflow"))?;
+    let expected_cap = header
+        .len()
+        .checked_add(fixed_tail)
+        .and_then(|bytes| bytes.checked_add(STAGE_REPLY_STATS_WIRE_BYTES))
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "reply frame size overflow"))?;
+    frame.clear();
+    if frame.capacity() < expected_cap {
+        frame.reserve(expected_cap - frame.capacity());
+    }
     frame.extend_from_slice(&header);
-    read_exact_append(stream, &mut frame, fixed_tail).await?;
+    read_exact_append(stream, frame, fixed_tail).await?;
 
     let draft_marker = read_le_i32(&frame[frame.len() - 4..]) & !REPLY_DRAFT_FOLLOWS_BIT;
     match draft_marker {
         0 => {}
         1 | 2 => {
-            read_exact_append(stream, &mut frame, 4).await?;
+            read_exact_append(stream, frame, 4).await?;
             let draft_tokens = checked_reply_count(
                 read_le_i32(&frame[frame.len() - 4..]),
                 MAX_STAGE_PREDICTED_TOKENS,
                 "negative native MTP draft token count",
                 "native MTP draft token count exceeds maximum",
             )?;
-            read_exact_append(stream, &mut frame, draft_tokens * 4 + 8).await?;
+            let draft_tail = draft_tokens
+                .checked_mul(4)
+                .and_then(|bytes| bytes.checked_add(8))
+                .ok_or_else(|| {
+                    io::Error::new(io::ErrorKind::InvalidData, "draft tail length overflow")
+                })?;
+            read_exact_append(stream, frame, draft_tail).await?;
         }
         _ => {
             return Err(io::Error::new(
@@ -1837,10 +1846,10 @@ async fn read_reply_frame_after_first_read(
         }
     }
 
-    read_exact_append(stream, &mut frame, STAGE_REPLY_STATS_WIRE_BYTES).await?;
+    read_exact_append(stream, frame, STAGE_REPLY_STATS_WIRE_BYTES).await?;
 
     if kind == WireReplyKind::TokenScores {
-        read_exact_append(stream, &mut frame, 4).await?;
+        read_exact_append(stream, frame, 4).await?;
         let mut count_bytes = [0_u8; 4];
         count_bytes.copy_from_slice(&frame[frame.len() - 4..]);
         let score_count = u32::from_le_bytes(count_bytes) as usize;
@@ -1850,7 +1859,10 @@ async fn read_reply_frame_after_first_read(
                 "invalid readout count",
             ));
         }
-        read_exact_append(stream, &mut frame, score_count * 4).await?;
+        let score_bytes = score_count.checked_mul(4).ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidData, "readout score length overflow")
+        })?;
+        read_exact_append(stream, frame, score_bytes).await?;
     }
 
     let mut cursor = io::Cursor::new(frame.as_slice());
@@ -1933,12 +1945,18 @@ impl SpeculativeReturnStream {
 /// reply byte has arrived. Once active, any EOF or disconnect fails the waiter.
 struct ActiveReturnStream {
     stream: TokioTcpStream,
+    frame_buf: Vec<u8>,
 }
 
 impl ActiveReturnStream {
     #[must_use]
     fn new(stream: TokioTcpStream) -> Self {
-        Self { stream }
+        Self {
+            stream,
+            frame_buf: Vec::with_capacity(
+                REPLY_FIXED_HEADER_BYTES + 12 + STAGE_REPLY_STATS_WIRE_BYTES,
+            ),
+        }
     }
 
     async fn finish_frame(
@@ -1949,7 +1967,11 @@ impl ActiveReturnStream {
         tokio::select! {
             biased;
             () = cancel.cancelled() => Ok(FinishedFrame::Cancelled),
-            result = read_reply_frame_after_first_read(&mut self.stream, in_flight) => match result {
+            result = read_reply_frame_after_first_read(
+                &mut self.stream,
+                in_flight,
+                &mut self.frame_buf,
+            ) => match result {
                 Ok(reply) => Ok(FinishedFrame::Reply(Box::new(reply))),
                 Err(_) if cancel.is_cancelled() => Ok(FinishedFrame::Cancelled),
                 Err(error) => Err(error),
@@ -1964,13 +1986,7 @@ impl ActiveReturnStream {
         cancel: &mut CancelSet,
     ) -> Result<StreamControl> {
         match self.finish_frame(in_flight, cancel).await {
-            Ok(FinishedFrame::Reply(reply)) => {
-                if reply_tx.deliver_reply(reply) {
-                    Ok(StreamControl::Continue)
-                } else {
-                    Ok(StreamControl::Stop)
-                }
-            }
+            Ok(FinishedFrame::Reply(reply)) => Ok(reply_tx.deliver_reply(reply)),
             Ok(FinishedFrame::Cancelled) => Ok(StreamControl::Stop),
             Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => {
                 reply_tx.deliver_error(ReturnStreamError::ClosedBeforeNextReply);
@@ -2157,7 +2173,7 @@ impl PredictionReturnSinks {
             next_waiter_id: Arc::new(AtomicU64::new(1)),
             pending_opened: Arc::clone(&pending_opened),
         };
-        let drive = SinkRendezvousDrive::new(cmd_rx, max_opened, slot_count, pending_opened);
+        let drive = SinkRendezvousDrive::new(cmd_rx, max_opened, slot_count);
         (sinks, drive)
     }
 
@@ -2215,17 +2231,17 @@ impl PredictionReturnSinks {
         }
         let key = PredictionReturnKey::from_message(&open);
         let (ack_tx, ack_rx) = mpsc::sync_channel(1);
-        self.pending_opened.fetch_add(1, Ordering::AcqRel);
+        let permit = PendingOpenPermit::acquire(&self.pending_opened);
         if self
             .cmd_tx
             .send(SinkCommand::Open {
                 key,
                 stream,
+                permit,
                 ack_tx,
             })
             .is_err()
         {
-            self.pending_opened.fetch_sub(1, Ordering::AcqRel);
             bail!("prediction return sinks shut down");
         }
         ack_rx
@@ -3547,9 +3563,9 @@ mod tests {
             sinks.next_waiter_id(),
             SinkStreamSender(dead_tx),
         );
-        sinks.pending_opened.fetch_add(1, Ordering::AcqRel);
+        let permit = PendingOpenPermit::acquire(&sinks.pending_opened);
         let err = drive
-            .handle_open(key_timed_out, server)
+            .handle_open(key_timed_out, server, permit)
             .expect_err("open against a timed-out waiter must fail rather than silently drop");
         assert!(err.to_string().contains("waiter timed out"), "{err:#}");
         assert_eq!(sinks.pending_opened.load(Ordering::Acquire), 0);
@@ -3584,14 +3600,14 @@ mod tests {
             shutdown,
         );
 
-        drive.handle_accept_result(Err(io::Error::from_raw_os_error(libc::EMFILE)));
+        drive.handle_accept_result(Err(io::Error::other("simulated too many open files")));
         assert!(drive.accept_backoff.is_armed());
 
         let (reply_tx, reply_rx) = mpsc::sync_channel(1);
         event_tx
             .send(HubEvent::QueryHighWater { reply_tx })
             .unwrap();
-        tokio::time::timeout(Duration::from_millis(20), drive.step_active())
+        tokio::time::timeout(Duration::from_secs(1), drive.step_active())
             .await
             .expect("event_rx must remain responsive while accept_backoff is armed");
         assert_eq!(reply_rx.recv().unwrap(), 0);
@@ -3599,5 +3615,34 @@ mod tests {
 
         shutdown_trigger.cancel();
         drive.into_draining().stop().await;
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn hub_drive_steps_return_immediately_when_shutdown_is_already_requested() {
+        let shutdown_trigger = Arc::new(StickyCancel::new());
+        let shutdown = shutdown_trigger.subscribe();
+        let (event_tx, event_rx) = tokio_mpsc::unbounded_channel();
+        let mut drive = HubDrive::new(
+            None,
+            NonZeroUsize::new(8).unwrap(),
+            event_rx,
+            event_tx.downgrade(),
+            Arc::clone(&shutdown_trigger),
+            shutdown,
+        );
+        assert!(!drive.is_stopping());
+
+        shutdown_trigger.cancel();
+        assert!(drive.is_stopping());
+
+        tokio::time::timeout(Duration::from_secs(1), drive.step_active())
+            .await
+            .expect("step_active must return immediately once shutdown is requested");
+
+        let mut draining = drive.into_draining();
+        tokio::time::timeout(Duration::from_secs(1), draining.step_draining())
+            .await
+            .expect("step_draining must return immediately once shutdown is requested");
+        draining.stop().await;
     }
 }

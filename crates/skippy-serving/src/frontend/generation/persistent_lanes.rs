@@ -146,6 +146,12 @@ impl PersistentStageLane {
         self.slot_lease.slot()
     }
 
+    #[must_use]
+    pub(in crate::frontend) const fn is_pooled(&self) -> bool {
+        self.slot_lease.is_pooled()
+    }
+
+    #[must_use]
     pub(in crate::frontend) fn split_mut(&mut self) -> (LaneReturnScope<'_>, &mut TcpStream) {
         (
             LaneReturnScope {

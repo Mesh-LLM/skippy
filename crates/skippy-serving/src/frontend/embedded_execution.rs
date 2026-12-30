@@ -636,7 +636,11 @@ fn poll_direct_or_downstream_reply_with_timeouts(
         }
     };
     if let Some(mut timeout_restore) = timeout_restore {
-        timeout_restore.restore()?;
+        if result.is_ok() {
+            timeout_restore.restore()?;
+        } else {
+            let _ = timeout_restore.restore();
+        }
     }
     result
 }
@@ -688,7 +692,11 @@ fn poll_downstream_reply_with_timeouts(
             );
         }
     };
-    timeout_restore.restore()?;
+    if result.is_ok() {
+        timeout_restore.restore()?;
+    } else {
+        let _ = timeout_restore.restore();
+    }
     result
 }
 
@@ -833,11 +841,10 @@ impl<'a> DirectReturnFallbackTimeout<'a> {
     }
 
     fn restore(&mut self) -> InferenceResult<()> {
+        self.restored = true;
         self.downstream
             .set_read_timeout(self.previous_timeout)
-            .map_err(openai_io_error)?;
-        self.restored = true;
-        Ok(())
+            .map_err(openai_io_error)
     }
 }
 

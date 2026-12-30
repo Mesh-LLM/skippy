@@ -521,7 +521,8 @@ async fn run_binary_stage(
     if shutdown_fired {
         frontend_shutdown_cancel.cancel();
         ActiveDrive::stop(sink_drive).await;
-        handler.prediction_return_role.shutdown();
+        drop(_stage_guard);
+        let _ = tokio::task::spawn_blocking(move || drop(handler)).await;
         return Ok(());
     }
     let listener = tokio::net::TcpListener::from_std(listener)
@@ -544,12 +545,17 @@ async fn run_binary_stage(
     stage_shutdown_cancel.cancel();
     frontend_shutdown_cancel.cancel();
     handler.prediction_return_role.shutdown();
-    stage_result?;
-    if let Some(frontend_result) = frontend_exit {
-        frontend_result?;
+    let frontend_result = if let Some(frontend_result) = frontend_exit {
+        frontend_result
     } else if let Some(frontend) = frontend_task {
-        frontend.finish().await?;
-    }
+        frontend.finish().await
+    } else {
+        Ok(())
+    };
+    drop(_stage_guard);
+    let _ = tokio::task::spawn_blocking(move || drop(handler)).await;
+    stage_result?;
+    frontend_result?;
     Ok(())
 }
 

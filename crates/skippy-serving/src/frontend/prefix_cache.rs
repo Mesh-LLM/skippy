@@ -1004,7 +1004,10 @@ impl StageOpenAiBackend {
         }))
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "fused split-prefill restore binds request context, token slice, sampling, and lane scope from its single caller"
+    )]
     pub(super) fn try_restore_embedded_split_prefill_and_decode<'lane>(
         &self,
         request: &EmbeddedStageZeroGeneration<'_>,
@@ -1153,7 +1156,7 @@ impl StageOpenAiBackend {
         let wait_timer = PhaseTimer::start();
         let downstream_reply = super::embedded_execution::receive_embedded_stage_reply_one_of(
             downstream,
-            restore_attempt.as_ref().map(|attempt| &attempt.receiver),
+            restore_attempt.as_ref().map(|attempt| attempt.receiver()),
             &[WireReplyKind::PredictedToken, WireReplyKind::Ack],
             request.cancellation,
         )?;

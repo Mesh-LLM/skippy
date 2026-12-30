@@ -44,6 +44,7 @@ enum RestorePrefillDecodeRoute {
     DirectHit,
 }
 
+#[must_use]
 fn restore_prefill_decode_route(
     local_hit: bool,
     has_downstream: bool,

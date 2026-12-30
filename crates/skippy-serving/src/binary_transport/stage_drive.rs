@@ -9,33 +9,42 @@ use std::{
 use tokio::time::{Instant, Sleep};
 
 #[derive(Default)]
+enum BackoffSlot {
+    #[default]
+    Unallocated,
+    Idle(Pin<Box<Sleep>>),
+    Armed(Pin<Box<Sleep>>),
+}
+
+#[derive(Default)]
 pub(in crate::binary_transport) struct RetryBackoff {
-    sleep: Option<Pin<Box<Sleep>>>,
-    armed: bool,
+    slot: BackoffSlot,
 }
 
 impl RetryBackoff {
     #[must_use]
     pub(in crate::binary_transport) const fn new() -> Self {
         Self {
-            sleep: None,
-            armed: false,
+            slot: BackoffSlot::Unallocated,
         }
     }
 
     #[cfg(test)]
     #[must_use]
     pub(in crate::binary_transport) const fn is_armed(&self) -> bool {
-        self.armed
+        matches!(self.slot, BackoffSlot::Armed(_))
     }
 
     pub(in crate::binary_transport) fn arm(&mut self, duration: Duration) {
         let deadline = Instant::now() + duration;
-        match &mut self.sleep {
-            Some(sleep) => sleep.as_mut().reset(deadline),
-            None => self.sleep = Some(Box::pin(tokio::time::sleep_until(deadline))),
-        }
-        self.armed = true;
+        let sleep = match std::mem::take(&mut self.slot) {
+            BackoffSlot::Unallocated => Box::pin(tokio::time::sleep_until(deadline)),
+            BackoffSlot::Idle(mut sleep) | BackoffSlot::Armed(mut sleep) => {
+                sleep.as_mut().reset(deadline);
+                sleep
+            }
+        };
+        self.slot = BackoffSlot::Armed(sleep);
     }
 
     pub(in crate::binary_transport) async fn poll_or_wait<T, F>(
@@ -45,11 +54,11 @@ impl RetryBackoff {
     where
         F: Future<Output = T>,
     {
-        if self.armed {
-            if let Some(sleep) = &mut self.sleep {
-                sleep.as_mut().await;
+        if let BackoffSlot::Armed(sleep) = &mut self.slot {
+            sleep.as_mut().await;
+            if let BackoffSlot::Armed(sleep) = std::mem::take(&mut self.slot) {
+                self.slot = BackoffSlot::Idle(sleep);
             }
-            self.armed = false;
             None
         } else {
             Some(ready_op().await)
@@ -59,14 +68,17 @@ impl RetryBackoff {
     #[cfg(test)]
     #[must_use]
     pub(in crate::binary_transport) fn sleep_addr(&self) -> Option<usize> {
-        self.sleep
-            .as_ref()
-            .map(|sleep| std::ptr::from_ref(sleep.as_ref().get_ref()) as usize)
+        match &self.slot {
+            BackoffSlot::Unallocated => None,
+            BackoffSlot::Idle(sleep) | BackoffSlot::Armed(sleep) => {
+                Some(std::ptr::from_ref(sleep.as_ref().get_ref()) as usize)
+            }
+        }
     }
 
     #[cfg(test)]
     pub(in crate::binary_transport) fn fire_now_for_test(&mut self) {
-        if let Some(sleep) = &mut self.sleep {
+        if let BackoffSlot::Idle(sleep) | BackoffSlot::Armed(sleep) = &mut self.slot {
             sleep.as_mut().reset(Instant::now());
         }
     }

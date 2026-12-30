@@ -123,10 +123,10 @@ impl StageOpenAiBackend {
             };
             let direct_prediction_return = prediction_return_attempt
                 .as_ref()
-                .map(|attempt| attempt.path);
+                .map(PredictionReturnAttempt::path);
             let prediction_return = prediction_return_attempt
                 .as_ref()
-                .map(|attempt| &attempt.receiver);
+                .map(PredictionReturnAttempt::receiver);
             let mut on_token = lifecycle_on_token(&mut lifecycle, &request, on_token);
 
             progress.prefill_completed = true;
@@ -151,7 +151,7 @@ impl StageOpenAiBackend {
 
         self.settle_embedded_generation(
             &request,
-            lane_pool,
+            &lane_pool,
             lane,
             lifecycle,
             progress,

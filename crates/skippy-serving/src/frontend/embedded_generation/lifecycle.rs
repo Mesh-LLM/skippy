@@ -52,6 +52,7 @@ fn settle_lane_in_background(
     stop: StageWireMessage,
 ) {
     let lane_serial = lane.serial();
+    let is_pooled = lane.is_pooled();
     let pool = Arc::clone(&lane_pool);
     let spawned = std::thread::Builder::new()
         .name("skippy-lane-settle".to_string())
@@ -68,7 +69,7 @@ fn settle_lane_in_background(
                 }
             }
         });
-    if spawned.is_err() {
+    if spawned.is_err() && is_pooled {
         // The closure, and the lane with it, was dropped.
         lane_pool.replace_retired_lane(lane_serial);
     }
@@ -252,9 +253,21 @@ pub(in crate::frontend) fn register_scoped_prediction_return<'lane>(
 }
 
 pub(in crate::frontend) struct PredictionReturnAttempt<'lane> {
-    pub(in crate::frontend) receiver: PredictionReturnReceiver,
-    pub(in crate::frontend) path: DirectPredictionReturnPath,
+    receiver: PredictionReturnReceiver,
+    path: DirectPredictionReturnPath,
     _lane: PhantomData<LaneReturnScope<'lane>>,
+}
+
+impl PredictionReturnAttempt<'_> {
+    #[must_use]
+    pub(in crate::frontend) const fn path(&self) -> DirectPredictionReturnPath {
+        self.path
+    }
+
+    #[must_use]
+    pub(in crate::frontend) fn receiver(&self) -> &PredictionReturnReceiver {
+        &self.receiver
+    }
 }
 
 #[must_use]

@@ -232,8 +232,15 @@ fn two_thousand_lane_replacements_conserve_slots_and_hub_high_water() {
         if step % 2 == 0 {
             pool.replace_lane(lane);
         } else {
-            // Returning the server-half-closed stream forces `checkout` on the
-            // next iteration to take the dead-pooled-lane reconnect path.
+            // Wait for the server's FIN to arrive before returning the lane so
+            // the next `checkout` deterministically takes the dead-pooled-lane
+            // reconnect path instead of racing with `WouldBlock`.
+            let prev_timeout = lane.stream.read_timeout().unwrap();
+            lane.stream
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            assert_eq!(lane.stream.peek(&mut [0]).unwrap(), 0);
+            lane.stream.set_read_timeout(prev_timeout).unwrap();
             pool.return_lane(lane);
         }
     }
