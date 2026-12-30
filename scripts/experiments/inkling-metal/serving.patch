@@ -115,7 +115,7 @@ index 0b81fe43..50b5850d 100644
  
      impl DeterministicRng {
 diff --git a/crates/skippy-runtime/src/dflash.rs b/crates/skippy-runtime/src/dflash.rs
-index cd5e46d0..b45243d7 100644
+index cd5e46d0..a0f2432f 100644
 --- a/crates/skippy-runtime/src/dflash.rs
 +++ b/crates/skippy-runtime/src/dflash.rs
 @@ -643,8 +643,13 @@ impl DFlashDraft {
@@ -302,9 +302,24 @@ index cd5e46d0..b45243d7 100644
      /// Feeds the target features of this session's rows in the last prefill
      /// chunk to the draft. Their injection is not counted as draft time.
      pub(crate) fn dflash_after_prefill(&mut self, rows: DecodedRows<'_>) {
-@@ -1981,6 +2059,11 @@ impl StageSession {
+@@ -1980,14 +2058,32 @@ impl StageSession {
+     }
  
      fn dflash_after_target(&mut self, rows: DecodedRows<'_>, phase: TargetPhase) {
++        // Only a drafting session needs the target position to bound the new rows.
++        let end = self
++            .dflash
++            .as_ref()
++            .and_then(|_| self.native_position().ok());
++        self.dflash_after_target_at(rows, phase, end);
++    }
++
++    fn dflash_after_target_at(
++        &mut self,
++        rows: DecodedRows<'_>,
++        phase: TargetPhase,
++        end: Option<u64>,
++    ) {
          if self.dflash_unattended()
 +            || (phase == TargetPhase::Prefill
 +                && self
@@ -314,7 +329,26 @@ index cd5e46d0..b45243d7 100644
              || (phase == TargetPhase::Decode
                  && self
                      .dflash
-@@ -2876,6 +2959,25 @@ mod tests {
+                     .as_ref()
+                     .is_some_and(|link| link.capture_state.is_suspended()))
+         {
+-            let end = self.native_position().ok();
+             self.dflash_after_unattended(rows.span().1, end);
+             return;
+         }
+@@ -2007,11 +2103,6 @@ impl StageSession {
+         {
+             split.remote = Some((rows.clone(), consumed + span_count));
+         }
+-        if self.dflash.is_none() {
+-            return;
+-        }
+-        // The target's position after the decode bounds the rows it added.
+-        let end = self.native_position().ok();
+         let Some(link) = self.dflash.as_mut() else {
+             return;
+         };
+@@ -2876,6 +2967,40 @@ mod tests {
          assert_eq!(link.context.take_clear_for_rewind(10), Some(10));
      }
  
@@ -325,12 +359,27 @@ index cd5e46d0..b45243d7 100644
 +            assert!(session.dflash_split.is_none());
 +            session.dflash_mark_unattended(true);
 +            assert!(!session.dflash_unattended());
-+            let before = session.dflash.as_ref().unwrap().current_generation();
 +            session.dflash_local_mark_unattended(true, skip_final);
-+            session.dflash_after_prefill(DecodedRows::trailing(0, 4096));
-+            let link = session.dflash.as_ref().unwrap();
-+            assert!(link.local_unattended);
-+            assert_ne!(link.current_generation(), before);
++            session
++                .dflash
++                .as_mut()
++                .unwrap()
++                .on_turn_boundary(TurnBoundaryKind::Prefill);
++            session.dflash_after_target_at(
++                DecodedRows::trailing(0, 4096),
++                TargetPhase::Prefill,
++                Some(4096),
++            );
++            let link = session.dflash.as_mut().unwrap();
++            // A detached draft cannot gather features. Ingesting these rows
++            // would lose context instead of restarting it at the next chunk.
++            assert!(link.context.health().is_clean());
++            assert_eq!(
++                link.context.plan_ingest(4096, 4100),
++                IngestPlan::Ingest {
++                    truncate_from: None
++                }
++            );
 +            session.dflash_local_mark_unattended(false, skip_final);
 +            assert!(!session.dflash.as_ref().unwrap().local_unattended);
 +            assert!(session.dflash_split.is_none());
