@@ -2,9 +2,8 @@ use crate::generation::GenerationEventStream;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use skippy_events::diagnostics::{ServingDiagnostic, emit};
 use skippy_guardrails::{
-    CompactionConfig, CompactionDecision, CompactionOverride, CompactionReport, CompactionRequest,
+    CompactionConfig, CompactionDecision, CompactionOverride, CompactionRequest,
     MESH_COMPACT_FIELD, compact_messages,
 };
 
@@ -36,6 +35,12 @@ impl CompactingInferenceBackend {
         &self,
         mut request: GenerationRequest,
     ) -> InferenceResult<GenerationRequest> {
+        let override_value = CompactionOverride::from_value(request.extra.get(MESH_COMPACT_FIELD));
+        if override_value == CompactionOverride::InvalidType {
+            return Err(InferenceError::invalid_request(format!(
+                "{MESH_COMPACT_FIELD} must be a boolean"
+            )));
+        }
         let messages = request
             .messages
             .iter()
@@ -44,7 +49,6 @@ impl CompactingInferenceBackend {
             .map_err(|error| {
                 InferenceError::internal(format!("serialize chat messages: {error}"))
             })?;
-        let override_value = CompactionOverride::from_value(request.extra.get(MESH_COMPACT_FIELD));
         let (messages, report) = compact_messages(
             CompactionRequest {
                 messages,
@@ -52,12 +56,18 @@ impl CompactingInferenceBackend {
             },
             self.config,
         );
-        if let Some(message) = compaction_notice(&report) {
-            // A closed output must not fail the request.
-            let _ = emit(ServingDiagnostic::Info {
-                message,
-                context: None,
-            });
+        if report.decision == CompactionDecision::Compacted {
+            // The client gets no sign of it, and the answer may miss what the
+            // removed messages said.
+            tracing::info!(
+                forced = override_value == CompactionOverride::Enabled,
+                estimated_tokens_before = report.estimated_tokens_before,
+                estimated_tokens_after = report.estimated_tokens_after,
+                dropped_tool_results = report.dropped_tool_results,
+                dropped_nudges = report.dropped_nudges,
+                dropped_reasoning = report.dropped_reasoning,
+                "compacted a chat request"
+            );
         }
         request.messages = messages
             .into_iter()
@@ -68,21 +78,6 @@ impl CompactingInferenceBackend {
             })?;
         Ok(request)
     }
-}
-
-/// What compaction removed from a request, for the server's output. The client
-/// gets no sign of it, and the answer may miss what the messages said.
-fn compaction_notice(report: &CompactionReport) -> Option<String> {
-    (report.decision == CompactionDecision::Compacted).then(|| {
-        format!(
-            "Compacted a chat request near the context limit, from about {} to {} tokens: removed {} old tool results, {} retry messages and the reasoning of {} messages. \"{MESH_COMPACT_FIELD}\": false in the request keeps them.",
-            report.estimated_tokens_before,
-            report.estimated_tokens_after,
-            report.dropped_tool_results,
-            report.dropped_nudges,
-            report.dropped_reasoning,
-        )
-    })
 }
 
 #[async_trait]
@@ -218,39 +213,5 @@ impl InferenceBackend for CompactingInferenceBackend {
         context: InferenceRequestContext,
     ) -> InferenceResult<crate::realtime::RealtimeTranscriptionSession> {
         self.backend.realtime_transcription(config, context).await
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    #[test]
-    fn a_compacted_request_is_reported_and_others_are_not() {
-        let report = |override_value| {
-            compact_messages(
-                CompactionRequest {
-                    messages: vec![
-                        json!({"role": "tool", "content": "x".repeat(400)}),
-                        json!({"role": "user", "content": "continue"}),
-                    ],
-                    override_value,
-                },
-                CompactionConfig::default(),
-            )
-            .1
-        };
-        assert_eq!(compaction_notice(&report(CompactionOverride::Unset)), None);
-        let compacted = report(CompactionOverride::Enabled);
-        let notice = compaction_notice(&compacted).unwrap();
-        assert!(notice.contains("removed 1 old tool results"), "{notice}");
-        assert!(
-            notice.contains(&format!(
-                "from about {} to {} tokens",
-                compacted.estimated_tokens_before, compacted.estimated_tokens_after
-            )),
-            "{notice}"
-        );
     }
 }

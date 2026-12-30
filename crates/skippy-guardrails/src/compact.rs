@@ -103,8 +103,10 @@ pub fn compact_messages(
         is_retry_nudge_message,
         &mut report.dropped_nudges,
     );
-    if estimate_messages_tokens(&messages) > target_tokens {
-        report.dropped_tool_results = drop_old_tool_results(&mut messages, target_tokens);
+    let estimated_tokens = estimate_messages_tokens(&messages);
+    if estimated_tokens > target_tokens {
+        report.dropped_tool_results =
+            drop_old_tool_results(&mut messages, estimated_tokens, target_tokens);
     }
     if config.allow_reasoning_drop && estimate_messages_tokens(&messages) > target_tokens {
         report.dropped_reasoning = strip_reasoning_fields(&mut messages);
@@ -223,10 +225,14 @@ fn is_retry_nudge_message(message: &Value) -> bool {
         })
 }
 
-/// Drops tool results from the oldest on, until the estimate reaches
-/// `target_tokens`, and returns how many. The results of the last tool call
+/// Drops tool results from the oldest on, until `estimated_tokens`, the estimate
+/// of `messages`, reaches `target_tokens`, and returns how many. The results of the last tool call
 /// stay until the model has answered them.
-fn drop_old_tool_results(messages: &mut Vec<Value>, target_tokens: usize) -> usize {
+fn drop_old_tool_results(
+    messages: &mut Vec<Value>,
+    mut estimated_tokens: usize,
+    target_tokens: usize,
+) -> usize {
     let messages_before = messages.len();
     // An answer has no tool calls. Once there is one, all the results are old.
     let last_call = messages
@@ -234,7 +240,6 @@ fn drop_old_tool_results(messages: &mut Vec<Value>, target_tokens: usize) -> usi
         .rposition(|message| message.get("role").and_then(Value::as_str) == Some("assistant"))
         .filter(|last| has_tool_calls(&messages[*last]))
         .unwrap_or(messages_before);
-    let mut estimated_tokens = estimate_messages_tokens(messages);
     let mut index = 0;
     messages.retain(|message| {
         let droppable = index < last_call && is_tool_result_message(message);
@@ -242,10 +247,10 @@ fn drop_old_tool_results(messages: &mut Vec<Value>, target_tokens: usize) -> usi
         if !droppable || estimated_tokens <= target_tokens {
             return true;
         }
-        estimated_tokens -= estimate_message_tokens(message);
+        estimated_tokens = estimated_tokens.saturating_sub(estimate_message_tokens(message));
         false
     });
-    messages_before - messages.len()
+    messages_before.saturating_sub(messages.len())
 }
 
 fn is_tool_result_message(message: &Value) -> bool {

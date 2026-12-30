@@ -586,6 +586,19 @@ fn preserves_mesh_compact() {
 }
 
 #[test]
+fn rejects_a_mesh_compact_that_is_not_a_boolean() {
+    for value in [json!("false"), json!(0), json!(null)] {
+        let mut body = messages_body();
+        body["mesh_compact"] = value;
+        let error = skippy_inference_api::anthropic::messages_request_to_generation(
+            serde_json::from_value(body).unwrap(),
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("mesh_compact must be a boolean"));
+    }
+}
+
+#[test]
 fn preserves_image_content() {
     let mut body = messages_body();
     body["messages"][0]["content"] = json!([{"type":"text","text":"describe"},{"type":"image","source":{"type":"base64","media_type":"image/png","data":"AAAA"}}]);

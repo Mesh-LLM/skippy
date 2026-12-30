@@ -146,8 +146,9 @@ results from the oldest on, until the estimate is at 80%. The results that the
 model has not answered yet, those of a last assistant message with `tool_calls`,
 are never removed: a result that is too large on its own reaches the backend,
 which reports the context limit. The note to the model is added to the first
-system message when there is one, and each compacted request writes one line to
-the serving diagnostics.
+system message when there is one, and each compacted request logs one `info`
+event with what it removed. A `mesh_compact` that is not a boolean is refused
+with a 400.
 
 The intended composition is still middleware-style and model-adjacent:
 compaction sits next to the guardrail wrapper, not inside OpenAI ingress routes

@@ -46,6 +46,15 @@ pub(super) fn validate_request(request: &AnthropicMessagesRequest) -> Result<(),
         ],
         "request",
     )?;
+    if request
+        .extra
+        .get("mesh_compact")
+        .is_some_and(|value| !value.is_boolean())
+    {
+        return Err(InferenceError::invalid_request(
+            "mesh_compact must be a boolean",
+        ));
+    }
     if let Some(config) = request.extra.get("output_config") {
         let object = config
             .as_object()
