@@ -8,6 +8,8 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 const MAX_DEPTH: usize = 32;
 /// Schemas and enum values one response format may hold.
 const MAX_NODES: usize = 4096;
+/// Digits that can number the rules of a schema with `MAX_NODES` nodes.
+const MAX_RULE_NUMBER_DIGITS: usize = 5;
 /// Longest name the converter can keep out of an open object's other keys.
 const MAX_OPEN_OBJECT_NAME_CHARS: usize = 128;
 /// Largest bound of an integer: every client reads integers up to it exactly.
@@ -25,6 +27,7 @@ pub(super) fn validate(schema: &Value, strict: bool) -> InferenceResult<()> {
         references: BTreeMap::new(),
         reference_rules: HashSet::new(),
         nested_rules: HashSet::new(),
+        repeated_rules: HashSet::new(),
     };
     let root = Place {
         pointer: "#".to_string(),
@@ -39,7 +42,7 @@ pub(super) fn validate(schema: &Value, strict: bool) -> InferenceResult<()> {
     match check
         .reference_rules
         .iter()
-        .find(|rule| check.nested_rules.contains(&fingerprint(rule)))
+        .find(|rule| check.is_nested_rule(rule))
     {
         Some(rule) => Err(root.invalid(&format!(
             "a definition and a nested schema share the grammar rule {rule:?}; rename one"
@@ -95,6 +98,8 @@ struct SchemaCheck<'a> {
     reference_rules: HashSet<String>,
     /// Fingerprints, since a rule name repeats every name on its path.
     nested_rules: HashSet<u64>,
+    /// The nested rules that share a name.
+    repeated_rules: HashSet<u64>,
 }
 
 impl<'a> SchemaCheck<'a> {
@@ -184,8 +189,38 @@ impl<'a> SchemaCheck<'a> {
     }
 
     fn claim(&mut self, place: &Place) {
-        self.nested_rules
-            .insert(fingerprint(&rule_name(&place.rule)));
+        self.claim_rule(&rule_name(&place.rule));
+    }
+
+    /// Claims the rules the converter writes for the members at `place`
+    /// beside the one of their value.
+    fn claim_members(&mut self, place: &Place, suffixes: [&str; 2]) {
+        let rule = rule_name(&place.rule);
+        for suffix in suffixes {
+            self.claim_rule(&format!("{rule}-{suffix}"));
+        }
+    }
+
+    fn claim_rule(&mut self, rule: &str) {
+        let rule = fingerprint(rule);
+        if !self.nested_rules.insert(rule) {
+            self.repeated_rules.insert(rule);
+        }
+    }
+
+    /// Whether the converter may write a nested schema as `rule`. It ends the
+    /// second rule of one name with a number.
+    fn is_nested_rule(&self, rule: &str) -> bool {
+        self.nested_rules.contains(&fingerprint(rule))
+            || (1..=MAX_RULE_NUMBER_DIGITS)
+                .map_while(|digits| {
+                    let (name, number) = rule.split_at_checked(rule.len().checked_sub(digits)?)?;
+                    number
+                        .bytes()
+                        .all(|byte| byte.is_ascii_digit())
+                        .then_some(name)
+                })
+                .any(|name| self.repeated_rules.contains(&fingerprint(name)))
     }
 
     /// Checks the target of a local reference once, however often it is named.
@@ -311,6 +346,10 @@ impl<'a> SchemaCheck<'a> {
                 true
             }
         };
+        if open {
+            let others = place.child("additionalProperties", "additional");
+            self.claim_members(&others, ["k", "kv"]);
+        }
         let properties = object
             .get("properties")
             .map(|properties| {
@@ -326,6 +365,7 @@ impl<'a> SchemaCheck<'a> {
             }
             let escaped = name.replace('~', "~0").replace('/', "~1");
             let property = place.child(&format!("properties/{escaped}"), name);
+            self.claim_members(&property, ["kv", "rest"]);
             height = height.max(self.nested(child, property, depth)?);
         }
         Ok(height)
@@ -885,6 +925,40 @@ mod tests {
                 "properties":{"item":text}},"Order_1_item":text}),
         ] {
             assert!(strict(&referencing(&definitions)).is_err(), "{definitions}");
+        }
+    }
+
+    #[test]
+    fn refuses_definitions_named_like_the_rules_of_an_object() {
+        let text = json!({"type":"string"});
+        let order = |members: Value| json!({"type":"object","additionalProperties":false,"properties":members});
+        let open = json!({"type":"object","additionalProperties":text});
+        let item = order(json!({"item":text}));
+        // The converter numbers the second of two rules with one name.
+        let twins = order(json!({"a-b":{"enum":[1]},"a_b":{"enum":[2]}}));
+        for (object, name) in [
+            (&item, "Order_item_kv"),
+            (&item, "Order_item_rest"),
+            (&open, "Order_additional_k"),
+            (&open, "Order_additional_kv"),
+            (&twins, "Order_a_b0"),
+            (&twins, "Order_a_b_kv0"),
+        ] {
+            let definitions = json!({"Order":object,name:text});
+            let refused = message(validate(&referencing(&definitions), false));
+            assert!(
+                refused.contains("share the grammar rule"),
+                "{name}: {refused}"
+            );
+        }
+        for (object, name) in [
+            (&item, "Order_item_key"),
+            (&item, "Order_item0"),
+            (&open, "Order_additional"),
+            (&twins, "Order_a_b_0"),
+        ] {
+            let definitions = json!({"Order":object,name:text});
+            validate(&referencing(&definitions), false).unwrap();
         }
     }
 
