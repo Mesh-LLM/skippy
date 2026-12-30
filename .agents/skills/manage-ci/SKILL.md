@@ -55,7 +55,7 @@ contract; no downstream product's workflow topology applies here.
   Only an explicit successful unrelated route can avoid the seven Spark configurations. Matching PRs automatically run
   qualification on each head without a label. Skipped admission or matrix jobs
   cannot satisfy qualification or `PR checks`; nightly and releases stay automatic. Main pushes
-  do not start the Spark ladder. `PR checks` reads protected trigger paths and the same complete-diff inference
+  start the `pr`-profile Spark ladder only when one of the tracked PR-baseline workload-input paths changes, so PR comparisons rebaseline without waiting for the next nightly. `PR checks` reads protected trigger paths and the same complete-diff inference
   route to determine which runs it expects. Hosted offline
   automation gates Quality canary and package jobs; Quality canary gates package
   jobs whenever source checks apply. Full CI

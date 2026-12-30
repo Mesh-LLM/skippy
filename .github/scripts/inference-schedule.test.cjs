@@ -16,6 +16,7 @@ test('scheduled Release calls do not select nightly smoke expansion or public me
     assert.equal(enabled(github, steps('release'), needs('release')), false);
     assert.equal(enabled(github, steps('nightly'), needs('nightly')), true);
     assert.equal(enabled({ ...github, event_name: 'workflow_dispatch' }, steps('nightly'), needs('nightly')), false);
+    assert.equal(enabled({ ...github, event_name: 'push' }, steps('nightly'), needs('nightly')), false);
     assert.equal(enabled({ ...github, ref: 'refs/heads/branch' }, steps('nightly'), needs('nightly')), false);
     assert.equal(enabled({ ...github, repository: 'Elsewhere/skippy' }, steps('nightly'), needs('nightly')), false);
   }
@@ -41,8 +42,16 @@ test('public report publication belongs only to admitted scheduled nightly runs'
   const publish = new Function('github', 'needs', 'always', 'cancelled', `return (${condition});`);
   assert.equal(publish(github, needs('release'), () => true, () => false), false);
   assert.equal(publish(github, needs('nightly'), () => true, () => false), true);
+  assert.equal(publish({ ...github, event_name: 'push' }, needs('nightly'), () => true, () => false), false);
   assert.equal(publish(github, needs('nightly', 'failure'), () => true, () => false), false);
   assert.equal(publish(github, needs('nightly'), () => true, () => true), false);
+  const reportJob = workflow.split('\n  report:\n')[1];
+  const reportCondition = reportJob.match(/    if: (.+)\n/)[1];
+  const reports = new Function('github', 'needs', 'always', `return (${reportCondition});`);
+  assert.equal(reports({ event_name: 'pull_request_target' }, needs('pr'), () => true), true);
+  for (const event_name of ['push', 'schedule', 'workflow_dispatch', 'workflow_call']) {
+    assert.equal(reports({ event_name }, needs('pr'), () => true), false, event_name);
+  }
 });
 
 const summary = workflow.split('\n  summary:\n')[1].split('\n  report:\n')[0];
@@ -69,6 +78,7 @@ async function status(profile, publication, result = 'success', plan = 'success'
 test('scheduled release success does not require nightly publication, while nightly success does', async () => {
   assert.match(summary, /PROFILE: \$\{\{ needs.plan.outputs.profile \}\}/);
   assert.deepEqual(await status('release', 'skipped'), { state: 'success', failures: [] });
+  assert.deepEqual(await status('pr', 'skipped', 'success', 'success', 'push'), { state: 'success', failures: [] });
   assert.deepEqual(await status('nightly', 'success'), { state: 'success', failures: [] });
   assert.equal((await status('nightly', 'skipped')).state, 'failure');
   assert.equal((await status('release', 'skipped', 'failure')).state, 'failure');
