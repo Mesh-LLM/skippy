@@ -186,6 +186,49 @@ The guarantee concerns the frozen target state. Changing verification shapes
 can change floating-point rounding, so a warm run without a fork can diverge
 from a cold child. Keep pending predictions and output state with the caller.
 
+### Foreground priority on a resident branch
+
+An embedded owner that shares its lane with independent background input
+can enqueue bounded chunks in `BackgroundPrefill`. Call `poll` with a fresh
+view of the foreground before each quantum. A ready request defers work
+without changing either branch. With a known next arrival, `Due(instant)`
+also defers when the time left is at most the last measured cost of two
+switches and one append. The first poll with positive slack can probe that
+cost. Varying chunk lengths and device load can make it an underestimate.
+
+```rust
+use skippy_serving::kv_integration::resident_branches::{
+    BackgroundPrefill, Foreground, PrefillProgress,
+};
+use std::num::NonZeroUsize;
+
+let mut work = BackgroundPrefill::new(lane.fork()?, NonZeroUsize::new(64).unwrap());
+for chunk in background_input.chunks(64) {
+    work.enqueue(&lane, chunk)?;
+}
+
+// One iteration of the owner's event loop. Check the inbox again after each call.
+let view = if inbox.is_empty() { Foreground::Idle } else { Foreground::Ready };
+match work.poll(&mut lane, view)? {
+    PrefillProgress::Deferred => { /* service the foreground */ }
+    PrefillProgress::Committed(next) => { /* save next alongside the background */ }
+    PrefillProgress::Empty => { /* no queued input */ }
+}
+```
+
+The queue retains a lease on its branch. The caller controls the chunk limit.
+The current path plus all pending tokens must fit the context. Physical space
+is checked again on dispatch. Keep both boundaries resident while polling.
+Use explicit offload and preparation outside this path for cold branches.
+The queue preserves input and prediction boundaries. Call `into_branch` to
+cancel pending inputs and recover the last committed handle, or drop the
+queue and let the owner collect the lease.
+
+This is cooperative. An arrival during a native call can wait for the rest
+of that quantum. A continuously nonempty foreground can starve background
+work. Callers that need guaranteed progress must reserve service time or
+limit incoming work. Poll until empty when the foreground drains.
+
 ## Proposed shared-server integration
 
 Use an opaque, process-local handle with a runtime incarnation, slot and

@@ -63,13 +63,44 @@ fn scheduled_branch_continuation() -> Result<()> {
 #[ignore = "requires target and DFlash2 weights"]
 fn scheduled_branch_stream() -> Result<()> {
     skippy_runtime::test_support::require_native_runtime();
-    let control = stream(false)?;
-    let interleaved = stream(true)?;
-    assert_eq!(control, interleaved, "interleaved prediction drift");
+    let control = stream(Schedule::Alone)?;
+    let interleaved = stream(Schedule::Eager)?;
+    assert_eq!(
+        control.foreground, interleaved.foreground,
+        "interleaved prediction drift"
+    );
     Ok(())
 }
 
-fn stream(interleave: bool) -> Result<Vec<i32>> {
+#[derive(Clone, Copy)]
+enum Schedule {
+    Alone,
+    Eager,
+    Priority,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct Trace {
+    foreground: Vec<i32>,
+    background: Vec<i32>,
+    history: Vec<i32>,
+    cells: u64,
+}
+
+#[test]
+#[ignore = "requires target and DFlash2 weights"]
+fn branch_priority_pair() -> Result<()> {
+    skippy_runtime::test_support::require_native_runtime();
+    let arms = if std::env::var_os("SKIPPY_PRIORITY_FIRST").is_some() {
+        [Schedule::Priority, Schedule::Eager]
+    } else {
+        [Schedule::Eager, Schedule::Priority]
+    };
+    assert_eq!(stream(arms[0])?, stream(arms[1])?);
+    Ok(())
+}
+
+fn stream(schedule: Schedule) -> Result<Trace> {
     use std::time::Duration;
 
     let config = model_config()?;
@@ -77,7 +108,20 @@ fn stream(interleave: bool) -> Result<Vec<i32>> {
     let mut lane = ResidentLane::open_scheduled(&config, None, Some(draft.as_ref()))?;
     let prefix: Vec<_> = (0..4096).map(|i| 1 + (i * 17) % 131).collect();
     lane.append(&prefix)?;
-    let mut background = interleave.then(|| lane.fork()).transpose()?;
+    let interleave = match schedule {
+        Schedule::Alone => "false",
+        Schedule::Eager => "true",
+        Schedule::Priority => "priority",
+    };
+    let mut background = if matches!(schedule, Schedule::Alone) {
+        None
+    } else {
+        Some(BackgroundPrefill::new(
+            lane.fork()?,
+            std::num::NonZeroUsize::new(64).unwrap(),
+        ))
+    };
+    let mut completed = Vec::new();
     let mut predictions = Vec::new();
     let start = Instant::now();
     for turn in 0..64 {
@@ -101,23 +145,102 @@ fn stream(interleave: bool) -> Result<Vec<i32>> {
         predictions.push(next);
         let used = lane.runtime.used()?;
         eprintln!("ARRIVAL {interleave} {turn} {queued} {elapsed} {next} {used}");
-        if let Some(parked) = &mut background
-            && turn % 4 == 3
-        {
-            lane.switch(parked)?;
-            lane.append(&prefix[..64])?;
-            lane.switch(parked)?;
+        if let Some(work) = &mut background {
+            if turn % 4 == 3 {
+                work.enqueue(&lane, &prefix[..64])?;
+            }
+            // Only inspect arrivals already due. The owner has no oracle
+            // for the next user request. Recheck after every quantum.
+            while work.pending_tokens() > 0 {
+                let ready = turn < 63 && start.elapsed() >= Duration::from_millis((turn + 1) * 150);
+                let view = if ready && matches!(schedule, Schedule::Priority) {
+                    Foreground::Ready
+                } else {
+                    Foreground::Idle
+                };
+                match work.poll(&mut lane, view)? {
+                    PrefillProgress::Committed(prediction) => {
+                        completed.push(prediction);
+                        eprintln!(
+                            "CHUNK {interleave} {turn} {} {prediction} {}",
+                            completed.len(),
+                            start.elapsed().as_nanos()
+                        );
+                    }
+                    PrefillProgress::Deferred => break,
+                    PrefillProgress::Empty => unreachable!(),
+                }
+            }
         }
     }
-    if let Some(parked) = background {
-        assert_eq!(parked.0.tokens.len(), prefix.len() + 1024);
+    if let Some(work) = background {
+        assert_eq!(work.pending_tokens(), 0);
+        assert_eq!(completed.len(), 16);
+        let parked = work.into_branch();
+        assert_eq!(&parked.0.tokens[..prefix.len()], prefix);
+        assert_eq!(&parked.0.tokens[prefix.len()..], prefix[..64].repeat(16));
         lane.release(parked)?;
     }
     assert!(lane.slots.is_empty());
-    eprintln!(
-        "STREAM_END {interleave} {} {}",
-        start.elapsed().as_nanos(),
-        lane.runtime.used()?
+    let elapsed = start.elapsed().as_nanos();
+    let cells = lane.runtime.used()?;
+    eprintln!("STREAM_END {interleave} {elapsed} {cells}");
+    Ok(Trace {
+        foreground: predictions,
+        background: completed,
+        history: lane.tokens().to_vec(),
+        cells,
+    })
+}
+
+#[test]
+#[ignore = "requires target weights"]
+fn background_queue_boundaries() -> Result<()> {
+    use std::num::NonZeroUsize;
+
+    skippy_runtime::test_support::require_native_runtime();
+    let mut lane = ResidentLane::open_scheduled(&model_config()?, None, None)?;
+    let prefix = [1, 3, 5];
+    lane.append(&prefix)?;
+    let original = lane.fork()?;
+    let mut work = BackgroundPrefill::new(original.clone(), NonZeroUsize::new(2).unwrap());
+    assert_eq!(
+        work.poll(&mut lane, Foreground::Idle)?,
+        PrefillProgress::Empty
     );
-    Ok(predictions)
+    for invalid in [&[][..], &[-1], &[1, 2, 3]] {
+        assert!(work.enqueue(&lane, invalid).is_err());
+    }
+    lane.append(&[7])?;
+    let hold = lane.fork()?;
+    work.enqueue(&lane, &[8, 9])?;
+    work.enqueue(&lane, &[10])?;
+    let initial = lane.runtime.used()?;
+    assert_eq!(
+        work.poll(&mut lane, Foreground::Ready)?,
+        PrefillProgress::Deferred
+    );
+    assert_eq!(
+        work.poll(&mut lane, Foreground::Due(Instant::now()))?,
+        PrefillProgress::Deferred
+    );
+    assert!(work.poll(&mut lane, Foreground::Idle).is_err());
+    assert_eq!(work.pending_tokens(), 3);
+    assert_eq!(lane.runtime.used()?, initial);
+    assert_eq!(lane.tokens(), &[1, 3, 5, 7]);
+    lane.release(hold)?;
+    assert!(matches!(
+        work.poll(&mut lane, Foreground::Idle)?,
+        PrefillProgress::Committed(_)
+    ));
+    assert_eq!(work.pending_tokens(), 1);
+    assert_eq!(lane.tokens(), &[1, 3, 5, 7]);
+    assert_eq!(&*original.0.tokens, &prefix);
+    let parked = work.into_branch();
+    assert_eq!(&*parked.0.tokens, &[1, 3, 5, 8, 9]);
+    lane.release(parked)?;
+    lane.release(original)?;
+    assert_eq!(lane.runtime.used()?, 4);
+    assert!(lane.slots.is_empty());
+    Ok(())
 }

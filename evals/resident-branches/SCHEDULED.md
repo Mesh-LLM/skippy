@@ -127,3 +127,61 @@ two-second target for 44 of 64 interleaved requests on both ROCm runs.
 The slowest reply on the revised ROCm build took 7,139 ms. Of that time,
 6,955 ms elapsed before tokenization began. Increasing the interval or
 reducing background work would change the load, so neither was done here.
+
+## Foreground priority replay
+
+Run `branch_priority_pair` with the same model, draft and native configuration
+as above. The eager arm always offers an idle slot after every fourth
+prompt. The priority arm checks for already arrived work before each
+background chunk, even while draining a backlog. Neither arm peeks at a
+future arrival. An overdue request stays on the original timeline. All
+16 background predictions are scored and the clock runs through release.
+The two arms must return identical foreground histories, committed background
+inputs, predictions on both branches and final occupied cell counts.
+
+```sh
+just with-lld cargo test --profile ci-perf --locked -p skippy-serving --lib branch_priority_pair -- --include-ignored --nocapture --test-threads=1 >ab.log 2>&1
+SKIPPY_PRIORITY_FIRST=1 just with-lld cargo test --profile ci-perf --locked -p skippy-serving --lib branch_priority_pair -- --include-ignored --nocapture --test-threads=1 >ba.log 2>&1
+python3 evals/resident-branches/audit_priority.py paired ab.log ba.log
+scripts/inferencekit.sh correctness --reference paired/eager.jsonl --candidate paired/priority.jsonl --json
+```
+
+The original ROCm trace showed 174 ms foreground service at 150 ms intervals.
+The incremental cost per background quantum was about 359 ms. Giving the
+foreground priority was predicted to move p95 from 7.03 s toward the 1.64 s
+foreground-only result with about 17 s total. This estimates a change in who
+waits. The total amount of model work stays the same.
+
+**On two Radeon 8060S devices, foreground priority reduced median run p95 from 7.05 s to 1.67 s.** All 320 foreground replies arrived within two seconds, up from 99 under eager scheduling. All 5,120 background tokens still committed. The deadline applies to the foreground only. Across the five priority runs, the first background chunk finished 11.45–11.54 s after the stream began.
+
+Each arm keeps the same 64 arrivals at 150 ms intervals and 16 background chunks of 64 tokens. A is eager, B checks the foreground queue before each chunk. The paired runs alternate AB and BA across two Radeon devices. Columns report medians of per-run statistics, ranges for p95, the worst single reply and counts summed across runs. All work includes the last background chunk and release. Each pair matched all foreground and background predictions and finished with 5,055 occupied cells per arm. The repeated synthetic prompts are not independent quality samples.
+
+| Device | Policy | Replies | p50 ms | p95 ms (range) | Δ p95 | Worst ms | Under 2 s | All work s |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| ROCm 8060S | Eager | 5 × 64 | 3,529 | 7,054 (6,972–7,085) | — | 7,201 | 99/320 | 16.92 |
+| ROCm 8060S | Priority | 5 × 64 | 893 | 1,670 (1,635–1,713) | -76.3% | 1,790 | 320/320 | 16.10 |
+| Metal M5 Pro | Eager | 1 × 64 | 208 | 341 | — | 408 | 64/64 | 9.80 |
+| Metal M5 Pro | Priority | 1 × 64 | 172 | 292 | -14.3% | 296 | 64/64 | 9.85 |
+| CUDA GB10 | Eager | 1 × 64 | 208 | 907 | — | 940 | 64/64 | 10.27 |
+| CUDA GB10 | Priority | 1 × 64 | 115 | 212 | -76.7% | 232 | 64/64 | 9.71 |
+
+The 8060S took 175 ms per foreground request on average in the median priority run. The queue stayed busy, so background work waited until all 64 replies finished. An unbounded stream at this rate exceeds the capacity of one lane. The owner must provide backpressure or reserve time for the background if it needs guaranteed progress.
+
+The CUDA and Metal pairs are single-run checks. On CUDA both arms dispatched on the same turns, so their timing difference does not establish a benefit. A reverse-order CUDA repeat after syncing the branch and adding the lease guard measured p95 of 219 ms eager and 210 ms priority. Some local build and test work overlapped the CUDA measurements.
+
+The paired builds applied the scheduling changes to `2c0eb8c5`. The later guard rejects exchanges with insufficient slots for retained aliases before switching. The measured path holds no aliases. The reverse-order CUDA repeat included this guard.
+
+### Individual Radeon pairs
+
+| Device | Policy | Replies | p50 ms | p95 ms (range) | Δ p95 | Worst ms | Under 2 s | All work s |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| 8060S 1 · 1 AB | Eager | 1 × 64 | 3,476 | 6,972 | — | 7,085 | 20/64 | 16.85 |
+| 8060S 1 · 1 AB | Priority | 1 × 64 | 874 | 1,635 | -76.5% | 1,709 | 64/64 | 16.05 |
+| 8060S 1 · 2 BA | Eager | 1 × 64 | 3,527 | 7,054 | — | 7,163 | 20/64 | 16.92 |
+| 8060S 1 · 2 BA | Priority | 1 × 64 | 884 | 1,653 | -76.6% | 1,729 | 64/64 | 16.10 |
+| 8060S 1 · 3 AB | Eager | 1 × 64 | 3,530 | 7,051 | — | 7,162 | 20/64 | 16.92 |
+| 8060S 1 · 3 AB | Priority | 1 × 64 | 895 | 1,681 | -76.2% | 1,757 | 64/64 | 16.09 |
+| 8060S 2 · 1 BA | Eager | 1 × 64 | 3,529 | 7,061 | — | 7,176 | 20/64 | 16.94 |
+| 8060S 2 · 1 BA | Priority | 1 × 64 | 893 | 1,670 | -76.3% | 1,747 | 64/64 | 16.12 |
+| 8060S 2 · 2 AB | Eager | 1 × 64 | 3,548 | 7,085 | — | 7,201 | 19/64 | 16.96 |
+| 8060S 2 · 2 AB | Priority | 1 × 64 | 903 | 1,713 | -75.8% | 1,790 | 64/64 | 16.16 |

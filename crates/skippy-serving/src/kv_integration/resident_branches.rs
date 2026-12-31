@@ -6,6 +6,8 @@ use std::sync::{Arc, Weak};
 use anyhow::{Context, Result, ensure};
 use skippy_cache::{ExactStatePayload, L2Tier, L3CacheManager};
 use skippy_protocol::StageConfig;
+mod background;
+pub use background::{BackgroundPrefill, Foreground, PrefillProgress};
 mod execution;
 mod export;
 pub use execution::BranchBlock;
@@ -173,10 +175,7 @@ impl ResidentLane {
         &self.history
     }
 
-    /// Consume a known suffix and return the greedy next input without
-    /// inserting it into the branch. No logits survive a switch.
-    pub fn append(&mut self, suffix: &[i32]) -> Result<i32> {
-        self.collect()?;
+    fn validate_suffix(&self, suffix: &[i32]) -> Result<()> {
         ensure!(!suffix.is_empty(), "a continuation requires a new input");
         let vocabulary = self.vocabulary;
         ensure!(
@@ -185,6 +184,14 @@ impl ResidentLane {
                 .all(|&id| id >= 0 && (id as usize) < vocabulary),
             "token outside the model vocabulary"
         );
+        Ok(())
+    }
+
+    /// Consume a known suffix and return the greedy next input without
+    /// inserting it into the branch. No logits survive a switch.
+    pub fn append(&mut self, suffix: &[i32]) -> Result<i32> {
+        self.collect()?;
+        self.validate_suffix(suffix)?;
         let used = self.runtime.used()?;
         let growth = u64::try_from(suffix.len())?;
         ensure!(
