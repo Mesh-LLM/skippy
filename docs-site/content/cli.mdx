@@ -234,6 +234,12 @@ hardware](/running-models/runtime-and-hardware/) for runtime selection.
 | `remove ID` | Remove a cached runtime by exact ID. Use `--release RELEASE` to override the selected release. |
 | `prune` | Remove older cached runtime releases while keeping the active and previous releases. Use `--active-only` to keep just the active release, or `--release RELEASE` to select the active release. |
 
+A damaged runtime, for example after an antivirus removed one of its files, is
+left out and named on stderr, and another compatible one can be used instead.
+To install the damaged one again, first delete it with the `runtime remove`
+command shown in the warning. A damaged directory given with `--runtime-bundle`
+or `SKIPPY_NATIVE_RUNTIME_BUNDLE_DIR` is an error.
+
 ## `serve-managed` and `manage`
 
 On Unix, `serve-managed` exposes an inference listener and a private local

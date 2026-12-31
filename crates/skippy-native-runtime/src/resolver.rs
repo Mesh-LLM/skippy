@@ -290,9 +290,9 @@ impl NativeRuntimeResolver {
             .filter(|candidate| candidate.compatible && candidate.rank == best.rank)
             .collect::<Vec<_>>();
         tied.sort_by(|left, right| compare_candidates(right, left));
-        let mut sourced = tied
+        let mut sourced = self
+            .sources_of(tied)
             .into_iter()
-            .map(|candidate| Ok((candidate, self.source_for_artifact(&candidate.artifact)?)))
             .collect::<Result<Vec<_>>>()?;
         let local = |wanted: fn(&NativeRuntimeSource) -> bool| {
             sourced.iter().position(|(_, source)| wanted(source))
@@ -301,6 +301,24 @@ impl NativeRuntimeResolver {
             .or_else(|| local(|source| matches!(source, NativeRuntimeSource::Installed { .. })))
             .unwrap_or(0);
         Ok(Some(sourced.swap_remove(index)))
+    }
+
+    /// Where each candidate comes from. One whose installed copy is damaged is
+    /// left out when another can be used; otherwise its error is kept.
+    fn sources_of<'a>(
+        &self,
+        candidates: Vec<&'a CandidateEvaluation>,
+    ) -> Vec<Result<(&'a CandidateEvaluation, NativeRuntimeSource)>> {
+        let mut sources = candidates
+            .into_iter()
+            .map(|candidate| Ok((candidate, self.source_for_artifact(&candidate.artifact)?)))
+            .collect::<Vec<_>>();
+        if sources.iter().any(
+            |source| matches!(source, Ok((_, source)) if *source != NativeRuntimeSource::Missing),
+        ) {
+            sources.retain(Result::is_ok);
+        }
+        sources
     }
 
     pub fn evaluate(&self, selection: &RuntimeSelection) -> Result<Vec<CandidateEvaluation>> {
@@ -1814,6 +1832,56 @@ mod tests {
             resolution.source,
             NativeRuntimeSource::Installed { .. }
         ));
+    }
+
+    #[test]
+    fn a_damaged_runtime_gives_way_to_an_equally_ranked_one() {
+        let temp = tempfile::tempdir().unwrap();
+        let cache = NativeRuntimeCache::new(temp.path().join("cache"));
+        let mut manifest = cuda12_and_13_catalog(0);
+        for artifact in &manifest.artifacts {
+            let mut built = artifact.clone();
+            built.url = None;
+            let path = temp.path().join("built").join(&built.id);
+            write_bundle_runtime(&path, built);
+            cache.install_from_dir(&path).unwrap();
+        }
+        let resolver = |manifest: &NativeRuntimeReleaseManifest| {
+            NativeRuntimeResolver::new(
+                manifest.release_version.clone(),
+                cuda12_and_13_host(),
+                manifest.clone(),
+                cache.clone(),
+            )
+        };
+        let preferred = resolver(&manifest)
+            .resolve(&RuntimeSelection::Recommended)
+            .unwrap()
+            .selected
+            .id;
+        let damaged = cache.runtime_dir(&manifest.release_version, &preferred);
+        std::fs::write(damaged.join("manifest.json"), "{").unwrap();
+
+        let resolution = resolver(&manifest)
+            .resolve(&RuntimeSelection::Recommended)
+            .unwrap();
+        assert_ne!(resolution.selected.id, preferred);
+        assert!(matches!(
+            resolution.source,
+            NativeRuntimeSource::Installed { .. }
+        ));
+
+        // With nothing else to use, the damage is the answer.
+        manifest
+            .artifacts
+            .retain(|artifact| artifact.id == preferred);
+        cache
+            .remove(&manifest.release_version, &resolution.selected.id)
+            .unwrap();
+        let error = resolver(&manifest)
+            .resolve(&RuntimeSelection::Recommended)
+            .unwrap_err();
+        assert!(format!("{error:#}").contains("is damaged"), "{error:#}");
     }
 
     #[test]

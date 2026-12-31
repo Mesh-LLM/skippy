@@ -149,6 +149,11 @@ fn name_damaged(
     release: Option<&str>,
     readable: &[InstalledNativeRuntime],
 ) -> Result<()> {
+    // The command must reach this cache, not the one it would use by default.
+    let cache_option = match skippy_runtime_install::native_runtime_cache(None) {
+        Ok(default) if default.root() == cache.root() => String::new(),
+        _ => format!(" --runtime-cache \"{}\"", cache.root().display()),
+    };
     for entry in cache.damaged(release, readable)? {
         let mut message = format!("⚠️  {} is damaged: {}", entry.path.display(), entry.reason);
         let names = entry.path.strip_prefix(cache.root()).ok().map(|path| {
@@ -157,8 +162,9 @@ fn name_damaged(
                 .collect::<Vec<_>>()
         });
         if let Some([release, id]) = names.as_deref() {
-            message +=
-                &format!("\n   To delete it: skippy runtime remove {id} --release {release}");
+            message += &format!(
+                "\n   To delete it: skippy{cache_option} runtime remove {id} --release {release}"
+            );
         }
         crate::console::write_status(&message)?;
     }

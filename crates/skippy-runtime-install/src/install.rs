@@ -94,6 +94,11 @@ async fn install_with_source_policy(
             // deeper causes (an unreadable cache, a manifest that failed to
             // parse) preserved underneath for the chain readers.
             let explanation = match resolver.evaluate(&options.selection) {
+                // A runtime fits, so none was refused: the error, such as a
+                // damaged installed copy, says it all.
+                Ok(evaluated) if evaluated.iter().any(|candidate| candidate.compatible) => {
+                    return Err(err);
+                }
                 Ok(evaluated) => NativeRuntimeResolutionError::rejected(
                     sources,
                     options.selection.clone(),

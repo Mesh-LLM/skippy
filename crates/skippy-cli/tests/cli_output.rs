@@ -592,10 +592,11 @@ fn a_damaged_cache_entry_is_named_on_stderr() {
             .unwrap();
         assert_eq!(output.status.success(), succeeds, "{output:?}");
         let warnings = String::from_utf8_lossy(&output.stderr);
-        assert!(
-            warnings.contains("skippy runtime remove damaged-runtime --release 999.999.999-test"),
-            "{warnings}"
+        let delete = format!(
+            "skippy --runtime-cache \"{}\" runtime remove damaged-runtime --release {release}",
+            dir.path().display()
         );
+        assert!(warnings.contains(&delete), "{warnings}");
         // Programs that read stdout get the same JSON as before.
         if succeeds {
             let report = String::from_utf8(output.stdout).unwrap();

@@ -147,6 +147,24 @@ fn current_install_rejects_stale_catalog_instead_of_returning_cached_runtime() {
 }
 
 #[test]
+fn a_damaged_runtime_that_fits_is_not_reported_as_refused() {
+    let temp = tempfile::tempdir().unwrap();
+    let version = runtime_release_version();
+    let mut options = install_options(temp.path(), version);
+    options.skippy_abi_version = Some(CATALOG_ABI.to_string());
+    let entry =
+        NativeRuntimeCache::new(temp.path().join("cache")).runtime_dir(version, "catalog-runtime");
+    std::fs::remove_dir_all(entry.join("lib")).unwrap();
+    let error = run_install(options).unwrap_err();
+    assert!(
+        error
+            .downcast_ref::<NativeRuntimeResolutionError>()
+            .is_none()
+    );
+    assert!(format!("{error:#}").contains("is damaged"), "{error:#}");
+}
+
+#[test]
 fn explicit_abi_override_is_preserved_for_current_version() {
     let temp = tempfile::tempdir().unwrap();
     let mut options = install_options(temp.path(), runtime_release_version());
