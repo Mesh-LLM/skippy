@@ -41,6 +41,45 @@ impl NativeError {
     }
 }
 
+/// A Rust-side KV archive decode, header, or descriptor validation failure
+/// raised outside native FFI import calls.
+///
+/// Kept as a typed error in the `anyhow` chain so callers can classify corrupt
+/// CacheGen and TurboQuant archives deterministically without inspecting error
+/// strings.
+#[derive(Debug)]
+pub struct KvArchiveDecodeError {
+    pub codec: &'static str,
+    pub source: anyhow::Error,
+}
+
+impl KvArchiveDecodeError {
+    pub fn new(codec: &'static str, source: anyhow::Error) -> Self {
+        Self { codec, source }
+    }
+
+    /// Finds a `KvArchiveDecodeError` anywhere in an error chain.
+    pub fn find(error: &anyhow::Error) -> Option<&KvArchiveDecodeError> {
+        error.downcast_ref::<KvArchiveDecodeError>().or_else(|| {
+            error
+                .chain()
+                .find_map(|cause| cause.downcast_ref::<KvArchiveDecodeError>())
+        })
+    }
+}
+
+impl std::fmt::Display for KvArchiveDecodeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} archive decode failed: {}", self.codec, self.source)
+    }
+}
+
+impl std::error::Error for KvArchiveDecodeError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(self.source.as_ref())
+    }
+}
+
 pub(crate) fn ensure_ok(status: Status, error: *mut RawError) -> Result<()> {
     if status == Status::Ok {
         free_error(error);

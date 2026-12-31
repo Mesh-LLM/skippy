@@ -23,7 +23,7 @@ pub use identity::{
     numerical_model_identity_for_stage, prefix_hash, prefix_hash_with_namespace, prefix_identity,
     prefix_identity_with_namespace, prefix_namespace_hash,
 };
-pub use inflight_fills::{FillClaim, FillWaitOutcome, InflightFillTable};
+pub use inflight_fills::{FillAcquireOutcome, FillClaim, FillWaitOutcome, InflightFillTable};
 pub use l2::{
     ExactStatePayloadMirror, L2Eviction, L2Hit, L2InsertRefusal, L2Origin, L2Peek, L2Stats, L2Tier,
     l2_cache_key,

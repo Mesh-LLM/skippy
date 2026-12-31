@@ -21,7 +21,7 @@ use skippy_cache::{
     CacheBytesReconstructStats, ExactStatePayload, ExactStatePayloadKind, KvArchiveCodec,
     L3LifecycleBusy, L3LoadBoundExceeded, L3Location, L3RestoreShape,
 };
-pub(crate) use skippy_cache::{FillClaim, FillWaitOutcome, InflightFillTable};
+pub(crate) use skippy_cache::{FillAcquireOutcome, FillClaim, FillWaitOutcome, InflightFillTable};
 use skippy_inference_api::InferenceResult;
 use skippy_runtime::RuntimeKvPageDesc;
 use skippy_scheduler::step_plan::{
@@ -154,12 +154,14 @@ impl AtomicTransferSlot {
 #[derive(Debug)]
 pub(crate) struct ActiveBusTransferTracker {
     slots: [AtomicTransferSlot; MAX_ACTIVE_BUS_TRANSFERS],
+    overflow_count: AtomicU64,
 }
 
 impl Default for ActiveBusTransferTracker {
     fn default() -> Self {
         Self {
             slots: std::array::from_fn(|_| AtomicTransferSlot::new()),
+            overflow_count: AtomicU64::new(0),
         }
     }
 }
@@ -206,10 +208,23 @@ impl ActiveBusTransferTracker {
                 slot: Some(idx),
             };
         }
+        let overflows = self.overflow_count.fetch_add(1, Ordering::Relaxed) + 1;
+        tracing::warn!(
+            capacity = MAX_ACTIVE_BUS_TRANSFERS,
+            overflow_count = overflows,
+            ?direction,
+            bytes_remaining = bytes_remaining.get(),
+            "active bus transfer tracker saturated; transfer will proceed untracked"
+        );
         ActiveTransferGuard {
             tracker: Arc::clone(self),
             slot: None,
         }
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn overflow_count(&self) -> u64 {
+        self.overflow_count.load(Ordering::Relaxed)
     }
 
     pub(crate) fn snapshot_into(&self, out: &mut Vec<ActiveBusTransfer>) {
@@ -536,9 +551,9 @@ impl StagingLease {
         claims: &Arc<InflightFillTable>,
         claim_key: &str,
     ) -> PreparedStagedRestore {
-        let claim = claims
-            .try_acquire(claim_key)
-            .expect("test fill claim key should be free");
+        let FillAcquireOutcome::Claimed(claim) = claims.try_acquire(claim_key) else {
+            panic!("test fill claim key should be free");
+        };
         let reservation = snapshot_headroom::reserve_staging_on_counter_for_test(
             reservation_counter,
             reserved_bytes,
@@ -1502,39 +1517,52 @@ impl KvStageIntegration {
         }
 
         let claim_key = l3_fill_claim_key(l3, location);
-        let Some(claim) = self.inflight_fills.try_acquire(&claim_key) else {
-            let Some(ctrl) = control else {
-                return Ok(None);
-            };
-            let outcome = self.inflight_fills.wait_for_release(&claim_key, || {
-                ctrl.ensure_active()?;
-                Ok(ctrl.deadline().saturating_duration_since(Instant::now()))
-            })?;
-            if outcome != FillWaitOutcome::Completed {
+        let claim = match self.inflight_fills.try_acquire(&claim_key) {
+            FillAcquireOutcome::Claimed(claim) => claim,
+            FillAcquireOutcome::InFlight => {
+                let Some(ctrl) = control else {
+                    return Ok(None);
+                };
+                let outcome = self.inflight_fills.wait_for_release(&claim_key, || {
+                    ctrl.ensure_active()?;
+                    Ok(ctrl.deadline().saturating_duration_since(Instant::now()))
+                })?;
+                if outcome != FillWaitOutcome::Completed {
+                    return Ok(None);
+                }
+                let refreshed = self.snapshot_ram_candidates(
+                    std::slice::from_ref(identity),
+                    shared_durable_fallback,
+                );
+                if let Some(view) = refreshed.first()
+                    && view.radix_tokens.max(view.resident_tokens) >= token_count.get()
+                {
+                    return Ok(None);
+                }
+                if location.kv_archive.is_none()
+                    && let Some(l2) = &self.l2
+                    && let Ok(lease) = self.try_stage_from_l2(
+                        index,
+                        identity,
+                        l2,
+                        location,
+                        shape,
+                        token_count,
+                        lookup,
+                    )
+                {
+                    return Ok(Some(lease));
+                }
                 return Ok(None);
             }
-            let refreshed = self
-                .snapshot_ram_candidates(std::slice::from_ref(identity), shared_durable_fallback);
-            if let Some(view) = refreshed.first()
-                && view.radix_tokens.max(view.resident_tokens) >= token_count.get()
-            {
+            FillAcquireOutcome::Saturated => {
+                tracing::debug!(
+                    claim_key = %claim_key,
+                    saturated_count = self.inflight_fills.saturated_count(),
+                    "single-flight L3 fill table saturated; skipping durable stage"
+                );
                 return Ok(None);
             }
-            if location.kv_archive.is_none()
-                && let Some(l2) = &self.l2
-                && let Ok(lease) = self.try_stage_from_l2(
-                    index,
-                    identity,
-                    l2,
-                    location,
-                    shape,
-                    token_count,
-                    lookup,
-                )
-            {
-                return Ok(Some(lease));
-            }
-            return Ok(None);
         };
         let Some(reservation) = snapshot_headroom::reserve_staging(shape.bytes) else {
             return Ok(None);
@@ -2160,6 +2188,9 @@ mod tests {
             desc: &RuntimeKvPageDesc,
             _archive: &[u8],
         ) -> Result<()> {
+            if let Some(outcome) = self.fail_kv_imports.pop_front() {
+                outcome?;
+            }
             self.position = self.position.max(desc.token_start + desc.token_count);
             Ok(())
         }
@@ -2170,6 +2201,9 @@ mod tests {
             desc: &RuntimeKvPageDesc,
             _archive: &[u8],
         ) -> Result<()> {
+            if let Some(outcome) = self.fail_kv_imports.pop_front() {
+                outcome?;
+            }
             self.position = self.position.max(desc.token_start + desc.token_count);
             Ok(())
         }
@@ -3297,6 +3331,179 @@ mod tests {
             );
         }
 
+        root.close().unwrap();
+    }
+
+    #[test]
+    fn active_bus_transfer_tracker_counts_overflow_and_recovers_after_release() {
+        let tracker = Arc::new(ActiveBusTransferTracker::default());
+        let bytes = NonZeroU64::new(4096).unwrap();
+        let tokens = NonZeroUsize::new(16).unwrap();
+
+        let mut guards: Vec<_> = (0..MAX_ACTIVE_BUS_TRANSFERS)
+            .map(|idx| {
+                tracker.register(
+                    bytes,
+                    TransferDirection::L3ToHost,
+                    Some(PrefixKey(idx as u64 + 1)),
+                    Some(tokens),
+                )
+            })
+            .collect();
+        assert_eq!(tracker.len(), MAX_ACTIVE_BUS_TRANSFERS);
+        assert_eq!(tracker.overflow_count(), 0);
+
+        // 33rd concurrent registration overflows without panicking and increments overflow_count.
+        let overflow_guard = tracker.register(
+            bytes,
+            TransferDirection::HostToDevice,
+            Some(PrefixKey(999)),
+            Some(tokens),
+        );
+        assert_eq!(tracker.overflow_count(), 1);
+        assert_eq!(tracker.len(), MAX_ACTIVE_BUS_TRANSFERS);
+        drop(overflow_guard);
+        assert_eq!(tracker.len(), MAX_ACTIVE_BUS_TRANSFERS);
+
+        // Releasing one tracked slot allows the next registration to succeed cleanly.
+        guards.pop();
+        assert_eq!(tracker.len(), MAX_ACTIVE_BUS_TRANSFERS - 1);
+        let recovered = tracker.register(
+            bytes,
+            TransferDirection::HostToDevice,
+            Some(PrefixKey(1000)),
+            Some(tokens),
+        );
+        assert_eq!(tracker.len(), MAX_ACTIVE_BUS_TRANSFERS);
+        assert_eq!(tracker.overflow_count(), 1);
+
+        let mut snapshot = Vec::new();
+        tracker.snapshot_into(&mut snapshot);
+        assert!(snapshot.iter().any(|t| t.prefix == Some(PrefixKey(1000))));
+
+        drop(recovered);
+        drop(guards);
+        assert!(tracker.is_empty());
+        assert_eq!(tracker.overflow_count(), 1);
+    }
+
+    #[test]
+    fn rust_archive_decode_errors_classify_corrupt_and_evict_l2_even_with_lane_text() {
+        let _guard = super::super::TEST_HEADROOM_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let root = tempfile::tempdir().unwrap();
+        let (kv, config, base) = fixture(root.path());
+        let tokens = [1, 2, 3, 4, 5, 6, 7, 8];
+        let identity = kv.prefill_identity(&config, &base, 0, &tokens);
+        let manifest_key = spill_kv(&kv, &identity, &tokens);
+        let l3 = kv.l3.as_ref().unwrap();
+        let loc = l3
+            .locate_longest(&identity.namespace, &tokens, 8)
+            .unwrap()
+            .unwrap();
+        let fill = l3.load(&loc).unwrap();
+        let desc: RuntimeKvPageDesc =
+            serde_json::from_str(fill.kv_desc_json.as_deref().unwrap()).unwrap();
+
+        let archive_errors = [
+            (
+                "turboquant truncated archive mentioning lane",
+                skippy_runtime::decode_turboquant_kv_page(&desc, b"truncated")
+                    .expect_err("truncated TurboQuant archive must fail Rust decode")
+                    .context("turboquant lane header truncated"),
+            ),
+            (
+                "cachegen truncated archive mentioning lane",
+                skippy_runtime::decode_cachegen_kv_page(&desc, b"truncated")
+                    .expect_err("truncated CacheGen archive must fail Rust decode")
+                    .context("cachegen lane header truncated"),
+            ),
+        ];
+
+        for (label, decode_error) in archive_errors {
+            assert!(
+                kv.l2.as_ref().unwrap().promote(
+                    &identity.namespace,
+                    &tokens,
+                    &manifest_key,
+                    &fill.payload,
+                    &ExactStateExtra {
+                        kv_desc: Some(desc.clone())
+                    },
+                ),
+                "{label}: L2 promote must succeed"
+            );
+            let prepared = kv.stage_exact_state_restore(
+                std::slice::from_ref(&identity),
+                false,
+                RestorePolicy::SplitBoundary,
+            );
+            assert_eq!(
+                prepared.lease().expect("staged from L2").source(),
+                StagedSource::L2,
+                "{label}"
+            );
+            let mut runtime = TestRestoreRuntime::default();
+            runtime.fail_kv_imports.push_back(Err(decode_error));
+            let err = kv
+                .restore_staged_exact_state_with(&mut runtime, "sess", prepared, None)
+                .expect_err("Rust archive decode error must propagate");
+            assert!(format!("{err:#}").contains("lane"), "{label}");
+            assert!(
+                kv.l2.as_ref().unwrap().get(&identity, &loc).is_none(),
+                "{label}: Rust archive decode error must classify CorruptPayload and evict L2"
+            );
+        }
+
+        root.close().unwrap();
+    }
+
+    #[test]
+    fn saturated_inflight_fill_table_returns_none_without_waiting() {
+        let _guard = super::super::TEST_HEADROOM_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let root = tempfile::tempdir().unwrap();
+        let (kv, config, base) = fixture(root.path());
+        let kv = Arc::new(kv);
+        let tokens = [1, 2, 3, 4, 5, 6, 7, 8];
+        let identity = kv.prefill_identity(&config, &base, 0, &tokens);
+        spill_kv(&kv, &identity, &tokens);
+
+        // Fill all 64 single-flight slots with unrelated keys.
+        let mut held_claims = Vec::new();
+        for idx in 0..64 {
+            match kv.inflight_fills.try_acquire(&format!("busy-key-{idx}")) {
+                FillAcquireOutcome::Claimed(claim) => held_claims.push(claim),
+                other => panic!("expected Claimed for slot {idx}, got {other:?}"),
+            }
+        }
+        assert_eq!(kv.inflight_fills.saturated_count(), 0);
+
+        let control = CacheRuntimeContext::new(
+            "sat-test".to_string(),
+            Instant::now() + Duration::from_secs(5),
+            None,
+        );
+        let started = Instant::now();
+        let prepared = kv
+            .stage_exact_state_restore_for_request(
+                std::slice::from_ref(&identity),
+                false,
+                RestorePolicy::SplitBoundary,
+                &control,
+            )
+            .expect("saturation must degrade cleanly rather than fail");
+        assert!(prepared.lease().is_none());
+        assert_eq!(kv.inflight_fills.saturated_count(), 1);
+        assert!(
+            started.elapsed() < Duration::from_millis(500),
+            "saturated table must return immediately without calling wait_for_release"
+        );
+
+        drop(held_claims);
+        assert!(kv.inflight_fills.is_empty());
         root.close().unwrap();
     }
 }

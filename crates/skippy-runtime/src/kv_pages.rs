@@ -8,7 +8,7 @@ use skippy_cache::cachegen::archive::{
 };
 use skippy_ffi::{CacheGenRecordV1, KvPageChunk, KvPageDesc as RawKvPageDesc};
 
-use crate::error::{ensure_ok, free_error};
+use crate::error::{KvArchiveDecodeError, ensure_ok, free_error};
 use crate::session::StageSession;
 use crate::{
     CheckpointShape, GGML_TYPE_F16, GGML_TYPE_F32, GGML_TYPE_Q4_0, GGML_TYPE_Q8_0,
@@ -100,10 +100,16 @@ pub fn encode_cachegen_kv_page(desc: &RuntimeKvPageDesc, raw: &[u8]) -> Result<C
 
 /// Scalar oracle used by correctness tooling. Serving restores call the
 /// native device importer and never materialize this decoded allocation.
+fn kv_archive_decode_err(codec: &'static str, error: impl Into<anyhow::Error>) -> anyhow::Error {
+    anyhow::Error::new(KvArchiveDecodeError::new(codec, error.into()))
+}
+
 pub fn decode_cachegen_kv_page(desc: &RuntimeKvPageDesc, archive: &[u8]) -> Result<Vec<u8>> {
-    let raw_len = usize::try_from(desc.payload_bytes)?;
-    desc.validate_payload(raw_len)?;
-    decode_page(archive, raw_len)
+    let raw_len = usize::try_from(desc.payload_bytes)
+        .map_err(|err| kv_archive_decode_err("cachegen", err))?;
+    desc.validate_payload(raw_len)
+        .map_err(|err| kv_archive_decode_err("cachegen", err))?;
+    decode_page(archive, raw_len).map_err(|err| kv_archive_decode_err("cachegen", err))
 }
 
 /// Encode one complete F16 or F32 runtime KV page into the TurboQuant
@@ -119,9 +125,12 @@ pub fn encode_turboquant_kv_page(
 /// Restores the page bytes a TurboQuant archive approximates. Serving
 /// imports the result through the ordinary native page importer.
 pub fn decode_turboquant_kv_page(desc: &RuntimeKvPageDesc, archive: &[u8]) -> Result<Vec<u8>> {
-    let raw_len = usize::try_from(desc.payload_bytes)?;
-    desc.validate_payload(raw_len)?;
+    let raw_len = usize::try_from(desc.payload_bytes)
+        .map_err(|err| kv_archive_decode_err("turboquant", err))?;
+    desc.validate_payload(raw_len)
+        .map_err(|err| kv_archive_decode_err("turboquant", err))?;
     skippy_cache::turboquant::decode_page(archive, raw_len)
+        .map_err(|err| kv_archive_decode_err("turboquant", err))
 }
 
 fn turboquant_page_layout(desc: &RuntimeKvPageDesc) -> Result<PageLayout> {
@@ -670,13 +679,17 @@ impl StageSession {
         desc: &RuntimeKvPageDesc,
         archive: &[u8],
     ) -> Result<()> {
-        let raw_len = usize::try_from(desc.payload_bytes)?;
-        desc.validate_payload(raw_len)?;
+        let raw_len = usize::try_from(desc.payload_bytes)
+            .map_err(|err| kv_archive_decode_err("turboquant", err))?;
+        desc.validate_payload(raw_len)
+            .map_err(|err| kv_archive_decode_err("turboquant", err))?;
         if desc.component_count != 0 {
-            let page = skippy_cache::turboquant::decode_page(archive, raw_len)?;
+            let page = skippy_cache::turboquant::decode_page(archive, raw_len)
+                .map_err(|err| kv_archive_decode_err("turboquant", err))?;
             return self.import_kv_page(desc, page.as_slice());
         }
-        let token_count = usize::try_from(desc.token_count)?;
+        let token_count = usize::try_from(desc.token_count)
+            .map_err(|err| kv_archive_decode_err("turboquant", err))?;
         let range = token_count
             .div_ceil(TURBOQUANT_IMPORT_MAX_RANGES)
             .max(TURBOQUANT_IMPORT_MIN_TOKENS)
@@ -684,11 +697,13 @@ impl StageSession {
         let decode = |start: usize| -> Result<(RuntimeKvPageDesc, Vec<u8>)> {
             let count = range.min(token_count - start);
             let mut window = desc.clone();
-            window.token_start += u64::try_from(start)?;
+            window.token_start +=
+                u64::try_from(start).map_err(|err| kv_archive_decode_err("turboquant", err))?;
             window.token_count = count as u64;
-            let page =
-                skippy_cache::turboquant::decode_page_tokens(archive, raw_len, start, count)?;
-            window.payload_bytes = u64::try_from(page.len())?;
+            let page = skippy_cache::turboquant::decode_page_tokens(archive, raw_len, start, count)
+                .map_err(|err| kv_archive_decode_err("turboquant", err))?;
+            window.payload_bytes = u64::try_from(page.len())
+                .map_err(|err| kv_archive_decode_err("turboquant", err))?;
             Ok((window, page))
         };
         let mut pending = Some(decode(0)?);
@@ -728,13 +743,17 @@ impl StageSession {
         desc: &RuntimeKvPageDesc,
         archive: &[u8],
     ) -> Result<()> {
-        let raw_len = usize::try_from(desc.payload_bytes)?;
-        desc.validate_payload(raw_len)?;
+        let raw_len = usize::try_from(desc.payload_bytes)
+            .map_err(|err| kv_archive_decode_err("cachegen", err))?;
+        desc.validate_payload(raw_len)
+            .map_err(|err| kv_archive_decode_err("cachegen", err))?;
         if desc.codec == skippy_ffi::KV_PAGE_CODEC_ISWA_COMPOSITE_V1 && self.token_count != 0 {
             anyhow::bail!("composite ISWA CacheGen page import requires a fresh session");
         }
-        let validated = validate_archive(archive, raw_len)?;
-        let records = cachegen_records(&validated)?;
+        let validated = validate_archive(archive, raw_len)
+            .map_err(|err| kv_archive_decode_err("cachegen", err))?;
+        let records =
+            cachegen_records(&validated).map_err(|err| kv_archive_decode_err("cachegen", err))?;
         let raw = desc.as_raw();
         let mut error = ptr::null_mut();
         let status = unsafe {

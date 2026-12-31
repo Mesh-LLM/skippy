@@ -56,7 +56,17 @@ pub(super) fn reserved_bytes() -> u64 {
 impl Drop for SnapshotReservation {
     fn drop(&mut self) {
         if self.bytes > 0 {
-            self.counter.fetch_sub(self.bytes, Ordering::Release);
+            let prev = self
+                .counter
+                .try_update(Ordering::AcqRel, Ordering::Acquire, |cur| {
+                    Some(cur.saturating_sub(self.bytes))
+                })
+                .expect("saturating_sub update always returns Some");
+            debug_assert!(
+                prev >= self.bytes,
+                "SnapshotReservation underflow: reserved={prev} < releasing={}",
+                self.bytes
+            );
         }
     }
 }
@@ -538,5 +548,31 @@ mod tests {
         assert!(reserve_staging_with(&COUNTER, 1, || host(64, 8)).is_none());
         drop(lease);
         assert_eq!(COUNTER.load(Ordering::Acquire), 0);
+    }
+
+    #[test]
+    fn reservation_drop_saturates_instead_of_wrapping_on_accounting_skew() {
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
+        let reservation = SnapshotReservation {
+            bytes: 64,
+            counter: &COUNTER,
+        };
+        COUNTER.store(16, Ordering::Release);
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+            drop(reservation);
+        }));
+        assert_eq!(
+            COUNTER.load(Ordering::Acquire),
+            0,
+            "drop must saturate to 0 instead of wrapping to u64::MAX"
+        );
+        if cfg!(debug_assertions) {
+            assert!(
+                result.is_err(),
+                "debug_assert must fire on accounting underflow"
+            );
+        } else {
+            assert!(result.is_ok());
+        }
     }
 }

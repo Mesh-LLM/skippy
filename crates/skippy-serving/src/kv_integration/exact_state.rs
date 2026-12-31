@@ -1084,22 +1084,28 @@ impl ImportFailure {
     /// Classify a payload/archive import failure raised on an already-acquired
     /// session lane with a loaded model.
     ///
-    /// Only native `InvalidArgument` / `ModelError` failures indicate corrupt
-    /// payloads; other native statuses and non-`NativeError` Rust-level checks
+    /// Native `InvalidArgument` / `ModelError` failures and typed Rust-side
+    /// [`skippy_runtime::KvArchiveDecodeError`] failures indicate corrupt
+    /// payloads; other native statuses and untyped Rust-level checks
     /// (session/pool/context errors) default to `Transient` so healthy L2/radix
     /// entries are never evicted. Explicit payload/archive decode validation
     /// sites use [`Self::corrupt`] directly.
     pub(super) fn from_payload_import(error: anyhow::Error) -> Self {
-        let kind = match skippy_runtime::NativeError::find(&error) {
-            Some(native)
-                if matches!(
-                    native.status,
-                    skippy_runtime::Status::InvalidArgument | skippy_runtime::Status::ModelError
-                ) =>
-            {
-                ImportFailureKind::CorruptPayload
+        let kind = if skippy_runtime::KvArchiveDecodeError::find(&error).is_some() {
+            ImportFailureKind::CorruptPayload
+        } else {
+            match skippy_runtime::NativeError::find(&error) {
+                Some(native)
+                    if matches!(
+                        native.status,
+                        skippy_runtime::Status::InvalidArgument
+                            | skippy_runtime::Status::ModelError
+                    ) =>
+                {
+                    ImportFailureKind::CorruptPayload
+                }
+                Some(_) | None => ImportFailureKind::Transient,
             }
-            Some(_) | None => ImportFailureKind::Transient,
         };
         Self { kind, error }
     }
@@ -1660,7 +1666,9 @@ mod restore_gate_tests {
     #[test]
     fn import_failure_from_payload_import_classifies_native_and_rust_errors() {
         use super::{ImportFailure, ImportFailureKind};
-        use skippy_runtime::{NativeError, Status};
+        use skippy_runtime::{KvArchiveDecodeError, NativeError, Status};
+
+        let sample_desc = super::tests::native_desc();
 
         let cases: Vec<(&str, anyhow::Error, ImportFailureKind)> = vec![
             (
@@ -1686,6 +1694,28 @@ mod restore_gate_tests {
                     status: Status::ModelError,
                     message: "tensor shape mismatch".to_string(),
                 }),
+                ImportFailureKind::CorruptPayload,
+            ),
+            (
+                "rust turboquant truncated archive decode error",
+                skippy_runtime::decode_turboquant_kv_page(&sample_desc, b"truncated")
+                    .expect_err("truncated TurboQuant archive must fail Rust decode")
+                    .context("lane decode failed"),
+                ImportFailureKind::CorruptPayload,
+            ),
+            (
+                "rust cachegen truncated archive decode error",
+                skippy_runtime::decode_cachegen_kv_page(&sample_desc, b"truncated")
+                    .expect_err("truncated CacheGen archive must fail Rust decode")
+                    .context("lane header truncated"),
+                ImportFailureKind::CorruptPayload,
+            ),
+            (
+                "direct KvArchiveDecodeError mentioning lane",
+                anyhow::Error::new(KvArchiveDecodeError::new(
+                    "turboquant",
+                    anyhow::anyhow!("corrupt lane chunk"),
+                )),
                 ImportFailureKind::CorruptPayload,
             ),
             (
