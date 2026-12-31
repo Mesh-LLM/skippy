@@ -975,7 +975,7 @@ mod tests {
 
     #[test]
     fn verify_stop_contract_tracks_ignore_eos_and_non_eog_stop_sources() {
-        let collector = TextGenerationCollector::without_model(Vec::new(), |_| Ok(()))
+        let collector = TextGenerationCollector::without_model(Vec::new(), |_, _| Ok(()))
             .unwrap()
             .with_ignore_eos(true);
         let contract = collector.verify_stop_contract();
@@ -983,13 +983,13 @@ mod tests {
         assert!(contract.allows_folded_recurrent_trim());
 
         let default_collector =
-            TextGenerationCollector::without_model(Vec::new(), |_| Ok(())).unwrap();
+            TextGenerationCollector::without_model(Vec::new(), |_, _| Ok(())).unwrap();
         let default_contract = default_collector.verify_stop_contract();
         assert!(default_contract.stops_on_eog());
         assert!(default_contract.allows_folded_recurrent_trim());
 
         let stop_collector =
-            TextGenerationCollector::without_model(vec!["END"], |_| Ok(())).unwrap();
+            TextGenerationCollector::without_model(vec!["END"], |_, _| Ok(())).unwrap();
         assert!(stop_collector.verify_stop_contract().stops_on_eog());
         assert!(
             !stop_collector
@@ -997,7 +997,7 @@ mod tests {
                 .allows_folded_recurrent_trim()
         );
 
-        let emulated_collector = TextGenerationCollector::without_model(Vec::new(), |_| Ok(()))
+        let emulated_collector = TextGenerationCollector::without_model(Vec::new(), |_, _| Ok(()))
             .unwrap()
             .with_emulation_stop(true)
             .with_ignore_eos(true);
