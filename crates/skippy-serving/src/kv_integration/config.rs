@@ -359,7 +359,10 @@ impl KvStageIntegration {
             return Ok(None);
         };
         let payload_selection_reason = "loaded_graph_and_memory";
-        let dense_without_recurrent = admitted.resident && !admitted.resident_checkpoint;
+        let dense_without_recurrent = (admitted.resident && !admitted.resident_checkpoint)
+            || (!admitted.resident
+                && admitted.kv_recurrent
+                && model_state_kind == Some(ModelStateKind::Dense));
         // Model resolution and package admission own content verification.
         // Reuse their identity instead of reopening model files in the cache.
         let l3_manager = if config.source_model_sha256.is_some() || config.manifest_sha256.is_some()
@@ -1038,8 +1041,16 @@ fn disk_archive_codec(
         .map(|device| device.backend_device.to_ascii_lowercase())
         .unwrap_or_default();
     let metal = device.contains("metal") || device.starts_with("mtl");
-    let key = config.cache_type_k.trim().to_ascii_lowercase();
-    let value = config.cache_type_v.trim().to_ascii_lowercase();
+    let normalize_cache_type = |raw: &str| {
+        let trimmed = raw.trim().to_ascii_lowercase();
+        if trimmed.is_empty() {
+            "f16".to_string()
+        } else {
+            trimmed
+        }
+    };
+    let key = normalize_cache_type(&config.cache_type_k);
+    let value = normalize_cache_type(&config.cache_type_v);
     if metal
         && matches!(
             (key.as_str(), value.as_str()),

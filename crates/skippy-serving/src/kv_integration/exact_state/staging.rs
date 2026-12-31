@@ -895,20 +895,72 @@ impl StepCostModel for RestoreCostAdapter<'_> {
 
     fn note_host(&mut self, _host: &HostSample) {}
 
+    fn predict_staging(&self, shape: &CacheRestoreShape) -> Duration {
+        self.cost
+            .map_or(Duration::ZERO, |cost| cost.predict_staging(shape))
+    }
+
+    fn predict_import(&self, shape: &CacheRestoreShape) -> Duration {
+        self.cost
+            .map_or(Duration::ZERO, |cost| cost.predict_import(shape))
+    }
+
+    fn predict_restore(&self, shape: &CacheRestoreShape) -> Duration {
+        self.cost
+            .map_or(Duration::ZERO, |cost| cost.predict_restore(shape))
+    }
+
+    fn restore_beats_marginal_prefill(
+        &self,
+        restore: &CacheRestoreShape,
+        baseline_prefill_tokens: usize,
+        suffix_prefill_tokens: usize,
+        deepest_context: usize,
+    ) -> bool {
+        if baseline_prefill_tokens <= suffix_prefill_tokens {
+            return false;
+        }
+        let Some(cost) = self.cost else {
+            return true;
+        };
+        self.probe.admits_marginal_restore(
+            cost,
+            restore,
+            baseline_prefill_tokens,
+            suffix_prefill_tokens,
+            deepest_context,
+            self.now,
+        )
+    }
+
+    fn import_beats_marginal_prefill(
+        &self,
+        restore: &CacheRestoreShape,
+        baseline_prefill_tokens: usize,
+        suffix_prefill_tokens: usize,
+        deepest_context: usize,
+    ) -> bool {
+        if baseline_prefill_tokens <= suffix_prefill_tokens {
+            return false;
+        }
+        let Some(cost) = self.cost else {
+            return true;
+        };
+        cost.import_beats_marginal_prefill(
+            restore,
+            baseline_prefill_tokens,
+            suffix_prefill_tokens,
+            deepest_context,
+        )
+    }
+
     fn restore_beats_prefill(
         &self,
         restore: &CacheRestoreShape,
         prefill_tokens: usize,
         deepest_context: usize,
     ) -> bool {
-        if prefill_tokens == 0 {
-            return false;
-        }
-        let Some(cost) = self.cost else {
-            return true;
-        };
-        self.probe
-            .admits_restore(cost, restore, prefill_tokens, deepest_context, self.now)
+        self.restore_beats_marginal_prefill(restore, prefill_tokens, 0, deepest_context)
     }
 
     fn import_beats_prefill(
@@ -917,13 +969,7 @@ impl StepCostModel for RestoreCostAdapter<'_> {
         prefill_tokens: usize,
         deepest_context: usize,
     ) -> bool {
-        if prefill_tokens == 0 {
-            return false;
-        }
-        let Some(cost) = self.cost else {
-            return true;
-        };
-        cost.import_beats_prefill(restore, prefill_tokens, deepest_context)
+        self.import_beats_marginal_prefill(restore, prefill_tokens, 0, deepest_context)
     }
 }
 

@@ -34,6 +34,7 @@ pub(super) struct RestoreProbe {
 }
 
 impl RestoreProbe {
+    #[cfg(test)]
     fn admits_restore(
         &self,
         cost: &OnlineStepCost,
@@ -42,7 +43,24 @@ impl RestoreProbe {
         prompt_tokens: usize,
         now: Instant,
     ) -> bool {
-        if restore_beats_prefill(cost, shape, prefill_tokens, prompt_tokens) {
+        self.admits_marginal_restore(cost, shape, prefill_tokens, 0, prompt_tokens, now)
+    }
+
+    fn admits_marginal_restore(
+        &self,
+        cost: &OnlineStepCost,
+        shape: &CacheRestoreShape,
+        baseline_prefill_tokens: usize,
+        suffix_prefill_tokens: usize,
+        prompt_tokens: usize,
+        now: Instant,
+    ) -> bool {
+        if cost.restore_beats_marginal_prefill(
+            shape,
+            baseline_prefill_tokens,
+            suffix_prefill_tokens,
+            prompt_tokens,
+        ) {
             return true;
         }
         let mut next = self
@@ -61,6 +79,7 @@ impl RestoreProbe {
 /// The gate a restore passes: predicted faster than prefilling the
 /// `prefill_tokens` it covers, at the context depth the request reaches
 /// either way, the deeper of its prompt and the record.
+#[cfg(test)]
 fn restore_beats_prefill(
     cost: &OnlineStepCost,
     restore: &CacheRestoreShape,
