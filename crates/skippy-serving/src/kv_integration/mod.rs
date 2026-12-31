@@ -52,6 +52,7 @@ mod resident_prefill_tests;
 mod tier_metrics;
 use record_worker::{ExactStateRecordWorker, WorkerCompletion};
 pub(crate) use resident_offload::ShutdownFlush;
+pub mod resident_branches;
 mod resident_prefix;
 mod turn_persistence;
 

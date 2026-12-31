@@ -86,3 +86,4 @@
 0086-inkling-cap-image-tokens-before-creating-patch-entries.patch
 0087-skippy-free-a-kept-sampler-before-a-decode-it-cannot-serve.patch
 0088-skippy-refresh-contested-checkpoint-slot-claims.patch
+0089-skippy-resident-rotation-reads.patch

@@ -1,0 +1,231 @@
+From dc82d5f6e45fafa5e681eaf7d0e933c30ebaca0a Mon Sep 17 00:00:00 2001
+From: Skippy <skippy@localhost>
+Date: Thu, 31 Dec 2026 09:13:32 +0000
+Subject: [PATCH] fix(cache): keep immutable rotation reads eligible for
+ resident prefixes
+
+---
+ src/llama-graph.cpp                      |   1 +
+ src/skippy/state_effects.h               |   5 ++
+ src/skippy/state_memory.cpp              |   7 +-
+ src/skippy/tests/recurrent_retention.cpp | 109 +++++++++++++++++++++++
+ tests/test-skippy-kv-page-export.cpp     |   9 ++
+ 5 files changed, 130 insertions(+), 1 deletion(-)
+
+diff --git a/src/llama-graph.cpp b/src/llama-graph.cpp
+index 092082315..f0dfc4d1a 100644
+--- a/src/llama-graph.cpp
++++ b/src/llama-graph.cpp
+@@ -2247,6 +2247,7 @@ void llm_graph_context::state_read_rotation(const std::vector<ggml_tensor *> & r
+     for (uint32_t il = 0; il < rot.size(); ++il) {
+         if (rot[il] != nullptr) {
+             state_read(skippy_state_kind::derived_persistent, rot[il], (int32_t) il);
++            res->state_effects.back().source = skippy_state_source::rotation_matrix;
+         }
+     }
+ }
+diff --git a/src/skippy/state_effects.h b/src/skippy/state_effects.h
+index e3c4337e9..68d2291ff 100644
+--- a/src/skippy/state_effects.h
++++ b/src/skippy/state_effects.h
+@@ -42,6 +42,10 @@ enum class skippy_state_residency : int32_t {
+     per_stage   = 1,
+ };
+ 
++// Graph identity still describes the same persistent read. Only cache admission
++// needs to know which storage is initialized once by the KV allocator.
++enum class skippy_state_source { session, rotation_matrix };
++
+ struct skippy_state_effect {
+     skippy_state_kind kind = skippy_state_kind::kv_key;
+     skippy_state_access access = skippy_state_access::read;
+@@ -54,6 +58,7 @@ struct skippy_state_effect {
+     /** Per-owner write order: zero-based, contiguous; -1 only for read declarations. */
+     int64_t write_ordinal = -1;
+     skippy_state_residency residency = skippy_state_residency::layer_local;
++    skippy_state_source source = skippy_state_source::session;
+ };
+ 
+ // Resolve a possibly-view tensor to its canonical backing storage.
+diff --git a/src/skippy/state_memory.cpp b/src/skippy/state_memory.cpp
+index 57348c439..ac95f0830 100644
+--- a/src/skippy/state_memory.cpp
++++ b/src/skippy/state_memory.cpp
+@@ -160,7 +160,12 @@ uint32_t skippy_graph_cache_capabilities(const llm_graph_result & result) {
+             case skippy_state_kind::recurrent_ssm:
+                 break;
+             case skippy_state_kind::derived_persistent:
+-                supported &= SKIPPY_MEMORY_CACHE_FULL_STATE;
++                // init_rotation fills these Hadamard matrices once for the whole
++                // context. Any write (including an inferred one) still vetoes sharing.
++                if (effect.source != skippy_state_source::rotation_matrix ||
++                        effect.access != skippy_state_access::read) {
++                    supported &= SKIPPY_MEMORY_CACHE_FULL_STATE;
++                }
+                 break;
+         }
+     }
+diff --git a/src/skippy/tests/recurrent_retention.cpp b/src/skippy/tests/recurrent_retention.cpp
+index 5ac556099..894f675be 100644
+--- a/src/skippy/tests/recurrent_retention.cpp
++++ b/src/skippy/tests/recurrent_retention.cpp
+@@ -8,6 +8,7 @@
+ #include "ggml-cpu.h"
+ #include <algorithm>
+ #include <array>
++#include <chrono>
+ #include <cmath>
+ #include <cstdio>
+ #include <cstdlib>
+@@ -517,6 +518,110 @@ void mixed_steps_match_apart(const char * path, uint32_t retention, bool grouped
+     CHECK(within_batch_shape_budget(maximum, order_noise));
+ }
+ 
++void check_branches(const char * path) {
++    auto config = config_for(0);
++    config.lane_count = 1;
++    config.ctx_size = 65536;
++    config.n_batch = config.n_ubatch = 2048;
++    config.cache_type_k = config.cache_type_v = GGML_TYPE_Q8_0;
++    config.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_ENABLED;
++    config.swa_full = SKIPPY_TRISTATE_TRUE;
++    auto model = open(path, &config);
++    const auto caps = skippy_model_memory_cache_capabilities(model.value);
++    std::fprintf(stderr, "BRANCH_CAPS bits=%u\n", caps);
++    CHECK(caps & SKIPPY_MEMORY_CACHE_RESIDENT);
++    CHECK(caps & SKIPPY_MEMORY_CACHE_RESIDENT_ATTENTION);
++    CHECK(caps & SKIPPY_MEMORY_CACHE_RESIDENT_CHECKPOINT);
++    Session live(model.value);
++    const auto save = [&](int id) {
++        ok([&](auto e) { return skippy_session_save_prefix(live.value, id, live.value->n_past, e); });
++    };
++    const auto restore = [&](int id, const std::vector<llama_token> & tokens) {
++        ok([&](auto e) { return skippy_session_restore_prefix(live.value, id, tokens.data(), tokens.size(), e); });
++        CHECK(live.value->token_history == tokens);
++    };
++    const auto release = [&](int id) {
++        ok([&](auto e) { return skippy_session_drop_sequence(live.value, id, e); });
++    };
++    prefill(live.value, prefix);
++    save(2);
++    prefill(live.value, {12, 13});
++    auto left = live.value->token_history;
++    const Snapshot left_state(live.value);
++    save(3);
++    auto reference = teacher_trace(live.value);
++    restore(2, prefix);
++    prefill(live.value, {14, 15});
++    auto right = live.value->token_history;
++    const Snapshot right_state(live.value);
++    save(4);
++    auto other = teacher_trace(live.value);
++    CHECK(difference(reference, other) > logit_limit);
++    release(2);
++    restore(3, left);
++    same_snapshot(left_state, Snapshot(live.value));
++    restore(4, right);
++    same_snapshot(right_state, Snapshot(live.value));
++    // Keep the left branch pinned while checking the right. Drop the
++    // right branch before checking the left to match both original layouts.
++    release(4);
++    compare(other, teacher_trace(live.value), "right-after-left");
++    restore(3, left);
++    release(3);
++    same_snapshot(left_state, Snapshot(live.value));
++    compare(reference, teacher_trace(live.value), "left-after-right");
++    std::fprintf(stderr, "BRANCH_ISOLATION PASS\n");
++    if (!std::getenv("SKIPPY_TEST_BRANCH_TIMING")) { return; }
++    live.release();
++    Session timed(model.value);
++    using clock = std::chrono::steady_clock;
++    for (size_t depth : {8192, 32768, 46779, 64512}) {
++        while (timed.value->token_history.size() < depth) {
++            const size_t count = std::min<size_t>(2048, depth - timed.value->token_history.size());
++            std::vector<llama_token> tokens(count);
++            for (size_t i = 0; i < count; ++i) { tokens[i] = 1 + (i * 17) % 131; }
++            prefill(timed.value, tokens);
++        }
++        const auto path_tokens = timed.value->token_history;
++        for (int trial = -2; trial < 100; ++trial) {
++            if (trial >= 0 && trial % 20 == 0) {
++                const auto begin = clock::now();
++                const int32_t end = model.value->model->n_layer_phys();
++                size_t size = 0;
++                skippy_error * error = nullptr;
++                CHECK(skippy_export_full_state(timed.value, 0, end, nullptr, 0, &size, &error)
++                        == SKIPPY_STATUS_BUFFER_TOO_SMALL);
++                skippy_error_free(error);
++                std::vector<uint8_t> image(size);
++                ok([&](auto e) { return skippy_export_full_state(timed.value, 0, end,
++                        image.data(), image.size(), &size, e); });
++                CHECK(size == image.size() && size > 0);
++                std::fprintf(stderr, "FULL_US %zu %d %zu %.3f\n", depth, trial, size,
++                        std::chrono::duration<double, std::micro>(clock::now()-begin).count());
++            }
++            const auto start = clock::now();
++            ok([&](auto e) { return skippy_session_save_prefix(timed.value, 2, depth, e); });
++            const auto frozen = clock::now();
++            uint64_t bytes = 0;
++            ok([&](auto e) { return skippy_session_resident_prefix_bytes(timed.value, 2, &bytes, e); });
++            const auto writing = clock::now();
++            prefill(timed.value, {7});
++            const auto written = clock::now();
++            ok([&](auto e) { return skippy_session_restore_prefix(timed.value, 2, path_tokens.data(), depth, e); });
++            const auto restored = clock::now();
++            ok([&](auto e) { return skippy_session_drop_sequence(timed.value, 2, e); });
++            const auto done = clock::now();
++            CHECK(timed.value->token_history == path_tokens);
++            if (trial >= 0) {
++                const auto us = [](auto d) { return std::chrono::duration<double, std::micro>(d).count(); };
++                std::fprintf(stderr, "BRANCH_US %zu %d %llu %.3f %.3f %.3f %.3f\n", depth, trial,
++                        (unsigned long long) bytes, us(frozen-start), us(written-writing),
++                        us(restored-written), us(done-restored));
++            }
++        }
++    }
++}
++
+ void defaults(const char * path) {
+     CHECK(skippy_runtime_config_default().recurrent_rollback_tokens == 2);
+     {
+@@ -551,6 +656,10 @@ int main(int argc, char ** argv) {
+         test_backend = ggml_backend_dev_name(device);
+     }
+     std::fprintf(stderr, "TEST_BACKEND name=%s gpu=%d\n", test_backend, test_gpu);
++    if (std::getenv("SKIPPY_TEST_RESIDENT_BRANCHES")) {
++        check_branches(argv[1]);
++        return 0;
++    }
+     batch_shape_budget_regression();
+     const char * override_depth = std::getenv("SKIPPY_RS_SEQ");
+     CHECK(override_depth == nullptr || override_depth[0] == '\0');
+diff --git a/tests/test-skippy-kv-page-export.cpp b/tests/test-skippy-kv-page-export.cpp
+index 99ecf6f12..2c3f3fa87 100644
+--- a/tests/test-skippy-kv-page-export.cpp
++++ b/tests/test-skippy-kv-page-export.cpp
+@@ -70,6 +70,8 @@ static bool graph_cache_capabilities_cover_complete_state() {
+             capabilities(skippy_state_kind::derived_persistent) != SKIPPY_MEMORY_CACHE_FULL_STATE) {
+         return false;
+     }
++    result.state_effects.front().source = skippy_state_source::rotation_matrix;
++    if (skippy_graph_cache_capabilities(result) != SKIPPY_MEMORY_CACHE_FULL_STATE) { return false; }
+     // Declared auxiliary outputs still validate their exact write target.
+     capabilities(skippy_state_kind::auxiliary_output);
+     result.state_effects.back().storage = input;
+@@ -99,6 +101,13 @@ static bool graph_cache_capabilities_cover_complete_state() {
+     };
+     if (skippy_graph_cache_capabilities(result) != admitted) { return false; }
+ 
++    result.state_effects.push_back({skippy_state_kind::derived_persistent, skippy_state_access::read,
++            0, input, nullptr});
++    if (skippy_graph_cache_capabilities(result) != SKIPPY_MEMORY_CACHE_FULL_STATE) { return false; }
++    result.state_effects.back().source = skippy_state_source::rotation_matrix;
++    if (skippy_graph_cache_capabilities(result) != admitted) { return false; }
++    result.state_effects.clear();
++
+     // Context-owned cross-attention state is missing even from full memory
+     // snapshots. Each input owner declares that fact without a family lookup.
+     result.add_input(std::make_unique<llm_graph_input_cross_embd>(nullptr));
+-- 
+2.43.0
+
