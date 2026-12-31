@@ -42,6 +42,49 @@ impl From<ImportedExactState> for ExactStateRestore {
     }
 }
 
+pub(crate) enum PrefixRestoreHit {
+    Exact(ImportedExactState),
+    Resident(crate::kv_integration::ResidentPrefixRestore),
+}
+
+impl PrefixRestoreHit {
+    pub(crate) fn token_count(&self) -> usize {
+        match self {
+            Self::Exact(hit) => hit.token_count,
+            Self::Resident(hit) => hit.token_count,
+        }
+    }
+}
+
+pub(crate) struct PreparedFallbackRestore {
+    pub(crate) hit: Option<PrefixRestoreHit>,
+    pub(crate) recovered_exact_error: Option<anyhow::Error>,
+}
+
+pub(crate) enum PreparedRestoreFallbackError {
+    Exact(anyhow::Error),
+    Resident {
+        error: anyhow::Error,
+        recovered_exact_error: Option<anyhow::Error>,
+    },
+}
+
+impl PreparedRestoreFallbackError {
+    pub(crate) fn into_anyhow(self) -> anyhow::Error {
+        match self {
+            Self::Exact(error) => error,
+            Self::Resident {
+                error,
+                recovered_exact_error: Some(exact_error),
+            } => error.context(format!("exact restore also failed: {exact_error:#}")),
+            Self::Resident {
+                error,
+                recovered_exact_error: None,
+            } => error,
+        }
+    }
+}
+
 impl KvStageIntegration {
     /// Synchronously locate and restore an exact prefix. Scheduled callers use
     /// prepared metadata so this lookup does not hold the shared runtime lock.
@@ -102,6 +145,64 @@ impl KvStageIntegration {
             )
         })?;
         hit.map(Some).ok_or(error)
+    }
+
+    /// Consume a prepared exact-state restore and, on miss or verified clean
+    /// rollback (`canonical_session_position == Ok(0)`), fall back to
+    /// `restore_resident_prefix` or cold prefill while surfacing any recovered
+    /// exact-state error for telemetry and error counters.
+    pub(crate) fn restore_prepared_exact_or_fallback(
+        &self,
+        runtime: &mut crate::frontend::iteration_scheduler::GlobalRuntimeMutation<'_>,
+        session_id: &str,
+        prepared: &mut PreparedExactStateRestore,
+        prefill_tokens: &[i32],
+        cold_prefill_cost: Option<f64>,
+    ) -> std::result::Result<PreparedFallbackRestore, PreparedRestoreFallbackError> {
+        let recovered_exact_error = match self.restore_prepared_exact_state(
+            runtime,
+            session_id,
+            prepared,
+            cold_prefill_cost,
+        ) {
+            Ok(Some(restored)) => {
+                return Ok(PreparedFallbackRestore {
+                    hit: Some(PrefixRestoreHit::Exact(restored)),
+                    recovered_exact_error: None,
+                });
+            }
+            Ok(None) => None,
+            Err(error) if matches!(runtime.canonical_session_position(session_id), Ok(0)) => {
+                Some(error)
+            }
+            Err(error) => return Err(PreparedRestoreFallbackError::Exact(error)),
+        };
+        if self.records_resident_prefixes() {
+            match self.restore_resident_prefix(
+                runtime,
+                session_id,
+                prepared.identities(),
+                prefill_tokens,
+            ) {
+                Ok(Some(restored)) => {
+                    return Ok(PreparedFallbackRestore {
+                        hit: Some(PrefixRestoreHit::Resident(restored)),
+                        recovered_exact_error,
+                    });
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    return Err(PreparedRestoreFallbackError::Resident {
+                        error,
+                        recovered_exact_error,
+                    });
+                }
+            }
+        }
+        Ok(PreparedFallbackRestore {
+            hit: None,
+            recovered_exact_error,
+        })
     }
 }
 

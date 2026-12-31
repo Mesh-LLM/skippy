@@ -1,5 +1,5 @@
 mod batch_policy;
-pub(super) mod cache_runtime;
+pub(crate) mod cache_runtime;
 mod cache_wave;
 mod command_queue;
 mod command_waits;
@@ -1378,16 +1378,8 @@ impl IterationScheduler {
         self.shared.adaptive_block_mode
     }
 
-    #[expect(dead_code, reason = "wired in binary transport restore parity commit")]
     pub(crate) fn restores_prefixes_alone(&self) -> bool {
         self.shared.direct_sessions.restores_prefixes_alone()
-    }
-
-    #[expect(dead_code, reason = "wired in binary transport restore parity commit")]
-    pub(crate) fn set_restores_prefixes_alone(&self, alone: bool) {
-        self.shared
-            .direct_sessions
-            .set_restores_prefixes_alone(alone);
     }
 
     pub(crate) fn new(

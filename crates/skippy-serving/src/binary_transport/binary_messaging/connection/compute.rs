@@ -154,43 +154,118 @@ fn prepare_binary_frame(
     let lookup_needed = kv.is_some_and(|cache| cache.should_lookup())
         && message.kind.is_prefill()
         && !message.kind.requires_predicted_reply()
-        && !token_ids.is_empty();
+        && !token_ids.is_empty()
+        && iteration_scheduler.restores_prefixes_alone();
     let lookup_result = if lookup_needed {
         let lookup_config = config.clone();
-        let prepared = prepare_binary_prefill(
+        let deadline = Instant::now() + crate::binary_transport::binary_kv::BINARY_STAGE_TIMEOUT;
+        let mut prepared = prepare_binary_prefill(
             config,
             kv,
             session_key,
             &message,
             &token_ids,
             output_activation_width,
+            true,
+            deadline,
+            context.cancellation,
+        )?;
+        let staged = prepared.as_mut().and_then(
+            crate::binary_transport::binary_kv::PreparedBinaryPrefill::take_staged_for_scheduler,
         );
         let lookup_telemetry = telemetry.clone();
         let lookup_session_key = session_key.to_owned();
         let lookup_token_ids = token_ids.clone();
-        let (returned_message, auto_align, lookup_result) = iteration_scheduler
-            .execute_global_mutation("binary-prefix-lookup", move |runtime| {
-                let auto_align = align_session_to_target(
-                    runtime,
-                    &lookup_telemetry,
-                    &lookup_session_key,
-                    align_target,
+        let (returned_message, auto_align, lookup_result) = if let Some(staged) = staged {
+            let prompt_tokens: std::sync::Arc<[i32]> = std::sync::Arc::from(token_ids.as_slice());
+            let staged_tokens = staged.staged_tokens();
+            let refresh_kv = std::sync::Arc::clone(
+                prepared
+                    .as_ref()
+                    .expect("staged restore requires prepared binary prefill")
+                    .kv(),
+            );
+            let refresh_config = config.clone();
+            let refresh_identities = prepared
+                .as_ref()
+                .expect("staged restore requires prepared binary prefill")
+                .identities()
+                .to_vec();
+            let scheduling = refresh_kv.scheduling_policy();
+            let priority = crate::stage_request_class::stage_request_class(config, message.state)
+                .tier()
+                .priority();
+            iteration_scheduler
+                .execute_cache_aware_runtime_timed(
+                    "binary-prefix-lookup",
+                    crate::frontend::iteration_scheduler::cache_runtime::CacheAwareRuntimeRequest {
+                        operation_id: format!("binary-prefill-{session_key}"),
+                        deadline,
+                        cancellation: Some(context.cancellation),
+                        prompt_tokens,
+                        priority,
+                        scheduling,
+                        refresh_affinity: Box::new(move || {
+                            refresh_kv.peek_cache_affinity_with_staged(
+                                &refresh_config,
+                                &refresh_identities,
+                                staged_tokens,
+                            )
+                        }),
+                        prepared: Some(staged),
+                    },
+                    move |runtime, _control, staged| {
+                        if let Some(prepared) = prepared.as_mut() {
+                            prepared.restore_staged_from_scheduler(staged);
+                        }
+                        let auto_align = align_session_to_target(
+                            runtime,
+                            &lookup_telemetry,
+                            &lookup_session_key,
+                            align_target,
+                        )
+                        .map_err(|error| {
+                            skippy_inference_api::InferenceError::backend(format!("{error:#}"))
+                        })?;
+                        let lookup_result = maybe_lookup_binary_prefill(
+                            &lookup_config,
+                            runtime,
+                            prepared,
+                            &lookup_telemetry,
+                            &lookup_session_key,
+                            &message,
+                            &lookup_token_ids,
+                        );
+                        Ok((message, auto_align, lookup_result))
+                    },
                 )
-                .map_err(|error| {
-                    skippy_inference_api::InferenceError::backend(format!("{error:#}"))
-                })?;
-                let lookup_result = maybe_lookup_binary_prefill(
-                    &lookup_config,
-                    runtime,
-                    prepared,
-                    &lookup_telemetry,
-                    &lookup_session_key,
-                    &message,
-                    &lookup_token_ids,
-                );
-                Ok((message, auto_align, lookup_result))
-            })
-            .map_err(|error| anyhow::anyhow!(format!("{error:#}")))?;
+                .map(|outcome| outcome.value)
+                .map_err(|error| anyhow::anyhow!(format!("{error:#}")))?
+        } else {
+            iteration_scheduler
+                .execute_global_mutation("binary-prefix-lookup", move |runtime| {
+                    let auto_align = align_session_to_target(
+                        runtime,
+                        &lookup_telemetry,
+                        &lookup_session_key,
+                        align_target,
+                    )
+                    .map_err(|error| {
+                        skippy_inference_api::InferenceError::backend(format!("{error:#}"))
+                    })?;
+                    let lookup_result = maybe_lookup_binary_prefill(
+                        &lookup_config,
+                        runtime,
+                        prepared,
+                        &lookup_telemetry,
+                        &lookup_session_key,
+                        &message,
+                        &lookup_token_ids,
+                    );
+                    Ok((message, auto_align, lookup_result))
+                })
+                .map_err(|error| anyhow::anyhow!(format!("{error:#}")))?
+        };
         message = returned_message;
         alignment = auto_align;
         lookup_result

@@ -122,8 +122,11 @@ fn durable_cost_only_counts_prefill_beyond_the_radix_hit() {
     spill(&kv, &identity);
     let prepared = kv.prepare_local_restore(&[identity]);
     let candidate = kv.ordered_restore_candidates(&prepared).pop().unwrap();
+    let policy = RestorePolicy::LocalExtend {
+        stride_tokens: std::num::NonZeroUsize::new(2).unwrap(),
+    };
     for (matched, expected) in [(0, Some(8)), (6, Some(2)), (7, None), (8, None), (9, None)] {
-        let lookup = candidate.durable_extension(matched, 2);
+        let lookup = candidate.durable_extension(matched, policy);
         assert_eq!(lookup.map(|l| l.saved_prefill.get()), expected);
     }
     drop(prepared);
@@ -220,7 +223,12 @@ fn local_extensions_price_only_tokens_beyond_native_ram_and_recheck_growth() {
     let candidate = kv.ordered_restore_candidates(&prepared).pop().unwrap();
     assert_eq!(
         candidate
-            .durable_extension(0, 2)
+            .durable_extension(
+                0,
+                RestorePolicy::LocalExtend {
+                    stride_tokens: std::num::NonZeroUsize::new(2).unwrap(),
+                },
+            )
             .unwrap()
             .saved_prefill
             .get(),

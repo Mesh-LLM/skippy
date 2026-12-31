@@ -38,7 +38,10 @@ mod snapshot_validation;
 pub(crate) use exact_state::{
     CaptureAdmission, ExactStateAdmissionBudget, ExactStateKvExport, SessionEndCapture,
 };
-pub(crate) use exact_state::{MAX_STAGING_SLOTS, PreparedExactStateRestore, StagingExecutor};
+pub(crate) use exact_state::{
+    MAX_STAGING_SLOTS, PrefixRestoreHit, PreparedExactStateRestore, PreparedRestoreFallbackError,
+    StagingExecutor,
+};
 mod identity;
 mod l2_serving;
 mod l3_eviction;
