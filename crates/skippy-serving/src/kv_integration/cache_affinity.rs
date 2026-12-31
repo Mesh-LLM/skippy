@@ -10,29 +10,52 @@ impl KvStageIntegration {
         config: &StageConfig,
         identities: &[PrefillKvIdentity],
     ) -> CacheAffinity {
+        self.peek_cache_affinity_with_staged(config, identities, None)
+    }
+
+    /// Inspect cache value for scheduling without mutating LRU recency,
+    /// combining any live radix hit with an off-lock staged checkpoint's
+    /// token count under the same `min_tokens` gate.
+    pub fn peek_cache_affinity_with_staged(
+        &self,
+        config: &StageConfig,
+        identities: &[PrefillKvIdentity],
+        staged_tokens: Option<usize>,
+    ) -> CacheAffinity {
         if !self.should_lookup() {
             return CacheAffinity::default();
         }
-        let radix = match self.radix.try_lock() {
-            Ok(radix) => radix,
-            Err(std::sync::TryLockError::WouldBlock) => return CacheAffinity::default(),
-            Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
-        };
-        let cache_epoch = radix.epoch();
-        let matched_tokens = identities
-            .iter()
-            .filter_map(|identity| match self.payload {
-                StagePrefixCachePayload::ResidentKv => self
-                    .peek_native_prefix(&radix, &identity.namespace, &identity.token_ids)
-                    .map(|hit| hit.matched_tokens),
-                StagePrefixCachePayload::KvRecurrent | StagePrefixCachePayload::FullState => radix
-                    .peek_recurrent(&identity.namespace, &identity.token_ids)
-                    .map(|hit| hit.matched_tokens),
-                StagePrefixCachePayload::Disabled => None,
-            })
-            .filter(|matched_tokens| self.meets_shared_prefix_min_tokens(*matched_tokens))
-            .max()
+        let staged_matched = staged_tokens
+            .filter(|tokens| self.meets_shared_prefix_min_tokens(*tokens))
             .unwrap_or(0);
+        let radix = match self.radix.try_lock() {
+            Ok(radix) => Some(radix),
+            Err(std::sync::TryLockError::WouldBlock) => None,
+            Err(std::sync::TryLockError::Poisoned(poisoned)) => Some(poisoned.into_inner()),
+        };
+        let (radix_matched, cache_epoch) = match radix {
+            Some(radix) => {
+                let cache_epoch = radix.epoch();
+                let matched = identities
+                    .iter()
+                    .filter_map(|identity| match self.payload {
+                        StagePrefixCachePayload::ResidentKv => self
+                            .peek_native_prefix(&radix, &identity.namespace, &identity.token_ids)
+                            .map(|hit| hit.matched_tokens),
+                        StagePrefixCachePayload::KvRecurrent
+                        | StagePrefixCachePayload::FullState => radix
+                            .peek_recurrent(&identity.namespace, &identity.token_ids)
+                            .map(|hit| hit.matched_tokens),
+                        StagePrefixCachePayload::Disabled => None,
+                    })
+                    .filter(|matched_tokens| self.meets_shared_prefix_min_tokens(*matched_tokens))
+                    .max()
+                    .unwrap_or(0);
+                (matched, cache_epoch)
+            }
+            None => (0, 0),
+        };
+        let matched_tokens = radix_matched.max(staged_matched);
         if matched_tokens == 0 {
             return CacheAffinity::default();
         }
@@ -151,6 +174,37 @@ mod tests {
             CacheAffinity::default()
         );
         assert!(started.elapsed() < Duration::from_millis(100));
+
+        release_tx.send(()).unwrap();
+        holder.join().unwrap();
+    }
+
+    #[test]
+    fn staged_tokens_respect_min_tokens_and_surface_even_when_radix_is_busy() {
+        let config = test_config(); // min_tokens = 64
+        let integration =
+            KvStageIntegration::from_test_state(&config, skippy_runtime::ModelStateKind::Dense)
+                .unwrap()
+                .unwrap();
+
+        assert_eq!(
+            integration.peek_cache_affinity_with_staged(&config, &[], Some(32)),
+            CacheAffinity::default(),
+            "staged tokens below min_tokens must not bypass the min_tokens gate"
+        );
+
+        let radix = Arc::clone(&integration.radix);
+        let (locked_tx, locked_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let holder = std::thread::spawn(move || {
+            let _guard = radix.lock().unwrap();
+            locked_tx.send(()).unwrap();
+            release_rx.recv().unwrap();
+        });
+        locked_rx.recv().unwrap();
+
+        let affinity = integration.peek_cache_affinity_with_staged(&config, &[], Some(96));
+        assert_eq!(affinity.matched_tokens(), 96);
 
         release_tx.send(()).unwrap();
         holder.join().unwrap();

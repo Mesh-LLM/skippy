@@ -7,11 +7,12 @@ use super::iteration_work::IterationWork;
 use crate::runtime_state::RuntimeState;
 use skippy_protocol::{BatchMixing, BatchPolicyKind, PrefillPrompts};
 use skippy_scheduler::step_plan::{
-    CacheCaptureOffer, CacheCapturePolicy, CacheCaptureShape, CaptureMode, ChunkGrid, ChunkOffer,
-    DecodeRows, EngineFacts, GeneratingRequest, GenerationMode, HoldReason, MinChunk,
-    OnlineStepCost, OutputBoundHint, PartitionParams, PrefixKey, PrefixReuse, SetupAwarePartition,
-    StallCap, StepClass, StepCostModel, StepCostTerms, StepLimits, StepMixing, StepPolicy,
-    StepShape, StepTokens, StepView, Ubatch, WaitingPrompt,
+    ActiveBusTransfer, CacheCaptureOffer, CacheCapturePolicy, CacheCaptureShape, CaptureMode,
+    ChunkGrid, ChunkOffer, DecodeRows, DeviceImportOffer, EngineFacts, GeneratingRequest,
+    GenerationMode, HoldReason, MinChunk, OnlineStepCost, OutputBoundHint, PartitionParams,
+    PrefixKey, PrefixReuse, SetupAwarePartition, StagingOffer, StallCap, StepClass, StepCostModel,
+    StepCostTerms, StepDecision, StepLimits, StepMixing, StepPolicy, StepShape, StepTokens,
+    StepView, Ubatch, WaitingPrompt,
 };
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::num::{NonZeroU32, NonZeroUsize};
@@ -65,9 +66,27 @@ struct QueuedView {
 
 impl QueuedView {
     fn view<'a>(&'a self, captures: &'a [CacheCaptureOffer]) -> Option<StepView<'a>> {
-        StepView::new_with_captures(&self.generating, &self.waiting, captures, self.limits)
-            .ok()
-            .map(|view| view.with_mixing(self.mixing))
+        self.view_with_transfers(captures, &[], &[], &[])
+    }
+
+    fn view_with_transfers<'a>(
+        &'a self,
+        captures: &'a [CacheCaptureOffer],
+        stagings: &'a [StagingOffer],
+        imports: &'a [DeviceImportOffer],
+        active_transfers: &'a [ActiveBusTransfer],
+    ) -> Option<StepView<'a>> {
+        StepView::new_with_transfers(
+            &self.generating,
+            &self.waiting,
+            captures,
+            stagings,
+            imports,
+            active_transfers,
+            self.limits,
+        )
+        .ok()
+        .map(|view| view.with_mixing(self.mixing))
     }
 }
 
@@ -409,6 +428,40 @@ impl StepPlannerState {
             self.policy.note_unshaped_capture_step();
         }
         Some(outcome)
+    }
+
+    /// Plan a step-boundary `Host -> Device` import (and side-car staging
+    /// offers) against live KV-pool room, decode stall caps, and active bus
+    /// transfers.
+    #[allow(dead_code)] // Wired into scheduler work turns in Card 2.5.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn plan_import_step_with_engine(
+        &mut self,
+        runtime: &mut RuntimeState,
+        queue: &VecDeque<DirectIteration>,
+        limits: BatchLimits,
+        engine: EngineFacts,
+        imports: &[DeviceImportOffer],
+        stagings: &[StagingOffer],
+        active_transfers: &[ActiveBusTransfer],
+    ) -> Option<StepDecision> {
+        self.observe_restores(runtime);
+        if imports.is_empty() {
+            return None;
+        }
+        let mut queued = self.queued_view(queue, limits)?;
+        queued.limits.pool_room_tokens = runtime.kv_pool_room_tokens();
+        let view = queued
+            .view_with_transfers(&[], stagings, imports, active_transfers)?
+            .with_engine(engine);
+        let decision = match &mut self.policy {
+            StepPolicyKind::Full(policy) => policy.plan_import(&view, &self.cost),
+            StepPolicyKind::CaptureOnly(gate) => gate.plan_import(&view, &self.cost),
+        };
+        match decision {
+            Ok(Some(decision)) if decision.class == StepClass::CacheImport => Some(decision),
+            _ => None,
+        }
     }
 
     /// Choose and remove the next direct batch from `queue` using the active
@@ -1560,6 +1613,99 @@ mod tests {
                 planner.run_capture_step(&mut runtime, &decode_only, limits(4, 2048)),
                 Some(crate::runtime_state::CaptureStepOutcome::Finished { copied: 0 })
             );
+        }
+    }
+
+    #[test]
+    fn plan_import_step_enforces_kv_pool_room_and_stall_cap() {
+        let mut runtime = RuntimeState::new_modelless_with_capacity_for_test(4, 128);
+        assert_eq!(runtime.kv_pool_room_tokens(), Some(128));
+        let decode_only = VecDeque::from([decode_iter("active-decode", 64)]);
+
+        let oversized_room = DeviceImportOffer {
+            order: 1,
+            prefix: PrefixKey(1),
+            tokens: NonZeroUsize::new(256).unwrap(),
+            kv_room_tokens: 256,
+            shape: CacheRestoreShape {
+                bytes: 4096,
+                chain_depth: 0,
+            },
+        };
+        let small_fit = DeviceImportOffer {
+            order: 2,
+            prefix: PrefixKey(2),
+            tokens: NonZeroUsize::new(64).unwrap(),
+            kv_room_tokens: 64,
+            shape: CacheRestoreShape {
+                bytes: 4096,
+                chain_depth: 0,
+            },
+        };
+        let huge_stall = DeviceImportOffer {
+            order: 3,
+            prefix: PrefixKey(3),
+            tokens: NonZeroUsize::new(64).unwrap(),
+            kv_room_tokens: 64,
+            shape: CacheRestoreShape {
+                bytes: 16 << 30,
+                chain_depth: 0,
+            },
+        };
+
+        for kind in [
+            BatchPolicyKind::ShortestFirst,
+            BatchPolicyKind::ArrivalOrder,
+        ] {
+            let mut planner = StepPlannerState::for_scheduler(kind, Some(512), NonZeroU32::new(20));
+
+            // Exceeds kv_pool_room_tokens (256 > 128) -> held.
+            assert!(
+                planner
+                    .plan_import_step_with_engine(
+                        &mut runtime,
+                        &decode_only,
+                        limits(4, 2048),
+                        EngineFacts::default(),
+                        &[oversized_room],
+                        &[],
+                        &[],
+                    )
+                    .is_none(),
+                "{kind:?}: import exceeding kv_pool_room_tokens must be held"
+            );
+
+            // Exceeds StallCap (16 GiB import during active decode) -> held.
+            assert!(
+                planner
+                    .plan_import_step_with_engine(
+                        &mut runtime,
+                        &decode_only,
+                        limits(4, 2048),
+                        EngineFacts::default(),
+                        &[huge_stall],
+                        &[],
+                        &[],
+                    )
+                    .is_none(),
+                "{kind:?}: import exceeding stall cap must be held"
+            );
+
+            // Fits both kv_pool_room_tokens and StallCap -> admitted.
+            let decision = planner
+                .plan_import_step_with_engine(
+                    &mut runtime,
+                    &decode_only,
+                    limits(4, 2048),
+                    EngineFacts::default(),
+                    &[oversized_room, small_fit],
+                    &[],
+                    &[],
+                )
+                .expect("fitting import offer must be admitted");
+            assert_eq!(decision.class, StepClass::CacheImport);
+            assert_eq!(decision.plan.imports().len(), 1);
+            assert_eq!(decision.plan.imports()[0].import, 1);
         }
     }
 }

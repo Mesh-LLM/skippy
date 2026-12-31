@@ -1,20 +1,120 @@
 use super::{
     CacheRuntimeContext, GlobalRuntimeMutation, IterationScheduler, RuntimeOperation,
-    SchedulerCommand, SchedulerRuntimeOutcome, WhenQueueFull, cache_runtime_operation,
+    SchedulerCommand, SchedulerRuntimeOutcome, WhenQueueFull, cache_runtime_operation_with_staged,
     wait_for_cache_runtime,
 };
+use crate::kv_integration::PreparedStagedRestore;
 use crate::kv_integration::scheduling::CacheSchedulingPolicy;
 use skippy_inference_api::InferenceResult;
+use skippy_scheduler::step_plan::DeviceImportOffer;
 use skippy_scheduler::{
     CacheAffinity, CacheAwareCandidate, PriorityPassovers, order_cache_aware_candidates,
 };
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 pub(super) type CacheAffinityRefresh = Box<dyn Fn() -> CacheAffinity + Send>;
 
+struct StagedRestoreInner {
+    prepared: Mutex<Option<PreparedStagedRestore>>,
+    armed: AtomicBool,
+}
+
+/// Worker-side RAII guard holding an unstarted [`PreparedStagedRestore`].
+///
+/// Dropping an armed slot (on `CacheRuntimeQueue::prune_inactive`, `clear`, or
+/// command teardown) synchronously drops the staged payload, its `FillClaim`,
+/// and its `SnapshotReservation` without waiting for the caller thread to wake.
+pub(super) struct StagedRestoreSlot {
+    inner: Arc<StagedRestoreInner>,
+}
+
+/// Worker execution handoff paired with [`StagedRestoreSlot`].
+pub(super) struct StagedRestoreHandoff {
+    inner: Arc<StagedRestoreInner>,
+}
+
+/// Caller-side release handle paired with [`StagedRestoreSlot`].
+pub(super) struct StagedRestoreCallerRelease {
+    inner: Arc<StagedRestoreInner>,
+}
+
+impl StagedRestoreSlot {
+    pub(super) fn new(
+        prepared: PreparedStagedRestore,
+    ) -> (Self, StagedRestoreHandoff, StagedRestoreCallerRelease) {
+        let inner = Arc::new(StagedRestoreInner {
+            prepared: Mutex::new(Some(prepared)),
+            armed: AtomicBool::new(true),
+        });
+        (
+            Self {
+                inner: Arc::clone(&inner),
+            },
+            StagedRestoreHandoff {
+                inner: Arc::clone(&inner),
+            },
+            StagedRestoreCallerRelease { inner },
+        )
+    }
+
+    #[allow(dead_code)] // Wired into scheduler step pacing in Card 2.5.
+    pub(super) fn import_offer(&self, order: u64) -> Option<DeviceImportOffer> {
+        let guard = self
+            .inner
+            .prepared
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard
+            .as_ref()
+            .and_then(PreparedStagedRestore::lease)
+            .map(|lease| lease.import_offer(order))
+    }
+}
+
+impl Drop for StagedRestoreSlot {
+    fn drop(&mut self) {
+        if self.inner.armed.swap(false, Ordering::AcqRel) {
+            let unstarted = self
+                .inner
+                .prepared
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take();
+            drop(unstarted);
+        }
+    }
+}
+
+impl StagedRestoreHandoff {
+    /// Disarms the worker slot and extracts any unstarted staged restore before
+    /// `ensure_active()` verifies the caller has not withdrawn the operation.
+    pub(super) fn take_for_execution(self) -> Option<PreparedStagedRestore> {
+        self.inner.armed.store(false, Ordering::Release);
+        self.inner
+            .prepared
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+    }
+}
+
+impl StagedRestoreCallerRelease {
+    pub(super) fn release(self) {
+        let unstarted = self
+            .inner
+            .prepared
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        drop(unstarted);
+    }
+}
+
 pub(super) struct CacheAwareRuntimeOperation {
     pub(super) operation: RuntimeOperation,
+    pub(super) staged: Option<StagedRestoreSlot>,
     affinity: CacheAffinity,
     prompt_tokens: Arc<[i32]>,
     priority: u64,
@@ -41,6 +141,7 @@ struct CacheRuntimeEnqueueState {
     scheduling: CacheSchedulingPolicy,
     refresh_affinity: Option<CacheAffinityRefresh>,
     affinity_initialized: bool,
+    staged: Option<StagedRestoreSlot>,
 }
 
 pub(super) struct CacheRuntimeQueue {
@@ -94,6 +195,7 @@ impl CacheRuntimeQueue {
                 scheduling: CacheSchedulingPolicy::Serialized,
                 refresh_affinity,
                 affinity_initialized: true,
+                staged: None,
             },
         );
     }
@@ -117,6 +219,7 @@ impl CacheRuntimeQueue {
                 scheduling,
                 refresh_affinity,
                 affinity_initialized: true,
+                staged: None,
             },
         );
     }
@@ -128,6 +231,7 @@ impl CacheRuntimeQueue {
         priority: u64,
         scheduling: CacheSchedulingPolicy,
         refresh_affinity: CacheAffinityRefresh,
+        staged: Option<StagedRestoreSlot>,
     ) {
         self.enqueue_with_affinity_state(
             operation,
@@ -138,6 +242,7 @@ impl CacheRuntimeQueue {
                 scheduling,
                 refresh_affinity: Some(refresh_affinity),
                 affinity_initialized: false,
+                staged,
             },
         );
     }
@@ -154,6 +259,7 @@ impl CacheRuntimeQueue {
         self.next_order = self.next_order.saturating_add(1);
         self.operations.push(CacheAwareRuntimeOperation {
             operation,
+            staged: state.staged,
             affinity,
             prompt_tokens,
             priority,
@@ -166,6 +272,46 @@ impl CacheRuntimeQueue {
             stale_affinity_fallback: false,
         });
         self.order_dirty = true;
+    }
+
+    /// Drop every queued operation whose caller cancelled or passed its
+    /// deadline, synchronously releasing any unstarted [`StagedRestoreSlot`].
+    pub(super) fn prune_inactive(&mut self) -> usize {
+        let before = self.operations.len();
+        self.operations.retain(|queued| {
+            queued
+                .operation
+                .control
+                .as_ref()
+                .is_none_or(|control| control.ensure_active().is_ok())
+        });
+        let removed = before - self.operations.len();
+        if removed > 0 {
+            self.order_dirty = true;
+        }
+        removed
+    }
+
+    #[allow(dead_code)] // Wired into scheduler step pacing in Card 2.5.
+    pub(super) fn device_import_offers_into(&self, out: &mut Vec<DeviceImportOffer>) {
+        out.clear();
+        for queued in &self.operations {
+            if queued
+                .operation
+                .control
+                .as_ref()
+                .is_some_and(|control| control.ensure_active().is_err())
+            {
+                continue;
+            }
+            if let Some(offer) = queued
+                .staged
+                .as_ref()
+                .and_then(|slot| slot.import_offer(queued.order))
+            {
+                out.push(offer);
+            }
+        }
     }
 
     pub(super) fn advance_turn(&mut self) {
@@ -338,6 +484,7 @@ pub(crate) struct CacheAwareRuntimeRequest<'a> {
     pub(crate) priority: u64,
     pub(crate) scheduling: CacheSchedulingPolicy,
     pub(crate) refresh_affinity: CacheAffinityRefresh,
+    pub(crate) prepared: Option<PreparedStagedRestore>,
 }
 
 impl IterationScheduler {
@@ -350,6 +497,7 @@ impl IterationScheduler {
         operation: impl FnOnce(
             &mut GlobalRuntimeMutation<'_>,
             &CacheRuntimeContext,
+            Option<PreparedStagedRestore>,
         ) -> InferenceResult<T>
         + Send
         + 'static,
@@ -357,27 +505,43 @@ impl IterationScheduler {
     where
         T: Send + 'static,
     {
-        let (runtime_operation, result, control) = cache_runtime_operation(
+        let (staged_slot, worker_handoff, caller_release) = match request.prepared {
+            Some(prepared) => {
+                let (slot, handoff, release) = StagedRestoreSlot::new(prepared);
+                (Some(slot), Some(handoff), Some(release))
+            }
+            None => (None, None, None),
+        };
+        let (runtime_operation, result, control) = cache_runtime_operation_with_staged(
             label,
             request.operation_id,
             request.deadline,
             request.cancellation,
+            worker_handoff,
             operation,
         );
-        self.enqueue_command(
-            SchedulerCommand::ExecuteCacheAwareRuntime(
-                runtime_operation,
-                request.prompt_tokens,
-                request.priority,
-                request.scheduling,
-                request.refresh_affinity,
-            ),
-            WhenQueueFull::Wait {
-                deadline: Some(request.deadline),
-                cancellation: request.cancellation,
-            },
-        )?;
-        wait_for_cache_runtime(result, &control)
+        let outcome = self
+            .enqueue_command(
+                SchedulerCommand::ExecuteCacheAwareRuntime(
+                    runtime_operation,
+                    request.prompt_tokens,
+                    request.priority,
+                    request.scheduling,
+                    request.refresh_affinity,
+                    staged_slot,
+                ),
+                WhenQueueFull::Wait {
+                    deadline: Some(request.deadline),
+                    cancellation: request.cancellation,
+                },
+            )
+            .and_then(|()| wait_for_cache_runtime(result, &control));
+        if outcome.is_err()
+            && let Some(release) = caller_release
+        {
+            release.release();
+        }
+        outcome
     }
 }
 
@@ -653,6 +817,7 @@ mod tests {
                     cache_epoch: 7,
                 })
             }),
+            None,
         );
 
         let (queued, telemetry) = queue.pop_next().unwrap();
@@ -662,6 +827,83 @@ mod tests {
         assert_eq!(refreshes.load(Ordering::Relaxed), 1);
         assert!(!telemetry.stale_affinity_fallback);
         assert_eq!(telemetry.cache_epoch, 7);
+    }
+
+    #[test]
+    fn withdrawn_staged_op_bails_at_ensure_active_without_running_user_closure() {
+        use crate::kv_integration::StagingLease;
+        use skippy_scheduler::step_plan::PrefixKey;
+        use std::collections::BTreeSet;
+        use std::num::NonZeroUsize;
+
+        static RESERVED: Mutex<u64> = Mutex::new(0);
+        let claims = Arc::new(Mutex::new(BTreeSet::new()));
+        let prepared = StagingLease::for_scheduler_test(
+            PrefixKey(42),
+            NonZeroUsize::new(64).unwrap(),
+            64,
+            1024,
+            &RESERVED,
+            &claims,
+            "claim-withdrawn",
+        );
+        assert_eq!(*RESERVED.lock().unwrap(), 1024);
+        assert!(claims.lock().unwrap().contains("claim-withdrawn"));
+
+        let cancellation = skippy_inference_api::CancellationToken::new();
+        let (slot, handoff, caller_release) = StagedRestoreSlot::new(prepared);
+        let closure_ran = Arc::new(AtomicBool::new(false));
+        let ran_flag = Arc::clone(&closure_ran);
+        let (runtime_op, result, control) = cache_runtime_operation_with_staged(
+            "withdrawn-staged",
+            "op-withdrawn".to_string(),
+            Instant::now() + Duration::from_secs(5),
+            Some(&cancellation),
+            Some(handoff),
+            move |_, _, _| {
+                ran_flag.store(true, Ordering::Release);
+                Ok(())
+            },
+        );
+
+        let mut queue = CacheRuntimeQueue::new(4_096, true);
+        queue.enqueue_lazy(
+            runtime_op,
+            Arc::from([1, 2, 3]),
+            0,
+            CacheSchedulingPolicy::Cooperative,
+            Box::new(CacheAffinity::default),
+            Some(slot),
+        );
+        let mut offers = Vec::new();
+        queue.device_import_offers_into(&mut offers);
+        assert_eq!(offers.len(), 1);
+        assert_eq!(offers[0].prefix, PrefixKey(42));
+        assert_eq!(offers[0].kv_room_tokens, 64);
+
+        let (queued, _) = queue.pop_next().unwrap();
+        // Simulate caller withdrawing after cancel (AcqRel) and releasing the slot
+        // before the worker runs the popped operation.
+        cancellation.cancel();
+        assert!(control.ensure_active().is_err());
+        caller_release.release();
+        assert_eq!(*RESERVED.lock().unwrap(), 0);
+        assert!(claims.lock().unwrap().is_empty());
+
+        let runtime = fake_runtime();
+        let CacheAwareRuntimeOperation {
+            operation,
+            staged: _staged,
+            ..
+        } = queued;
+        (operation.run)(&runtime);
+
+        assert!(
+            !closure_ran.load(Ordering::Acquire),
+            "withdrawn op must bail at ensure_active without invoking user closure"
+        );
+        let error = result.recv().unwrap().unwrap_err();
+        assert!(error.to_string().contains("cancelled"), "{error}");
     }
 
     fn fake_runtime() -> std::sync::Arc<std::sync::Mutex<crate::runtime_state::RuntimeState>> {

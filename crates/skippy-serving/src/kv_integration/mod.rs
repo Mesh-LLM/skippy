@@ -34,6 +34,9 @@ pub(crate) mod scheduling;
 pub use scheduling::{PREFILL_ADMISSION_ENV, prefill_admission_override};
 mod snapshot_validation;
 pub(crate) use exact_state::PreparedExactStateRestore;
+pub(crate) use exact_state::staging::PreparedStagedRestore;
+#[cfg(test)]
+pub(crate) use exact_state::staging::StagingLease;
 pub(crate) use exact_state::{
     CaptureAdmission, ExactStateAdmissionBudget, ExactStateKvExport, SessionEndCapture,
 };

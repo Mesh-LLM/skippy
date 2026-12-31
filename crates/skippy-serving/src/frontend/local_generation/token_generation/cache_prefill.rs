@@ -310,8 +310,9 @@ impl StageOpenAiBackend {
                 priority: request.ids.request_tier().priority(),
                 scheduling: cache_scheduling,
                 refresh_affinity: refresh_cache_affinity,
+                prepared: None,
             },
-            move |runtime, cache_operation| {
+            move |runtime, cache_operation, _prepared| {
                 let outcome = scheduler_backend.restore_or_record_kv_on_runtime(
                     runtime,
                     cache_operation,

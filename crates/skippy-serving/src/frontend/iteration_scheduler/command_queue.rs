@@ -34,6 +34,9 @@ impl IterationScheduler {
         mut command: SchedulerCommand,
         when_full: WhenQueueFull<'_>,
     ) -> InferenceResult<()> {
+        if let Some(control) = command.cache_control() {
+            control.ensure_active()?;
+        }
         loop {
             match self.shared.commands.try_send(command) {
                 Ok(()) => return Ok(()),
@@ -52,6 +55,10 @@ impl IterationScheduler {
                         ensure_direct_iteration_active(deadline, cancellation)?;
                         command = returned;
                         thread::sleep(QUEUE_ROOM_POLL_INTERVAL);
+                        ensure_direct_iteration_active(deadline, cancellation)?;
+                        if let Some(control) = command.cache_control() {
+                            control.ensure_active()?;
+                        }
                     }
                 },
             }
@@ -66,5 +73,99 @@ impl IterationScheduler {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .as_ref()
             .is_some_and(|worker| worker.thread().id() == thread::current().id())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::frontend::iteration_scheduler::cache_runtime::CacheAwareRuntimeRequest;
+    use crate::kv_integration::StagingLease;
+    use skippy_scheduler::step_plan::PrefixKey;
+    use std::collections::BTreeSet;
+    use std::num::NonZeroUsize;
+
+    fn open_queue_scheduler() -> (IterationScheduler, std_mpsc::Receiver<SchedulerCommand>) {
+        let (commands, receiver) = std_mpsc::sync_channel(4);
+        let scheduler = IterationScheduler {
+            shared: Arc::new(IterationSchedulerShared {
+                local_execution: Default::default(),
+                commands,
+                max_direct_iteration_tokens: MAX_NATIVE_ITERATION_TOKENS,
+                uses_step_planner: false,
+                shared_verify: skippy_protocol::SharedVerifyPolicy::Enabled,
+                shared_draft: skippy_protocol::SharedDraftPolicy::Enabled,
+                adaptive_block_mode: skippy_protocol::AdaptiveBlockMode::Adaptive,
+                direct_sessions: Arc::default(),
+                off_primary_batcher: Arc::new(OffPrimaryWaveBatcher::default()),
+                owner_count: AtomicUsize::new(1),
+                worker: Mutex::new(None),
+                step_cost: None,
+                shutdown_flush: Arc::default(),
+                shutdown_deadline: Arc::default(),
+                drop_shutdown_timeout: DROP_SHUTDOWN_JOIN_TIMEOUT,
+            }),
+        };
+        (scheduler, receiver)
+    }
+
+    #[test]
+    fn enqueue_skips_already_cancelled_execute_runtime_and_cache_runtime() {
+        static RESERVED: Mutex<u64> = Mutex::new(0);
+        let claims = Arc::new(Mutex::new(BTreeSet::new()));
+        let (scheduler, receiver) = open_queue_scheduler();
+        let cancelled = skippy_inference_api::CancellationToken::new();
+        cancelled.cancel();
+
+        let runtime_err = scheduler
+            .execute_runtime_timed_bounded(
+                "already-cancelled-runtime",
+                "req-rt".to_string(),
+                Instant::now() + Duration::from_secs(5),
+                Some(&cancelled),
+                |_| Ok(()),
+            )
+            .unwrap_err();
+        assert!(
+            runtime_err.to_string().contains("cancelled"),
+            "{runtime_err}"
+        );
+        assert!(
+            matches!(receiver.try_recv(), Err(std_mpsc::TryRecvError::Empty)),
+            "cancelled ExecuteRuntime must not be enqueued into command channel"
+        );
+
+        let prepared = StagingLease::for_scheduler_test(
+            PrefixKey(7),
+            NonZeroUsize::new(32).unwrap(),
+            32,
+            512,
+            &RESERVED,
+            &claims,
+            "claim-pre-cancelled",
+        );
+        let cache_err = scheduler
+            .execute_cache_aware_runtime_timed(
+                "already-cancelled-cache",
+                CacheAwareRuntimeRequest {
+                    operation_id: "req-cache".to_string(),
+                    deadline: Instant::now() + Duration::from_secs(5),
+                    cancellation: Some(&cancelled),
+                    prompt_tokens: Arc::from([1, 2]),
+                    priority: 0,
+                    scheduling: CacheSchedulingPolicy::Cooperative,
+                    refresh_affinity: Box::new(skippy_scheduler::CacheAffinity::default),
+                    prepared: Some(prepared),
+                },
+                |_, _, _| Ok(()),
+            )
+            .unwrap_err();
+        assert!(cache_err.to_string().contains("cancelled"), "{cache_err}");
+        assert!(
+            matches!(receiver.try_recv(), Err(std_mpsc::TryRecvError::Empty)),
+            "cancelled ExecuteCacheAwareRuntime must not be enqueued"
+        );
+        assert_eq!(*RESERVED.lock().unwrap(), 0);
+        assert!(claims.lock().unwrap().is_empty());
     }
 }

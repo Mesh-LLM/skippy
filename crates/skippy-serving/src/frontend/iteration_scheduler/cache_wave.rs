@@ -5,6 +5,7 @@ impl SchedulerWorker {
     /// Refresh only while cache work needs wave admission. A sampling setup may
     /// allocate a lane before its required restore/prefill has been scheduled.
     pub(super) fn refresh_cache_wave_sessions(&mut self) {
+        self.cache_runtime_queue.prune_inactive();
         if !self.cache_runtime_queue.has_wave_aware_operations() {
             return;
         }
@@ -24,11 +25,15 @@ impl SchedulerWorker {
     }
 
     pub(super) fn run_work_turn(&mut self) {
+        self.cache_runtime_queue.prune_inactive();
         let has_cache_runtime = !self.cache_runtime_queue.is_empty();
         let has_wave_aware_cache_runtime = self.cache_runtime_queue.has_wave_aware_operations();
         let has_direct = !self.direct_iterations.is_empty();
         let has_planned = !self.requests.is_empty();
         let has_iteration = has_planned || has_direct;
+        if !has_cache_runtime && !has_iteration {
+            return;
+        }
         if has_wave_aware_cache_runtime
             && has_direct
             && self.cache_wave_sessions >= self.max_direct_batch_size
@@ -264,6 +269,159 @@ mod tests {
         assert!(!restored.load(Ordering::Acquire));
         assert!(!worker.cache_runtime_queue.is_empty());
         assert!(worker.should_defer_cache_runtime());
+    }
+
+    #[test]
+    fn full_decode_wave_prunes_cancelled_and_expired_staged_ops_synchronously() {
+        use crate::frontend::iteration_scheduler::cache_runtime::CacheAwareRuntimeRequest;
+        use crate::kv_integration::StagingLease;
+        use skippy_scheduler::step_plan::PrefixKey;
+        use std::collections::BTreeSet;
+        use std::num::NonZeroUsize;
+
+        static RESERVED: Mutex<u64> = Mutex::new(0);
+        let claims = Arc::new(Mutex::new(BTreeSet::new()));
+        let runtime = Arc::new(Mutex::new(RuntimeState::new_modelless_for_test(4)));
+        let (commands, receiver) = std_mpsc::sync_channel(8);
+        let scheduler = IterationScheduler {
+            shared: Arc::new(IterationSchedulerShared {
+                local_execution: Default::default(),
+                commands,
+                max_direct_iteration_tokens: MAX_NATIVE_ITERATION_TOKENS,
+                uses_step_planner: false,
+                shared_verify: skippy_protocol::SharedVerifyPolicy::Enabled,
+                shared_draft: skippy_protocol::SharedDraftPolicy::Enabled,
+                adaptive_block_mode: skippy_protocol::AdaptiveBlockMode::Adaptive,
+                direct_sessions: Arc::default(),
+                off_primary_batcher: Arc::new(OffPrimaryWaveBatcher::default()),
+                owner_count: AtomicUsize::new(1),
+                worker: Mutex::new(None),
+                step_cost: None,
+                shutdown_flush: Arc::default(),
+                shutdown_deadline: Arc::default(),
+                drop_shutdown_timeout: DROP_SHUTDOWN_JOIN_TIMEOUT,
+            }),
+        };
+        let mut worker = worker(runtime, 4);
+        worker.commands = receiver;
+
+        let cancel_token = skippy_inference_api::CancellationToken::new();
+        let cancel_for_caller = cancel_token.clone();
+        let expired_deadline = Instant::now() + Duration::from_millis(25);
+        let prepared_cancelled = StagingLease::for_scheduler_test(
+            PrefixKey(101),
+            NonZeroUsize::new(64).unwrap(),
+            64,
+            2048,
+            &RESERVED,
+            &claims,
+            "claim-cancelled",
+        );
+        let prepared_expired = StagingLease::for_scheduler_test(
+            PrefixKey(102),
+            NonZeroUsize::new(64).unwrap(),
+            64,
+            4096,
+            &RESERVED,
+            &claims,
+            "claim-expired",
+        );
+        assert_eq!(*RESERVED.lock().unwrap(), 6144);
+        assert_eq!(claims.lock().unwrap().len(), 2);
+
+        let closure_ran = Arc::new(AtomicBool::new(false));
+        let ran_cancelled = Arc::clone(&closure_ran);
+        let ran_expired = Arc::clone(&closure_ran);
+        let (gate_tx, gate_rx) = std_mpsc::channel::<()>();
+
+        std::thread::scope(|scope| {
+            let sched_a = &scheduler;
+            let caller_cancelled = scope.spawn(move || {
+                sched_a.execute_cache_aware_runtime_timed(
+                    "staged-cancelled",
+                    CacheAwareRuntimeRequest {
+                        operation_id: "op-cancelled".to_string(),
+                        deadline: Instant::now() + Duration::from_secs(5),
+                        cancellation: Some(&cancel_for_caller),
+                        prompt_tokens: Arc::from([1, 2, 3]),
+                        priority: 0,
+                        scheduling: CacheSchedulingPolicy::Cooperative,
+                        refresh_affinity: Box::new(skippy_scheduler::CacheAffinity::default),
+                        prepared: Some(prepared_cancelled),
+                    },
+                    move |_, _, _| {
+                        ran_cancelled.store(true, Ordering::Release);
+                        Ok(())
+                    },
+                )
+            });
+
+            let sched_b = &scheduler;
+            let caller_expired = scope.spawn(move || {
+                sched_b.execute_cache_aware_runtime_timed(
+                    "staged-expired",
+                    CacheAwareRuntimeRequest {
+                        operation_id: "op-expired".to_string(),
+                        deadline: expired_deadline,
+                        cancellation: None,
+                        prompt_tokens: Arc::from([4, 5, 6]),
+                        priority: 0,
+                        scheduling: CacheSchedulingPolicy::Cooperative,
+                        refresh_affinity: Box::new(skippy_scheduler::CacheAffinity::default),
+                        prepared: Some(prepared_expired),
+                    },
+                    move |_, _, _| {
+                        ran_expired.store(true, Ordering::Release);
+                        Ok(())
+                    },
+                )
+            });
+
+            // Receive both enqueued ops on the worker side under a full decode wave.
+            for _ in 0..2 {
+                let cmd = worker
+                    .commands
+                    .recv_timeout(Duration::from_secs(2))
+                    .expect("staged op enqueued");
+                worker.handle_command(cmd);
+            }
+            assert!(worker.should_defer_cache_runtime());
+            assert_eq!(*RESERVED.lock().unwrap(), 6144);
+            assert_eq!(claims.lock().unwrap().len(), 2);
+
+            // Cancel first op and wait past second op's deadline, then run
+            // `refresh_cache_wave_sessions` while the decode wave is still full.
+            cancel_token.cancel();
+            let now = Instant::now();
+            if expired_deadline > now {
+                std::thread::sleep(expired_deadline - now + Duration::from_millis(5));
+            }
+            worker.refresh_cache_wave_sessions();
+
+            // Both FillClaims and SnapshotReservations must be released synchronously
+            // by prune_inactive() before callers even finish joining.
+            assert!(worker.cache_runtime_queue.is_empty());
+            assert!(!worker.should_defer_cache_runtime());
+            assert_eq!(*RESERVED.lock().unwrap(), 0);
+            assert!(claims.lock().unwrap().is_empty());
+            // Empty queue + no direct/planned work returns early safely.
+            worker.run_work_turn();
+            let _ = gate_tx.send(());
+            let _ = gate_rx.recv();
+
+            let err_cancelled = caller_cancelled.join().unwrap().unwrap_err();
+            let err_expired = caller_expired.join().unwrap().unwrap_err();
+            assert!(
+                err_cancelled.to_string().contains("cancelled"),
+                "expected cancelled, got: {err_cancelled}"
+            );
+            assert!(
+                err_expired.to_string().contains("exceeded its deadline"),
+                "expected timeout, got: {err_expired}"
+            );
+        });
+
+        assert!(!closure_ran.load(Ordering::Acquire));
     }
 
     /// Partial prefill is already direct iteration work. A full nonempty wave

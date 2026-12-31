@@ -35,6 +35,20 @@ impl SnapshotReservation {
 }
 
 #[cfg(test)]
+pub(super) fn reserve_staging_on_counter_for_test(
+    counter: &'static Mutex<u64>,
+    bytes: u64,
+) -> SnapshotReservation {
+    reserve_staging_with(counter, bytes, || {
+        Some(HostMemory {
+            total_bytes: 1 << 30,
+            available_bytes: 1 << 30,
+        })
+    })
+    .expect("1 GiB test host memory admits staging reservation")
+}
+
+#[cfg(test)]
 pub(super) fn reserved_bytes() -> u64 {
     *RESERVED_BYTES
         .lock()

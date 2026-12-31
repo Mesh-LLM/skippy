@@ -730,6 +730,37 @@ fn cache_runtime_operation<T>(
 where
     T: Send + 'static,
 {
+    cache_runtime_operation_with_staged(
+        label,
+        operation_id,
+        deadline,
+        cancellation,
+        None,
+        move |runtime, control, _prepared| operation(runtime, control),
+    )
+}
+
+fn cache_runtime_operation_with_staged<T>(
+    label: &'static str,
+    operation_id: String,
+    deadline: Instant,
+    cancellation: Option<&skippy_inference_api::CancellationToken>,
+    staged: Option<cache_runtime::StagedRestoreHandoff>,
+    operation: impl FnOnce(
+        &mut GlobalRuntimeMutation<'_>,
+        &CacheRuntimeContext,
+        Option<crate::kv_integration::PreparedStagedRestore>,
+    ) -> InferenceResult<T>
+    + Send
+    + 'static,
+) -> (
+    RuntimeOperation,
+    std_mpsc::Receiver<InferenceResult<SchedulerRuntimeOutcome<T>>>,
+    CacheRuntimeContext,
+)
+where
+    T: Send + 'static,
+{
     let (reply, result) = std_mpsc::sync_channel(1);
     let fail_reply = reply.clone();
     let enqueued_at = Instant::now();
@@ -750,6 +781,12 @@ where
             // Compute meter: lock-held work only, as in `runtime_operation`.
             let mut metered = Duration::ZERO;
             let mut session_counts = None;
+            // Extract any staged restore BEFORE checking `ensure_active()`:
+            // if the caller already transitioned `control.state` (AcqRel) and
+            // took the slot, our mutex acquire synchronizes-with its release so
+            // `ensure_active()` (Acquire) is guaranteed to see the withdrawal
+            // and never invoke `operation` with a stolen `None`.
+            let prepared = staged.and_then(cache_runtime::StagedRestoreHandoff::take_for_execution);
             let outcome = worker_control
                 .ensure_active()
                 .map(|()| lock_runtime(runtime));
@@ -764,7 +801,7 @@ where
                 let runtime_lock_wait_ms = lock_started.elapsed().as_secs_f64() * 1_000.0;
                 let hold_started = Instant::now();
                 let mut global = GlobalRuntimeMutation::from_global_worker_lock(&mut runtime);
-                let result = operation(&mut global, &worker_control).map(|value| {
+                let result = operation(&mut global, &worker_control, prepared).map(|value| {
                     let runtime_lock_hold_ms = hold_started.elapsed().as_secs_f64() * 1_000.0;
                     SchedulerRuntimeOutcome {
                         value,
@@ -818,12 +855,22 @@ enum SchedulerCommand {
         u64,
         CacheSchedulingPolicy,
         CacheAffinityRefresh,
+        Option<cache_runtime::StagedRestoreSlot>,
     ),
     Cancel(String),
     Shutdown,
 }
 
 impl SchedulerCommand {
+    fn cache_control(&self) -> Option<&CacheRuntimeContext> {
+        match self {
+            Self::ExecuteRuntime(op) | Self::ExecuteCacheAwareRuntime(op, ..) => {
+                op.control.as_ref()
+            }
+            _ => None,
+        }
+    }
+
     fn barrier_scope(&self) -> CommandBarrierScope<'_> {
         match self {
             Self::ExecuteRuntime(op) => match op.kind {
@@ -2191,6 +2238,7 @@ fn wait_for_cache_runtime<T>(
             Ok(outcome) => return outcome,
             Err(std_mpsc::RecvTimeoutError::Timeout) => continue,
             Err(std_mpsc::RecvTimeoutError::Disconnected) => {
+                control.ensure_active()?;
                 return Err(InferenceError::backend("iteration scheduler stopped"));
             }
         }
@@ -2513,6 +2561,12 @@ impl SchedulerWorker {
                 self.direct_iterations.push_back(*request);
             }
             SchedulerCommand::ExecuteRuntime(operation) => {
+                if let Some(control) = operation.control.as_ref()
+                    && let Err(error) = control.ensure_active()
+                {
+                    operation.fail_with(error);
+                    return;
+                }
                 direct_execution::drop_inactive(&mut self.direct_iterations);
                 if operation.kind == RuntimeOperationKind::Mutation {
                     while !self.drafts.is_empty() {
@@ -2535,6 +2589,7 @@ impl SchedulerWorker {
                 priority,
                 payload,
                 refresh_affinity,
+                staged,
             ) => {
                 self.cache_runtime_queue.enqueue_lazy(
                     operation,
@@ -2542,6 +2597,7 @@ impl SchedulerWorker {
                     priority,
                     payload,
                     refresh_affinity,
+                    staged,
                 );
             }
             SchedulerCommand::Cancel(id) => self.cancel(&id),
@@ -2563,13 +2619,18 @@ impl SchedulerWorker {
         let Some((queued, telemetry)) = self.cache_runtime_queue.pop_next() else {
             return;
         };
+        let cache_runtime::CacheAwareRuntimeOperation {
+            operation,
+            staged: _staged,
+            ..
+        } = queued;
         while !self.drafts.is_empty() {
             self.run_draft_batch();
         }
         while !self.verifications.is_empty() {
             self.run_verification_batch();
         }
-        self.run_runtime_operation(queued.operation, Some(telemetry));
+        self.run_runtime_operation(operation, Some(telemetry));
     }
 
     fn run_runtime_operation(

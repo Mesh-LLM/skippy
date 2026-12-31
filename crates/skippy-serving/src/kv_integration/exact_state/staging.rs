@@ -263,7 +263,6 @@ impl StagingLease {
         &self.manifest_key
     }
 
-    #[allow(dead_code)] // Wired in Card 2.4 transfer scheduling.
     pub(crate) fn import_offer(&self, order: u64) -> DeviceImportOffer {
         DeviceImportOffer {
             order,
@@ -271,6 +270,58 @@ impl StagingLease {
             tokens: self.token_count,
             kv_room_tokens: self.kv_room_tokens,
             shape: self.shape,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn for_scheduler_test(
+        prefix_key: PrefixKey,
+        token_count: NonZeroUsize,
+        kv_room_tokens: usize,
+        reserved_bytes: u64,
+        reservation_counter: &'static Mutex<u64>,
+        claims: &Arc<Mutex<BTreeSet<String>>>,
+        claim_key: &str,
+    ) -> PreparedStagedRestore {
+        let claim = FillClaim::acquire(claims, claim_key.to_string())
+            .expect("test fill claim key should be free");
+        let reservation = snapshot_headroom::reserve_staging_on_counter_for_test(
+            reservation_counter,
+            reserved_bytes,
+        );
+        let raw = vec![0x5a; usize::try_from(reserved_bytes).unwrap_or(64).max(1)];
+        let bytes = Arc::new(raw.clone());
+        let lease = Self {
+            index: 0,
+            prefix_key,
+            token_count,
+            kv_room_tokens,
+            shape: CacheRestoreShape {
+                bytes: reserved_bytes,
+                chain_depth: 0,
+            },
+            source: StagedSource::L3,
+            lookup: Duration::ZERO,
+            fill: Duration::ZERO,
+            payload: ValidatedPayload::FullState(bytes),
+            record: ExactStatePayload::FullState {
+                bytes: skippy_cache::CacheBytes::inline(raw),
+            },
+            l2_key: None,
+            manifest_key: claim_key.to_string(),
+            chained: false,
+            reconstruct: CacheBytesReconstructStats::default(),
+            claim: Some(claim),
+            reservation,
+        };
+        PreparedStagedRestore {
+            policy: RestorePolicy::SplitBoundary,
+            identities: Vec::new(),
+            locations: Vec::new(),
+            shapes: Vec::new(),
+            lease: Some(lease),
+            lookup_time: Duration::ZERO,
+            preparation_time: Duration::ZERO,
         }
     }
 
