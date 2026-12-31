@@ -146,7 +146,6 @@ pub struct L3StateTransition {
 struct L3ManagerInner {
     store: Arc<HandoffSegmentStore>,
     activity: Arc<L3Activity>,
-    fill_claims: Arc<Mutex<std::collections::BTreeSet<String>>>,
     inflight_fills: Arc<crate::InflightFillTable>,
     record_claims: Mutex<BTreeMap<String, Arc<Mutex<std::collections::BTreeSet<String>>>>>,
     effective: Mutex<L3EffectiveStatus>,
@@ -596,13 +595,6 @@ impl L3CacheManager {
 
     pub fn shares_root_with(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.inner, &other.inner)
-    }
-
-    /// Manifest keys currently being filled from this root. Keeping claims
-    /// here makes single-flight node-wide instead of duplicating physical
-    /// reads when placement-equivalent stages miss at the same time.
-    pub fn fill_claims(&self) -> Arc<Mutex<std::collections::BTreeSet<String>>> {
-        self.inner.fill_claims.clone()
     }
 
     /// Reactive single-flight registry shared across stages on this L3 root.

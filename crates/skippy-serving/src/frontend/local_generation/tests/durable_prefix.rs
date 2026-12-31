@@ -361,7 +361,7 @@ fn failed_staged_import_reacquires_the_shorter_radix_checkpoint_after_rollback()
         short_page.payload
     );
     assert_eq!(l3.activity().bytes_read, before);
-    assert!(kv.inflight_fills.lock().unwrap().is_empty());
+    assert!(kv.inflight_fills.is_empty());
     assert!(
         !kv.radix
             .lock()

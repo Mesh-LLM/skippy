@@ -1,49 +1,273 @@
 //! Stage checkpoint bytes outside the scheduler. Only the scheduler
 //! may import them, after checking the live resident and radix prefixes.
 use super::*;
+use crate::frontend::iteration_scheduler::CacheRuntimeContext;
+use crate::frontend::iteration_scheduler::iteration_work::prefix_key_of;
 use crate::telemetry::log_events::KvTier;
 use resident_preference::RestoreCandidate;
-use skippy_cache::{CacheBytesReconstructStats, KvArchiveCodec, L3Location};
+use skippy_cache::{
+    CacheBytesReconstructStats, FillAcquireOutcome, FillLeader, FillWaitStatus, KvArchiveCodec,
+    L3Location,
+};
 use skippy_runtime::RuntimeKvPageDesc;
+use skippy_scheduler::step_plan::{
+    ActiveBusTransfer, DeviceImportOffer, PrefixKey, TransferDirection,
+};
 use snapshot_headroom::SnapshotReservation;
-use std::collections::BTreeSet;
-use std::sync::Mutex;
+use std::collections::VecDeque;
+use std::num::{NonZeroU64, NonZeroUsize};
+use std::sync::{
+    Arc, Condvar, LazyLock, Mutex, PoisonError,
+    atomic::{AtomicBool, Ordering},
+};
 
-struct FillClaim {
-    inflight: Arc<Mutex<BTreeSet<String>>>,
-    key: Option<String>,
+/// Process-wide cap on concurrent off-GPU L3 staging reads and reader threads.
+pub(crate) const MAX_STAGING_SLOTS: usize = 4;
+
+#[derive(Clone, Copy, Debug)]
+struct ActiveL3Transfer {
+    bytes_remaining: NonZeroU64,
+    prefix: Option<PrefixKey>,
+    target_tokens: Option<NonZeroUsize>,
 }
 
-impl FillClaim {
-    fn acquire(kv: &KvStageIntegration, key: String) -> Option<Self> {
-        let inflight = &kv.inflight_fills;
-        if !inflight
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(key.clone())
-        {
-            return None;
+struct StagingTable {
+    slots: [Option<ActiveL3Transfer>; MAX_STAGING_SLOTS],
+    spawned_workers: usize,
+    idle_workers: usize,
+    busy_workers: usize,
+    next_job_id: u64,
+    queue: VecDeque<(u64, Box<dyn FnOnce() + Send>)>,
+}
+
+impl StagingTable {
+    fn new() -> Self {
+        Self {
+            slots: [None; MAX_STAGING_SLOTS],
+            spawned_workers: 0,
+            idle_workers: 0,
+            busy_workers: 0,
+            next_job_id: 0,
+            queue: VecDeque::new(),
         }
-        Some(Self {
-            inflight: Arc::clone(inflight),
-            key: Some(key),
-        })
     }
 }
 
-impl Drop for FillClaim {
+struct StagingExecutorInner {
+    table: Mutex<StagingTable>,
+    cv: Condvar,
+}
+
+/// Process-global 4-slot executor for off-GPU L3 staging reads and active
+/// `L3ToHost` transfer tracking.
+///
+/// Spawns 0 threads until the first staging read is dispatched, caps total
+/// reader threads at [`MAX_STAGING_SLOTS`] process-wide, and never holds its
+/// metadata lock across I/O or foreign calls.
+pub(crate) struct StagingExecutor {
+    inner: Arc<StagingExecutorInner>,
+}
+
+/// Why a staging reader job was not dispatched to [`StagingExecutor`].
+pub(super) enum StagingDispatchError {
+    /// All [`MAX_STAGING_SLOTS`] readers are busy; caller falls back to RAM.
+    Busy,
+    /// OS refused to spawn a lazy reader thread.
+    Spawn(std::io::Error),
+}
+
+/// Move-only linear permit bound 1:1 to one active `L3ToHost` slot.
+///
+/// Acquired only after an L2 miss by a single-flight [`FillLeader`]. Dropping
+/// the permit clears its slot deterministically.
+pub(super) struct StagingSlotPermit {
+    inner: Arc<StagingExecutorInner>,
+    slot: u8,
+}
+
+impl Drop for StagingSlotPermit {
     fn drop(&mut self) {
-        if let Some(key) = &self.key {
-            self.inflight
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .remove(key);
+        let mut table = self
+            .inner
+            .table
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        table.slots[usize::from(self.slot)] = None;
+    }
+}
+
+static GLOBAL_STAGING_EXECUTOR: LazyLock<StagingExecutor> = LazyLock::new(StagingExecutor::new);
+
+impl StagingExecutor {
+    pub(crate) fn global() -> &'static Self {
+        &GLOBAL_STAGING_EXECUTOR
+    }
+
+    pub(crate) fn new() -> Self {
+        Self {
+            inner: Arc::new(StagingExecutorInner {
+                table: Mutex::new(StagingTable::new()),
+                cv: Condvar::new(),
+            }),
         }
+    }
+
+    /// Dispatch a potentially blocking durable lookup/stage job onto the lazy
+    /// 0..=[`MAX_STAGING_SLOTS`] reader pool without spawning a thread per request.
+    pub(super) fn try_dispatch_reader(
+        &self,
+        job: impl FnOnce() + Send + 'static,
+    ) -> std::result::Result<(), StagingDispatchError> {
+        let (job_id, spawn_id) = {
+            let mut table = self
+                .inner
+                .table
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if table.busy_workers.saturating_add(table.queue.len()) >= MAX_STAGING_SLOTS {
+                return Err(StagingDispatchError::Busy);
+            }
+            let job_id = table.next_job_id;
+            table.next_job_id = table.next_job_id.wrapping_add(1);
+            table.queue.push_back((job_id, Box::new(job)));
+            let spawn_id = if table.idle_workers == 0 && table.spawned_workers < MAX_STAGING_SLOTS {
+                let id = table.spawned_workers;
+                table.spawned_workers += 1;
+                Some(id)
+            } else {
+                self.inner.cv.notify_one();
+                None
+            };
+            (job_id, spawn_id)
+        };
+
+        let Some(id) = spawn_id else {
+            return Ok(());
+        };
+        let worker_inner = Arc::clone(&self.inner);
+        match std::thread::Builder::new()
+            .name(format!("skippy-staging-reader-{id}"))
+            .spawn(move || staging_reader_loop(worker_inner))
+        {
+            Ok(_) => Ok(()),
+            Err(error) => {
+                let mut table = self
+                    .inner
+                    .table
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                table.spawned_workers = table.spawned_workers.saturating_sub(1);
+                if let Some(pos) = table.queue.iter().position(|(queued, _)| *queued == job_id) {
+                    let _ = table.queue.remove(pos);
+                    return Err(StagingDispatchError::Spawn(error));
+                }
+                // Another existing worker already dequeued and started the job.
+                Ok(())
+            }
+        }
+    }
+
+    /// Acquire one of the [`MAX_STAGING_SLOTS`] active transfer slots.
+    pub(super) fn try_acquire_slot(
+        &self,
+        bytes_remaining: NonZeroU64,
+        prefix: Option<PrefixKey>,
+        target_tokens: Option<NonZeroUsize>,
+    ) -> Option<StagingSlotPermit> {
+        let mut table = self
+            .inner
+            .table
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let slot = table.slots.iter().position(Option::is_none)?;
+        table.slots[slot] = Some(ActiveL3Transfer {
+            bytes_remaining,
+            prefix,
+            target_tokens,
+        });
+        Some(StagingSlotPermit {
+            inner: Arc::clone(&self.inner),
+            slot: slot as u8,
+        })
+    }
+
+    /// Copy the up to [`MAX_STAGING_SLOTS`] active `L3ToHost` transfers into `out`
+    /// under a nanosecond metadata lock (zero allocation once `out` has capacity 4).
+    pub(crate) fn snapshot_active_transfers(&self, out: &mut Vec<ActiveBusTransfer>) {
+        out.clear();
+        let table = self
+            .inner
+            .table
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        for transfer in table.slots.iter().flatten() {
+            out.push(ActiveBusTransfer {
+                bytes_remaining: transfer.bytes_remaining,
+                direction: TransferDirection::L3ToHost,
+                prefix: transfer.prefix,
+            });
+        }
+    }
+
+    /// Tokens an in-flight L3 fill for `key` will provide past `current_done`.
+    pub(crate) fn awaitable_tokens_for_prefix(
+        &self,
+        key: PrefixKey,
+        current_done: usize,
+        fallback_remaining: usize,
+    ) -> Option<NonZeroUsize> {
+        let table = self
+            .inner
+            .table
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        table
+            .slots
+            .iter()
+            .flatten()
+            .filter(|transfer| transfer.prefix == Some(key))
+            .filter_map(|transfer| match transfer.target_tokens {
+                Some(target) => NonZeroUsize::new(target.get().saturating_sub(current_done)),
+                None => NonZeroUsize::new(fallback_remaining),
+            })
+            .max()
+    }
+
+    #[cfg(test)]
+    fn spawned_workers(&self) -> usize {
+        self.inner
+            .table
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .spawned_workers
+    }
+}
+
+fn staging_reader_loop(inner: Arc<StagingExecutorInner>) {
+    loop {
+        let job = {
+            let mut table = inner.table.lock().unwrap_or_else(PoisonError::into_inner);
+            table.idle_workers += 1;
+            loop {
+                if let Some((_, job)) = table.queue.pop_front() {
+                    table.idle_workers -= 1;
+                    table.busy_workers += 1;
+                    break job;
+                }
+                table = inner.cv.wait(table).unwrap_or_else(PoisonError::into_inner);
+            }
+        };
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job));
+        let mut table = inner.table.lock().unwrap_or_else(PoisonError::into_inner);
+        table.busy_workers -= 1;
     }
 }
 
 pub(super) struct ReadyRestore {
     pub(super) index: usize,
+    prefix_key: PrefixKey,
+    token_count: NonZeroUsize,
+    shape: CacheRestoreShape,
     lookup: Duration,
     fill: Duration,
     payload: ValidatedPayload,
@@ -53,11 +277,24 @@ pub(super) struct ReadyRestore {
     reservation: SnapshotReservation,
 }
 
+impl ReadyRestore {
+    pub(super) fn import_offer(&self, order: u64) -> DeviceImportOffer {
+        DeviceImportOffer {
+            order,
+            prefix: self.prefix_key,
+            tokens: self.token_count,
+            kv_room_tokens: self.token_count.get(),
+            shape: self.shape,
+        }
+    }
+}
+
 struct DiskRestore {
     benefit: Option<skippy_cache::L3RestoreBenefit>,
     chain_depth: u16,
     chained: bool,
-    claim: FillClaim,
+    claim: Option<FillLeader>,
+    manifest_key: String,
 }
 
 enum ValidatedPayload {
@@ -80,11 +317,24 @@ struct ImportTime {
     recurrent: Duration,
 }
 
+enum PayloadValidationFailure {
+    /// Healthy checkpoint whose representation does not cover this stage's capabilities.
+    Incompatible,
+    /// Structurally corrupt bytes, descriptor, or archive payload.
+    Corrupt,
+}
+
+fn is_deterministic_import_corruption(error: &anyhow::Error) -> bool {
+    skippy_runtime::KvArchiveDecodeError::find(error).is_some()
+        || skippy_runtime::NativeError::find(error)
+            .is_some_and(|native| native.status == skippy_runtime::Status::InvalidArgument)
+}
+
 impl KvStageIntegration {
     pub(super) fn stage_restore(
         &self,
         prepared: &PreparedExactStateRestore,
-        control: Option<&crate::frontend::iteration_scheduler::CacheRuntimeContext>,
+        control: Option<&CacheRuntimeContext>,
     ) -> Option<ReadyRestore> {
         let l3 = self.l3.as_ref()?;
         for candidate in self.ordered_restore_candidates(prepared) {
@@ -98,10 +348,14 @@ impl KvStageIntegration {
             }
             if let Some(lookup) =
                 candidate.durable_extension(matched, self.checkpoint_policy.stride_tokens)
-                && let Some(mut staged) = self.stage_source(identity, l3, lookup, candidate.index)
+                && let Some(mut staged) =
+                    self.stage_source(identity, l3, lookup, candidate.index, control)
             {
                 staged.lookup += prepared.lookup_time;
                 return Some(staged);
+            }
+            if let Some(control) = control {
+                control.ensure_active().ok()?;
             }
             if matched > 0 {
                 return None;
@@ -110,12 +364,112 @@ impl KvStageIntegration {
         None
     }
 
+    fn try_stage_l2(
+        &self,
+        identity: &PrefillKvIdentity,
+        location: &L3Location,
+        index: usize,
+        started: Instant,
+    ) -> Option<ReadyRestore> {
+        let l2 = self.l2.as_ref()?;
+        let hit = l2.get(identity, location);
+        super::super::tier_metrics::record_lookup(
+            KvTier::L2,
+            hit.as_ref().map(|(_, hit)| hit.token_count),
+        );
+        let (key, hit) = hit?;
+        let fill_started = Instant::now();
+        let record = hit.to_payload();
+        let byte_len = record.byte_len();
+        let token_count = NonZeroUsize::new(usize::try_from(hit.token_count).ok()?)?;
+        let reservation = snapshot_headroom::reserve_staging(byte_len)?;
+        let validated = hit
+            .payload
+            .kv_desc_json()
+            .map(serde_json::from_str::<RuntimeKvPageDesc>)
+            .transpose()
+            .ok()
+            .and_then(|desc| {
+                self.validate_payload(&record, hit.token_count, desc, None)
+                    .ok()
+            });
+        if let Some((payload, reconstruction)) = validated {
+            return Some(ReadyRestore {
+                index,
+                prefix_key: prefix_key_of(&identity.page_id),
+                token_count,
+                shape: CacheRestoreShape {
+                    bytes: byte_len,
+                    staging_bytes: 0,
+                    chain_depth: 0,
+                },
+                lookup: fill_started.duration_since(started),
+                fill: fill_started.elapsed(),
+                payload,
+                record,
+                reconstruction,
+                disk: None,
+                reservation,
+            });
+        }
+        // A bad host entry does not invalidate the committed disk copy.
+        l2.remove(&key);
+        None
+    }
+
+    fn invalidate_corrupt_l3(&self, l3: &skippy_cache::L3Tier, manifest_key: &str) {
+        let _ = l3.invalidate_manifest(manifest_key);
+        if let Some(l2) = &self.l2 {
+            l2.invalidate_digest(manifest_key);
+        }
+    }
+
+    fn wait_for_inflight_fill(
+        &self,
+        waiter: skippy_cache::FillWaiter,
+        identity: &PrefillKvIdentity,
+        location: &L3Location,
+        index: usize,
+        started: Instant,
+        control: Option<&CacheRuntimeContext>,
+    ) -> Option<ReadyRestore> {
+        let control = control?;
+        control.ensure_active().ok()?;
+        let location_tokens = usize::try_from(location.token_count).ok()?;
+        let cancel_flag = Arc::new(AtomicBool::new(false));
+        let _cancel_guard = if let Some(token) = control.cancellation() {
+            let wake = waiter.wake_handle();
+            let flag = Arc::clone(&cancel_flag);
+            let guard = token.register_sync_wakeup(move || {
+                flag.store(true, Ordering::Release);
+                wake.wake();
+            });
+            guard.as_ref()?;
+            guard
+        } else {
+            None
+        };
+        match waiter.wait_until(Some(control.deadline()), Some(&cancel_flag)) {
+            FillWaitStatus::Completed => {
+                control.ensure_active().ok()?;
+                if self.radix_match(identity) >= location_tokens
+                    || self.longest_resident(std::slice::from_ref(identity)) >= location_tokens
+                {
+                    return None;
+                }
+                self.try_stage_l2(identity, location, index, started)
+            }
+            FillWaitStatus::Cancelled | FillWaitStatus::Aborted | FillWaitStatus::TimedOut => None,
+        }
+    }
+
     fn stage_source(
         &self,
         identity: &PrefillKvIdentity,
         l3: &skippy_cache::L3Tier,
         lookup: DurableRestoreLookup<'_>,
         index: usize,
+        control: Option<&CacheRuntimeContext>,
     ) -> Option<ReadyRestore> {
         let started = Instant::now();
         let location = lookup.location;
@@ -127,46 +481,26 @@ impl KvStageIntegration {
         } else {
             None
         };
-        if let Some(l2) = &self.l2 {
-            let hit = l2.get(identity, location);
-            super::super::tier_metrics::record_lookup(
-                KvTier::L2,
-                hit.as_ref().map(|(_, hit)| hit.token_count),
-            );
-            if let Some((key, hit)) = hit {
-                let fill_started = Instant::now();
-                let record = hit.to_payload();
-                let reservation = snapshot_headroom::reserve_staging(record.byte_len())?;
-                let validated = hit
-                    .payload
-                    .kv_desc_json()
-                    .map(serde_json::from_str::<RuntimeKvPageDesc>)
-                    .transpose()
-                    .ok()
-                    .and_then(|desc| self.validate_payload(&record, hit.token_count, desc, None));
-                if let Some((payload, reconstruction)) = validated {
-                    return Some(ReadyRestore {
-                        index,
-                        lookup: fill_started.duration_since(started),
-                        fill: fill_started.elapsed(),
-                        payload,
-                        record,
-                        reconstruction,
-                        disk: None,
-                        reservation,
-                    });
-                }
-                // A bad host entry does not invalidate the committed disk copy.
-                l2.remove(&key);
-            }
+        if let Some(staged) = self.try_stage_l2(identity, location, index, started) {
+            return Some(staged);
         }
         let native_kv_desc = match native_kv_desc {
             Some(desc) => desc,
             None => preflight_l3_kv_location(location).ok()?,
         };
         let shape = lookup.shape?;
-        if !self.restore_beats_prefill(shape, lookup.saved_prefill.get(), identity.token_ids.len())
-        {
+        let location_tokens = usize::try_from(location.token_count).ok()?;
+        let token_count = NonZeroUsize::new(location_tokens)?;
+        let baseline_ram = location_tokens.saturating_sub(lookup.saved_prefill.get());
+        let effective_prompt = identity.token_ids.len().max(location_tokens);
+        let baseline_prefill = effective_prompt.saturating_sub(baseline_ram);
+        let suffix_prefill = effective_prompt.saturating_sub(location_tokens);
+        if !self.restore_beats_marginal_prefill(
+            shape,
+            baseline_prefill,
+            suffix_prefill,
+            effective_prompt,
+        ) {
             tracing::debug!(
                 namespace = %identity.namespace,
                 tokens = location.token_count,
@@ -174,16 +508,33 @@ impl KvStageIntegration {
             );
             return None;
         }
-        let claim = FillClaim::acquire(self, l3_fill_claim_key(l3, location))?;
-        let reservation = snapshot_headroom::reserve_staging(shape.bytes)?;
+        let claim_key = l3_fill_claim_key(l3, location);
+        let leader = match self.inflight_fills.acquire_or_subscribe(&claim_key) {
+            FillAcquireOutcome::Claimed(leader) => leader,
+            FillAcquireOutcome::InFlight(waiter) => {
+                return self
+                    .wait_for_inflight_fill(waiter, identity, location, index, started, control);
+            }
+            FillAcquireOutcome::Saturated => return None,
+        };
+        let prefix_key = prefix_key_of(&identity.page_id);
+        let transfer_bytes = NonZeroU64::new(shape.wire_bytes.max(1)).expect("non-zero");
+        let slot_permit = StagingExecutor::global().try_acquire_slot(
+            transfer_bytes,
+            Some(prefix_key),
+            Some(token_count),
+        )?;
+        let reservation = snapshot_headroom::reserve_staging(shape.bytes.max(shape.wire_bytes))?;
         let fill_started = Instant::now();
-        let (fill, benefit) = match l3.load_bounded_for_restore(location, shape.bytes) {
+        let load_result = l3.load_bounded_for_restore(location, shape.bytes);
+        // Clear the L3ToHost slot immediately once the disk read completes;
+        // queued host bytes waiting for device import do not occupy L3 I/O.
+        drop(slot_permit);
+        let (fill, benefit) = match load_result {
             Ok(fill) => fill,
             Err(error) => {
-                if error.is::<skippy_cache::L3RestoreInvalidation>()
-                    && let Some(l2) = &self.l2
-                {
-                    l2.invalidate_digest(&location.manifest_key);
+                if error.is::<skippy_cache::L3RestoreInvalidation>() {
+                    self.invalidate_corrupt_l3(l3, &location.manifest_key);
                 }
                 return None;
             }
@@ -193,21 +544,42 @@ impl KvStageIntegration {
             || fill.kv_decoded_bytes != location.kv_decoded_bytes
             || (native_kv_desc.is_some() && fill.kv_desc_json != location.kv_desc_json)
         {
+            self.invalidate_corrupt_l3(l3, &location.manifest_key);
             return None;
         }
         let desc = match native_kv_desc {
             Some(desc) => Some(desc),
-            None => fill
+            None => match fill
                 .kv_desc_json
                 .as_deref()
                 .map(serde_json::from_str)
                 .transpose()
-                .ok()?,
+            {
+                Ok(desc) => desc,
+                Err(_) => {
+                    self.invalidate_corrupt_l3(l3, &location.manifest_key);
+                    return None;
+                }
+            },
         };
         let (payload, reconstruction) =
-            self.validate_payload(&fill.payload, fill.token_count, desc, fill.kv_archive)?;
+            match self.validate_payload(&fill.payload, fill.token_count, desc, fill.kv_archive) {
+                Ok(validated) => validated,
+                Err(PayloadValidationFailure::Corrupt) => {
+                    self.invalidate_corrupt_l3(l3, &location.manifest_key);
+                    return None;
+                }
+                Err(PayloadValidationFailure::Incompatible) => return None,
+            };
         Some(ReadyRestore {
             index,
+            prefix_key,
+            token_count,
+            shape: CacheRestoreShape {
+                bytes: shape.bytes,
+                staging_bytes: shape.wire_bytes,
+                chain_depth: fill.chain_depth,
+            },
             lookup: fill_started.duration_since(started),
             fill: fill_started.elapsed(),
             payload,
@@ -217,7 +589,8 @@ impl KvStageIntegration {
                 benefit: Some(benefit),
                 chain_depth: fill.chain_depth,
                 chained: fill.chained,
-                claim,
+                claim: Some(leader),
+                manifest_key: location.manifest_key.clone(),
             }),
             reservation,
         })
@@ -229,41 +602,53 @@ impl KvStageIntegration {
         token_count: u64,
         desc: Option<RuntimeKvPageDesc>,
         archive: Option<KvArchiveCodec>,
-    ) -> Option<(ValidatedPayload, CacheBytesReconstructStats)> {
-        if token_count == 0
-            || record.byte_len() == 0
-            || !self.native_payload_is_complete(record.kind())
-        {
-            return None;
+    ) -> std::result::Result<(ValidatedPayload, CacheBytesReconstructStats), PayloadValidationFailure>
+    {
+        if token_count == 0 || record.byte_len() == 0 {
+            return Err(PayloadValidationFailure::Corrupt);
+        }
+        if !self.native_payload_is_complete(record.kind()) {
+            return Err(PayloadValidationFailure::Incompatible);
         }
         match record {
             ExactStatePayload::FullState { bytes } => {
-                let (state, stats) = bytes.shared_bytes().ok()?;
-                Some((ValidatedPayload::FullState(state), stats))
+                let (state, stats) = bytes
+                    .shared_bytes()
+                    .map_err(|_| PayloadValidationFailure::Corrupt)?;
+                Ok((ValidatedPayload::FullState(state), stats))
             }
             ExactStatePayload::KvRecurrent { kv, recurrent, .. } => {
                 if !self.native_components_are_complete(kv.len(), recurrent.len(), desc.is_some())
                     || (recurrent.is_empty() && !self.dense_without_recurrent)
                 {
-                    return None;
+                    return Err(PayloadValidationFailure::Incompatible);
                 }
-                let (recurrent, mut stats) = recurrent.shared_bytes().ok()?;
+                let (recurrent, mut stats) = recurrent
+                    .shared_bytes()
+                    .map_err(|_| PayloadValidationFailure::Corrupt)?;
                 let page = match desc {
                     Some(desc) => {
-                        let (bytes, kv_stats) = kv.shared_bytes().ok()?;
+                        let (bytes, kv_stats) = kv
+                            .shared_bytes()
+                            .map_err(|_| PayloadValidationFailure::Corrupt)?;
                         if desc.token_start != 0 || desc.token_count != token_count {
-                            return None;
+                            return Err(PayloadValidationFailure::Corrupt);
                         }
                         if let Some(codec) = archive {
-                            if !archive_valid(
-                                &bytes,
-                                usize::try_from(desc.payload_bytes).ok()?,
-                                codec,
-                            ) {
-                                return None;
+                            let raw_len = usize::try_from(desc.payload_bytes)
+                                .map_err(|_| PayloadValidationFailure::Corrupt)?;
+                            if !archive_valid(&bytes, raw_len, codec) {
+                                return Err(PayloadValidationFailure::Corrupt);
+                            }
+                            if codec == KvArchiveCodec::TurboQuant
+                                && skippy_runtime::validate_turboquant_kv_page(&desc, &bytes)
+                                    .is_err()
+                            {
+                                return Err(PayloadValidationFailure::Corrupt);
                             }
                         } else {
-                            desc.validate_payload(bytes.len()).ok()?;
+                            desc.validate_payload(bytes.len())
+                                .map_err(|_| PayloadValidationFailure::Corrupt)?;
                         }
                         add_reconstruct_stats(
                             &mut stats.reconstruct_ms,
@@ -278,26 +663,28 @@ impl KvStageIntegration {
                         })
                     }
                     None if kv.is_empty() && archive.is_none() => None,
-                    None => return None,
+                    None => return Err(PayloadValidationFailure::Corrupt),
                 };
                 if page.is_none()
                     && self
                         .loaded_memory_cache
                         .is_some_and(|caps| caps.resident && caps.resident_attention)
                 {
-                    return None;
+                    return Err(PayloadValidationFailure::Incompatible);
                 }
-                Some((ValidatedPayload::KvRecurrent { page, recurrent }, stats))
+                Ok((ValidatedPayload::KvRecurrent { page, recurrent }, stats))
             }
             ExactStatePayload::RecurrentOnly { recurrent } => {
-                if desc.is_some()
-                    || archive.is_some()
-                    || !self.native_components_are_complete(0, recurrent.len(), false)
-                {
-                    return None;
+                if desc.is_some() || archive.is_some() {
+                    return Err(PayloadValidationFailure::Corrupt);
                 }
-                let (recurrent, stats) = recurrent.shared_bytes().ok()?;
-                Some((
+                if !self.native_components_are_complete(0, recurrent.len(), false) {
+                    return Err(PayloadValidationFailure::Incompatible);
+                }
+                let (recurrent, stats) = recurrent
+                    .shared_bytes()
+                    .map_err(|_| PayloadValidationFailure::Corrupt)?;
+                Ok((
                     ValidatedPayload::KvRecurrent {
                         page: None,
                         recurrent,
@@ -310,10 +697,11 @@ impl KvStageIntegration {
 
     /// Price the extension before reading any segments. The bounded probe
     /// lets a previous refusal be reconsidered as the tier warms up.
-    fn restore_beats_prefill(
+    fn restore_beats_marginal_prefill(
         &self,
         shape: skippy_cache::L3RestoreShape,
-        prefill_tokens: usize,
+        baseline_prefill_tokens: usize,
+        suffix_prefill_tokens: usize,
         prompt_tokens: usize,
     ) -> bool {
         let Some(published) = self.step_cost.get() else {
@@ -323,14 +711,15 @@ impl KvStageIntegration {
         let cost = published
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        self.restore_probe.admits_restore(
+        self.restore_probe.admits_marginal_restore(
             &cost,
             &CacheRestoreShape {
                 bytes: shape.bytes,
                 staging_bytes: shape.wire_bytes,
                 chain_depth: shape.chain_depth,
             },
-            prefill_tokens,
+            baseline_prefill_tokens,
+            suffix_prefill_tokens,
             prompt_tokens,
             Instant::now(),
         )
@@ -349,7 +738,18 @@ impl KvStageIntegration {
         };
         let identity = candidate.identity;
         let token_count = location.token_count;
-        let imported = staged.payload.import(runtime, session_id, token_count)?;
+        let imported = match staged.payload.import(runtime, session_id, token_count) {
+            Ok(imported) => imported,
+            Err(error) => {
+                if is_deterministic_import_corruption(&error)
+                    && let Some(disk) = &staged.disk
+                    && let Some(l3) = &self.l3
+                {
+                    self.invalidate_corrupt_l3(l3, &disk.manifest_key);
+                }
+                return Err(error);
+            }
+        };
         let mut restored = ImportedExactState {
             page_id: identity.page_id.clone(),
             token_count: token_count as usize,
@@ -398,6 +798,11 @@ impl KvStageIntegration {
         let tokens = &identity.token_ids[..restored.token_count];
         if self.records_resident_prefixes() {
             self.rewarm_resident_prefix(runtime, session_id, identity, tokens)?;
+            // Resident prefix is now live on device: wake sibling waiters
+            // immediately instead of delaying them behind async L2 promotion.
+            if let Some(claim) = staged.disk.as_mut().and_then(|disk| disk.claim.take()) {
+                claim.complete();
+            }
         }
         restored.rewarm_enqueued = self.rewarm_staged(identity, location, staged);
         Ok(Some(restored))
@@ -452,7 +857,7 @@ impl KvStageIntegration {
         };
         // The recorder owns the same bytes and reservation until publication.
         admission_credit.snapshot_reservation = Some(reservation);
-        let queued = matches!(
+        matches!(
             self.enqueue_exact_state_record(PendingExactStateRecord {
                 page_id: identity.page_id.clone(),
                 payload: record,
@@ -461,18 +866,14 @@ impl KvStageIntegration {
                 retention_priority: identity
                     .exact_state_retention_priority(CaptureAdmission::BestEffort),
                 token_ids: identity.token_ids[..location.token_count as usize].to_vec(),
-                l3_fill_claim: disk.as_ref().and_then(|disk| disk.claim.key.clone()),
+                l3_fill_claim: disk.as_mut().and_then(|disk| disk.claim.take()),
                 write_through_l3: false,
                 l2_promotion_digest,
                 l3_cost: None,
                 admission_credit,
             }),
             ExactStateRecordAdmission::Queued
-        );
-        if queued && let Some(disk) = &mut disk {
-            disk.claim.key = None;
-        }
-        queued
+        )
     }
 }
 
@@ -522,5 +923,74 @@ impl ValidatedPayload {
             }
         }
         Ok(time)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc;
+
+    #[test]
+    fn staging_executor_tracks_four_slots_and_clears_on_drop() {
+        let executor = StagingExecutor::new();
+        assert_eq!(executor.spawned_workers(), 0);
+        let mut permits = Vec::new();
+        for idx in 0..MAX_STAGING_SLOTS {
+            let permit = executor
+                .try_acquire_slot(
+                    NonZeroU64::new((idx as u64 + 1) * 1024).unwrap(),
+                    Some(PrefixKey(idx as u64)),
+                    NonZeroUsize::new((idx + 1) * 64),
+                )
+                .expect("slot must be available");
+            permits.push(permit);
+        }
+        assert!(
+            executor
+                .try_acquire_slot(NonZeroU64::new(512).unwrap(), None, None)
+                .is_none(),
+            "fifth concurrent slot must fail cleanly without overflow"
+        );
+        let mut snapshot = Vec::new();
+        executor.snapshot_active_transfers(&mut snapshot);
+        assert_eq!(snapshot.len(), MAX_STAGING_SLOTS);
+        assert!(
+            snapshot
+                .iter()
+                .all(|transfer| transfer.direction == TransferDirection::L3ToHost)
+        );
+        assert_eq!(
+            executor.awaitable_tokens_for_prefix(PrefixKey(2), 32, 999),
+            NonZeroUsize::new(160)
+        );
+
+        permits.remove(1);
+        executor.snapshot_active_transfers(&mut snapshot);
+        assert_eq!(snapshot.len(), MAX_STAGING_SLOTS - 1);
+        assert!(
+            executor
+                .try_acquire_slot(NonZeroU64::new(512).unwrap(), Some(PrefixKey(99)), None)
+                .is_some()
+        );
+        assert_eq!(executor.spawned_workers(), 0);
+    }
+
+    #[test]
+    fn staging_executor_reuses_lazy_workers_without_exceeding_four_threads() {
+        let executor = StagingExecutor::new();
+        assert_eq!(executor.spawned_workers(), 0);
+        for _ in 0..8 {
+            let (tx, rx) = mpsc::channel();
+            executor
+                .try_dispatch_reader(move || {
+                    let _ = tx.send(std::thread::current().id());
+                })
+                .ok()
+                .expect("dispatch must succeed");
+            rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        }
+        assert!(executor.spawned_workers() >= 1);
+        assert!(executor.spawned_workers() <= MAX_STAGING_SLOTS);
     }
 }

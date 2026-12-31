@@ -4,10 +4,8 @@ use crate::frontend::iteration_scheduler::{
     CacheRuntimeContext, cache_reply_channel, wait_for_cache_result,
 };
 use skippy_inference_api::InferenceResult;
-
-/// A cancelled request can leave a blocking filesystem read behind. Bound
-/// these reads across stages, independently of the generation permits.
-static STAGING_READERS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
+use skippy_scheduler::step_plan::DeviceImportOffer;
+use staging::{StagingDispatchError, StagingExecutor};
 
 struct DurableProbe {
     index: usize,
@@ -76,6 +74,16 @@ impl PreparedExactStateRestore {
         usize::try_from(location.token_count).ok()
     }
 
+    #[must_use]
+    pub(crate) fn has_staged_import(&self) -> bool {
+        self.ready.is_some()
+    }
+
+    #[must_use]
+    pub(crate) fn import_offer(&self, order: u64) -> Option<DeviceImportOffer> {
+        self.ready.as_ref().map(|ready| ready.import_offer(order))
+    }
+
     pub(crate) fn preparation_time(&self) -> Duration {
         self.preparation_time
     }
@@ -106,26 +114,25 @@ impl KvStageIntegration {
         let started = Instant::now();
         let (mut prepared, probes) =
             self.plan_restore(identities, false, RadixHitPolicy::ConsiderExtension);
-        if !probes.is_empty()
-            && let Ok(permit) = STAGING_READERS.try_acquire()
-        {
+        if !probes.is_empty() {
             let kv = Arc::clone(self);
             let worker_control = control.clone();
             let (sender, result) = cache_reply_channel();
             let reader = crate::telemetry::trace_context::propagate(move || {
-                let _permit = permit;
                 let result = kv.read_restore(prepared, probes, Some(&worker_control));
                 sender.send(result);
             });
-            match std::thread::Builder::new()
-                .name("skippy-restore-reader".into())
-                .spawn(reader)
-            {
-                Ok(_) => {
+            match StagingExecutor::global().try_dispatch_reader(reader) {
+                Ok(()) => {
                     prepared = wait_for_cache_result(result, control, "checkpoint reader stopped")?;
                     prepared.preparation_time = started.elapsed();
                 }
-                Err(error) => {
+                Err(StagingDispatchError::Busy) => {
+                    prepared = self
+                        .plan_restore(identities, false, RadixHitPolicy::ConsiderExtension)
+                        .0;
+                }
+                Err(StagingDispatchError::Spawn(error)) => {
                     tracing::warn!(%error, "checkpoint reader unavailable, using RAM fallback");
                     prepared = self
                         .plan_restore(identities, false, RadixHitPolicy::ConsiderExtension)
@@ -249,6 +256,9 @@ impl KvStageIntegration {
         prepared.lookup_time = started.elapsed();
         if prepared.locations.iter().any(Option::is_some) {
             prepared.ready = self.stage_restore(&prepared, control);
+            if let Some(control) = control {
+                control.ensure_active()?;
+            }
         }
         Ok(prepared)
     }
@@ -262,7 +272,7 @@ impl KvStageIntegration {
             .map_or(0, |hit| hit.stored_tokens.len())
     }
 
-    fn longest_resident(&self, identities: &[PrefillKvIdentity]) -> usize {
+    pub(super) fn longest_resident(&self, identities: &[PrefillKvIdentity]) -> usize {
         if !self.records_resident_prefixes() {
             return 0;
         }

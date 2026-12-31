@@ -6,26 +6,52 @@ use super::{
 use crate::kv_integration::PreparedExactStateRestore;
 use crate::kv_integration::scheduling::CacheSchedulingPolicy;
 use skippy_inference_api::InferenceResult;
+use skippy_scheduler::step_plan::{DeviceImportOffer, TransferHoldReason};
 use skippy_scheduler::{
     CacheAffinity, CacheAwareCandidate, PriorityPassovers, order_cache_aware_candidates,
 };
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 pub(super) type CacheAffinityRefresh = Box<dyn Fn() -> CacheAffinity + Send>;
+pub(super) type PendingPreparedRestore = Arc<Mutex<Option<PreparedExactStateRestore>>>;
 
 pub(super) struct CacheAwareRuntimeOperation {
     pub(super) operation: RuntimeOperation,
+    staged: Option<PendingPreparedRestore>,
     affinity: CacheAffinity,
     prompt_tokens: Arc<[i32]>,
     priority: u64,
     enqueued_turn: u64,
+    enqueued_at: Instant,
     order: u64,
     passover_mark: u64,
     scheduling: CacheSchedulingPolicy,
     refresh_affinity: Option<CacheAffinityRefresh>,
     affinity_initialized: bool,
     stale_affinity_fallback: bool,
+}
+
+impl CacheAwareRuntimeOperation {
+    fn has_staged_import(&self) -> bool {
+        self.staged.as_ref().is_some_and(|pending| {
+            pending
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .as_ref()
+                .is_some_and(PreparedExactStateRestore::has_staged_import)
+        })
+    }
+
+    fn import_offer(&self) -> Option<DeviceImportOffer> {
+        let pending = self.staged.as_ref()?;
+        let guard = pending
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard
+            .as_ref()
+            .and_then(|prepared| prepared.import_offer(self.order))
+    }
 }
 
 pub(super) struct CacheRuntimeTelemetry {
@@ -42,6 +68,7 @@ struct CacheRuntimeEnqueueState {
     scheduling: CacheSchedulingPolicy,
     refresh_affinity: Option<CacheAffinityRefresh>,
     affinity_initialized: bool,
+    staged: Option<PendingPreparedRestore>,
 }
 
 pub(super) struct CacheRuntimeQueue {
@@ -109,6 +136,7 @@ impl CacheRuntimeQueue {
                 scheduling: CacheSchedulingPolicy::Serialized,
                 refresh_affinity,
                 affinity_initialized: true,
+                staged: None,
             },
         );
     }
@@ -132,6 +160,7 @@ impl CacheRuntimeQueue {
                 scheduling,
                 refresh_affinity,
                 affinity_initialized: true,
+                staged: None,
             },
         );
     }
@@ -143,6 +172,7 @@ impl CacheRuntimeQueue {
         priority: u64,
         scheduling: CacheSchedulingPolicy,
         refresh_affinity: CacheAffinityRefresh,
+        staged: Option<PendingPreparedRestore>,
     ) {
         self.enqueue_with_affinity_state(
             operation,
@@ -153,6 +183,7 @@ impl CacheRuntimeQueue {
                 scheduling,
                 refresh_affinity: Some(refresh_affinity),
                 affinity_initialized: false,
+                staged,
             },
         );
     }
@@ -169,10 +200,12 @@ impl CacheRuntimeQueue {
         self.next_order = self.next_order.saturating_add(1);
         self.operations.push(CacheAwareRuntimeOperation {
             operation,
+            staged: state.staged,
             affinity,
             prompt_tokens,
             priority,
             enqueued_turn: self.turn,
+            enqueued_at: Instant::now(),
             order,
             passover_mark: self.passovers.mark(priority),
             scheduling: state.scheduling,
@@ -183,22 +216,118 @@ impl CacheRuntimeQueue {
         self.order_dirty = true;
     }
 
-    pub(super) fn advance_turn(&mut self) {
-        self.turn = self.turn.saturating_add(1);
-    }
-
-    pub(super) fn has_wave_aware_operations(&self) -> bool {
+    pub(super) fn has_staged_imports(&self) -> bool {
         self.operations
             .iter()
-            .any(|operation| cache_runtime_wave_enabled(operation.scheduling))
+            .any(CacheAwareRuntimeOperation::has_staged_import)
     }
 
+    pub(super) fn oldest_staged_order(&self) -> Option<u64> {
+        self.operations
+            .iter()
+            .filter(|queued| queued.has_staged_import())
+            .map(|queued| queued.order)
+            .min()
+    }
+
+    pub(super) fn oldest_non_headroom_staged_wait(
+        &self,
+        held: &[(u64, TransferHoldReason)],
+        now: Instant,
+    ) -> Option<(u64, Duration)> {
+        self.operations
+            .iter()
+            .filter(|queued| {
+                held.iter().any(|&(order, reason)| {
+                    order == queued.order && reason != TransferHoldReason::KvHeadroom
+                })
+            })
+            .min_by_key(|queued| queued.order)
+            .map(|queued| {
+                (
+                    queued.order,
+                    now.saturating_duration_since(queued.enqueued_at),
+                )
+            })
+    }
+
+    /// Refresh affinities and sort once per scheduling pop decision so
+    /// priority inspection, offer emission, and removal never repeat work.
+    pub(super) fn prepare_for_pop(&mut self) {
+        self.refresh_affinities();
+        self.reorder_if_dirty();
+    }
+
+    pub(super) fn top_operation_is_non_staged_prepared(&self) -> bool {
+        self.operations
+            .last()
+            .is_some_and(|queued| !queued.has_staged_import())
+    }
+
+    pub(super) fn ordered_device_import_offers_into_prepared(
+        &self,
+        out: &mut Vec<DeviceImportOffer>,
+    ) {
+        out.clear();
+        // Highest-ranked operation sits at the back (for `pop()`), so emit in
+        // reverse to let the step planner evaluate highest-priority/affinity first.
+        for queued in self.operations.iter().rev() {
+            if queued
+                .operation
+                .control
+                .as_ref()
+                .is_some_and(|control| control.ensure_active().is_err())
+            {
+                continue;
+            }
+            if let Some(offer) = queued.import_offer() {
+                out.push(offer);
+            }
+        }
+    }
+
+    pub(super) fn pop_next_prepared(
+        &mut self,
+    ) -> Option<(CacheAwareRuntimeOperation, CacheRuntimeTelemetry)> {
+        let queued = self.operations.pop()?;
+        Some(self.finish_pop(queued))
+    }
+
+    pub(super) fn pop_by_order_prepared(
+        &mut self,
+        order: u64,
+    ) -> Option<(CacheAwareRuntimeOperation, CacheRuntimeTelemetry)> {
+        let index = self
+            .operations
+            .iter()
+            .position(|queued| queued.order == order)?;
+        let queued = self.operations.remove(index);
+        Some(self.finish_pop(queued))
+    }
+
+    pub(super) fn pop_next_non_staged_prepared(
+        &mut self,
+    ) -> Option<(CacheAwareRuntimeOperation, CacheRuntimeTelemetry)> {
+        let index = self
+            .operations
+            .iter()
+            .rposition(|queued| !queued.has_staged_import())?;
+        let queued = self.operations.remove(index);
+        Some(self.finish_pop(queued))
+    }
+
+    #[cfg(test)]
     pub(super) fn pop_next(
         &mut self,
     ) -> Option<(CacheAwareRuntimeOperation, CacheRuntimeTelemetry)> {
-        self.refresh_affinities();
-        self.reorder_if_dirty();
-        let queued = self.operations.pop()?;
+        self.prepare_for_pop();
+        self.pop_next_prepared()
+    }
+
+    fn finish_pop(
+        &mut self,
+        queued: CacheAwareRuntimeOperation,
+    ) -> (CacheAwareRuntimeOperation, CacheRuntimeTelemetry) {
         self.passovers.record_selection(queued.priority);
         // Passing lower priorities over can age them past another level.
         self.order_dirty |= self
@@ -224,7 +353,17 @@ impl CacheRuntimeQueue {
             wave_aware: cache_runtime_wave_enabled(queued.scheduling),
             stale_affinity_fallback: queued.stale_affinity_fallback,
         };
-        Some((queued, telemetry))
+        (queued, telemetry)
+    }
+
+    pub(super) fn advance_turn(&mut self) {
+        self.turn = self.turn.saturating_add(1);
+    }
+
+    pub(super) fn has_wave_aware_operations(&self) -> bool {
+        self.operations
+            .iter()
+            .any(|operation| cache_runtime_wave_enabled(operation.scheduling))
     }
 
     fn refresh_affinities(&mut self) {
@@ -397,6 +536,7 @@ impl IterationScheduler {
             },
         );
         control.ensure_active()?;
+        let queue_pending = pending.clone();
         self.enqueue_command(
             SchedulerCommand::ExecuteCacheAwareRuntime(
                 runtime_operation,
@@ -404,6 +544,7 @@ impl IterationScheduler {
                 request.priority,
                 request.scheduling,
                 request.refresh_affinity,
+                queue_pending,
             ),
             WhenQueueFull::Wait {
                 deadline: Some(request.deadline),
@@ -696,6 +837,7 @@ mod tests {
                     cache_epoch: 7,
                 })
             }),
+            None,
         );
 
         let (queued, telemetry) = queue.pop_next().unwrap();

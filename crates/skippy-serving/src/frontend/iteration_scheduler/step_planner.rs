@@ -2,16 +2,19 @@
 //! (`SetupAwarePartition` + `OnlineStepCost`).
 
 use super::DirectIteration;
-use super::batch_policy::BatchLimits;
+use super::batch_policy::{BatchLimits, BatchPlatform};
 use super::iteration_work::IterationWork;
+use crate::kv_integration::StagingExecutor;
 use crate::runtime_state::RuntimeState;
 use skippy_protocol::{BatchMixing, BatchPolicyKind, PrefillPrompts};
 use skippy_scheduler::step_plan::{
-    CacheCaptureOffer, CacheCapturePolicy, CacheCaptureShape, CacheCaptureUrgency, CaptureMode,
-    ChunkGrid, ChunkOffer, DecodeRows, EngineFacts, GeneratingRequest, GenerationMode, HoldReason,
-    MinChunk, OnlineStepCost, OutputBoundHint, PartitionParams, PlanError, PrefixKey, PrefixReuse,
-    SetupAwarePartition, StallCap, StepClass, StepCostModel, StepCostTerms, StepDecision,
-    StepLimits, StepMixing, StepPolicy, StepShape, StepTokens, StepView, Ubatch, WaitingPrompt,
+    ActiveBusTransfer, BusTopology, CacheCaptureOffer, CacheCapturePolicy, CacheCaptureShape,
+    CacheCaptureUrgency, CaptureMode, ChunkGrid, ChunkOffer, DecodeRows, DeviceImportOffer,
+    EngineFacts, GeneratingRequest, GenerationMode, HoldReason, MinChunk, OnlineStepCost,
+    OutputBoundHint, PartitionParams, PlanError, PrefixKey, PrefixReuse, SetupAwarePartition,
+    StagingOffer, StallCap, StepClass, StepCostModel, StepCostTerms, StepDecision,
+    StepImportOutcome, StepLimits, StepMixing, StepPolicy, StepShape, StepTokens, StepView,
+    TransferHoldReason, Ubatch, WaitingPrompt,
 };
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::num::{NonZeroU32, NonZeroUsize};
@@ -69,6 +72,33 @@ impl QueuedView {
             .ok()
             .map(|view| view.with_mixing(self.mixing))
     }
+
+    fn view_with_transfers<'a>(
+        &'a self,
+        captures: &'a [CacheCaptureOffer],
+        stagings: &'a [StagingOffer],
+        imports: &'a [DeviceImportOffer],
+        active_transfers: &'a [ActiveBusTransfer],
+    ) -> Option<StepView<'a>> {
+        StepView::new_with_transfers(
+            &self.generating,
+            &self.waiting,
+            captures,
+            stagings,
+            imports,
+            active_transfers,
+            self.limits,
+        )
+        .ok()
+        .map(|view| view.with_mixing(self.mixing))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum StagedImportSelection {
+    Empty,
+    Admitted(u64),
+    AllHeld(Vec<(u64, TransferHoldReason)>),
 }
 
 enum StepPolicyKind {
@@ -113,11 +143,14 @@ impl StepPolicyKind {
 pub(super) struct StepPlannerState {
     policy: StepPolicyKind,
     cost: OnlineStepCost,
+    bus_topology: BusTopology,
     /// A copy of `cost` for a reader off this thread, rewritten after every
     /// observation. The stage's KV integration reads it to price a restore
     /// against the prefill it saves.
     published: Option<Arc<RwLock<OnlineStepCost>>>,
     capture_offers: Vec<CacheCaptureOffer>,
+    import_offers: Vec<DeviceImportOffer>,
+    active_transfers_scratch: Vec<ActiveBusTransfer>,
     last_token_at: BTreeMap<String, Instant>,
     /// Active shared-prefix checkpoint leaders across steps: `key -> (session_id, boundary, updated_at)`.
     in_flight_prefixes: BTreeMap<PrefixKey, (String, usize, Instant)>,
@@ -152,11 +185,15 @@ impl StepPlannerState {
             .and_then(NonZeroUsize::new)
             .map(Ubatch::new)
             .unwrap_or(Ubatch::DEFAULT);
+        let bus_topology = BatchPlatform::detect_bus_topology();
         Self {
             policy,
-            cost: OnlineStepCost::seeded(StepCostTerms::GB10_QWEN35_4B, ubatch),
+            cost: OnlineStepCost::seeded(StepCostTerms::seed_for_topology(bus_topology), ubatch),
+            bus_topology,
             published: None,
             capture_offers: Vec::new(),
+            import_offers: Vec::new(),
+            active_transfers_scratch: Vec::with_capacity(crate::kv_integration::MAX_STAGING_SLOTS),
             last_token_at: BTreeMap::new(),
             in_flight_prefixes: BTreeMap::new(),
         }
@@ -567,6 +604,97 @@ impl StepPlannerState {
         Some(outcome)
     }
 
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn plan_import_step_detailed_with_engine(
+        &mut self,
+        runtime: &mut RuntimeState,
+        queue: &VecDeque<DirectIteration>,
+        limits: BatchLimits,
+        engine: EngineFacts,
+        imports: &[DeviceImportOffer],
+        stagings: &[StagingOffer],
+        active_transfers: &[ActiveBusTransfer],
+    ) -> Option<StepImportOutcome> {
+        self.observe_restores(runtime);
+        if imports.is_empty() {
+            return None;
+        }
+        let mut queued = self.queued_view(queue, limits)?;
+        queued.limits.pool_room_tokens = runtime.kv_pool_import_room_tokens();
+        let view = queued
+            .view_with_transfers(&[], stagings, imports, active_transfers)?
+            .with_engine(engine)
+            .with_bus_topology(self.bus_topology);
+        let outcome = match &mut self.policy {
+            StepPolicyKind::Full(policy) => policy.plan_import_detailed(&view, &self.cost),
+            StepPolicyKind::CaptureOnly(gate) => gate.plan_import_detailed(&view, &self.cost),
+        };
+        match outcome {
+            Ok(Some(StepImportOutcome::Admitted(decision)))
+                if decision.class == StepClass::CacheImport =>
+            {
+                Some(StepImportOutcome::Admitted(decision))
+            }
+            Ok(Some(StepImportOutcome::AllHeld(held))) => Some(StepImportOutcome::AllHeld(held)),
+            _ => None,
+        }
+    }
+
+    /// Populate reusable import offers and select the next admitted staged
+    /// import's queue order (or exact per-offer hold reasons) under live
+    /// physical KV-pool room, decode stall caps, and active `L3ToHost` transfers.
+    pub(super) fn select_staged_import_order(
+        &mut self,
+        runtime: &mut RuntimeState,
+        queue: &VecDeque<DirectIteration>,
+        limits: BatchLimits,
+        engine: EngineFacts,
+        populate_imports: impl FnOnce(&mut Vec<DeviceImportOffer>),
+    ) -> StagedImportSelection {
+        let mut offers = std::mem::take(&mut self.import_offers);
+        populate_imports(&mut offers);
+        let selection = if offers.is_empty() {
+            StagedImportSelection::Empty
+        } else {
+            let mut transfers = std::mem::take(&mut self.active_transfers_scratch);
+            StagingExecutor::global().snapshot_active_transfers(&mut transfers);
+            let outcome = self.plan_import_step_detailed_with_engine(
+                runtime,
+                queue,
+                limits,
+                engine,
+                &offers,
+                &[],
+                &transfers,
+            );
+            transfers.clear();
+            self.active_transfers_scratch = transfers;
+            match outcome {
+                Some(StepImportOutcome::Admitted(decision)) => decision
+                    .plan
+                    .imports()
+                    .first()
+                    .and_then(|planned| offers.get(planned.import))
+                    .map_or(StagedImportSelection::Empty, |offer| {
+                        StagedImportSelection::Admitted(offer.order)
+                    }),
+                Some(StepImportOutcome::AllHeld(held)) => StagedImportSelection::AllHeld(
+                    held.into_iter()
+                        .filter_map(|entry| {
+                            offers
+                                .get(entry.import)
+                                .map(|offer| (offer.order, entry.reason))
+                        })
+                        .collect(),
+                ),
+                None => StagedImportSelection::Empty,
+            }
+        };
+        offers.clear();
+        self.import_offers = offers;
+        selection
+    }
+
     /// Choose and remove the next direct batch from `queue` using the active
     /// `StepPolicy`. Returns `None` if no valid `StepView` or plan can be
     /// formed, allowing the caller to fall back to `take_batch`.
@@ -671,7 +799,12 @@ impl StepPlannerState {
                     } else {
                         None
                     };
-                    queued_leader.max(in_flight_leader)
+                    let staging_leader = StagingExecutor::global().awaitable_tokens_for_prefix(
+                        key,
+                        current_done,
+                        waiting[index].remaining.get(),
+                    );
+                    queued_leader.max(in_flight_leader).max(staging_leader)
                 })
             });
             waiting[index].prefix = Some(PrefixReuse {
