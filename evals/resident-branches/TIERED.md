@@ -20,6 +20,11 @@ scripts/inferencekit.sh correctness --reference paired/direct.jsonl --candidate 
 scripts/inferencekit.sh correctness --reference paired/reference.jsonl --candidate paired/candidate.jsonl --json
 ```
 
+Current runs require two byte comparisons for the incremental child, one
+through RAM and one from disk, in addition to the eleven parent comparisons.
+Append `--legacy-full-child` to the Python command only for historical logs
+from the full-export control. See [incremental measurements](LINEAGE.md).
+
 The last command reports the uninterrupted comparison, including any failure.
 The first five candidate sequences use the resident path. The next ten exercise
 RAM and disk. The last one uses an image attached to a new runtime in the same
@@ -266,7 +271,7 @@ All 21 exports including warmups matched. The estimate was about one second save
 
 Only Linux CUDA tiered lanes prepare these pages. The runtime takes an owned vector, and the lane can recover it only after synchronous publication and only with exclusive ownership. The buffer can round up to the next 2 MiB boundary with at most 1/64 extra space. Admission charges the rounded size. The lane retains at most one allocation within the spare L2 budget and drops it on a trim or a stored restore. Other placements keep their ordinary allocation path. This uses pageable memory throughout.
 
-The end-to-end check uses `tiered_branches` with the same optimized profile. Read `OFFLOAD_NS` for the parent and `CHILD_SAVE_NS` for its 32-token extension. These timers include host admission, native export, recurrent state, disk publication, RAM mirroring and sequence release. The prepared-only control allocated exactly the requested bytes and touched each 4 KiB stride for both exports. To reproduce that control, use `export::destination(bytes, true)` for each offload without recycling the destination or asserting reuse. The normal path checks that the extension kept the original pointer and stayed within the 512 MiB budget.
+The end-to-end check uses `tiered_branches` with the same optimized profile. Read `OFFLOAD_NS` for the parent and `CHILD_SAVE_NS` for its 32-token extension. These timers include host admission, native export, recurrent state, disk publication, RAM mirroring and sequence release. The prepared-only control allocated exactly the requested bytes and touched each 4 KiB stride for both exports. To reproduce that control, use `export::destination(bytes, true)` for each offload without recycling the destination or asserting reuse. The historical full-export path checked that the extension kept the original pointer and stayed within the 512 MiB budget. The incremental path can shrink the allocation and checks its capacity against the same budget.
 
 The four full runs used prepared, reuse, reuse, prepared order. Each cell lists both observations in chronological order within that arm. Saves are individual times. Switches are per-run medians of five samples. Changes compare the medians of the two displayed observations per arm.
 

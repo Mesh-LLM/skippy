@@ -7,8 +7,8 @@ Draft · prototype baseline `5f1088d6`
 The [embedded lane](../../crates/skippy-serving/src/kv_integration/resident_branches.rs)
 supports explicit token inputs and greedy DFlash2 blocks. See the
 [reproduction steps and measurements](../../evals/resident-branches/README.md).
-A dedicated iteration worker is opt-in. Shared-server scheduling and
-application integration remain proposals.
+A dedicated iteration worker is opt-in. A prepared branch can start an ordinary
+single-lane session. Shared-server scheduling remains a proposal.
 
 **Keep the foreground on its lane. When another task actually needs to diverge,
 give it a private continuation backed by Skippy's existing resident prefix.**
@@ -89,7 +89,8 @@ writer and leaves the saved path unchanged.
 | Operation | Result |
 |---|---|
 | `open_tiered(config, manager)` | Open a dedicated lane with a verified model identity and a managed disk store. The configured L2 budget bounds its private RAM mirror. |
-| `offload(&branch)` | Export the exact parked sequence and commit a pinned L3 manifest. Try to mirror it in L2, then free its native sequence. Return a shareable `BranchImage`. Repeated calls reuse that image. |
+| `checkpoint()` | Publish the current path. Hold the image to let later checkpoints inherit its base rows. |
+| `offload(&branch)` | Capture the parked sequence and commit a pinned L3 manifest. Try to mirror it in L2, then free its native sequence. Return a shareable `BranchImage`. Repeated calls reuse that image. |
 | `tier(&branch)` | Report the fastest backing available to the parked branch. The executing lane can still hold the same tokens. |
 | `trim_host(bytes)` | Release any spare export buffer and shrink the disposable L2 mirror. The last image reference keeps L3 protected against eviction. |
 | `attach(&image)` | Bind the image to a compatible lane on the same managed store without importing KV. |
@@ -110,13 +111,61 @@ Composite pages use independent layer runs for base and sliding attention.
 Window cuts align to absolute positions so an advancing window can still reuse
 complete interior segments. Looped models export all executed layer visits.
 The recurrent tail follows KV. Unsupported geometries use ordinary fixed-size
-cuts. A divergent offload still exports and hashes the entire exact image.
-The caller chooses the offload point and waits for the initial commit.
+cuts. The caller chooses the offload point and waits for publication.
+
+### Inheriting a checkpoint
+
+A fork records the actual ancestor of the live continuation. Switching paths
+also switches this ancestry. Equal token IDs alone cannot establish identity
+because different batch shapes can change the computed values. A weak link
+can observe a later publication of that parent without keeping a dropped
+image alive. Repeating `checkpoint()` at the same boundary returns the
+retained image.
+
+The first durable save exports the full state. For an eligible extension the
+writer inherits every complete base window. It exports the last partial
+window again, the new base rows, the current sliding window and the recurrent
+tail. On composite pages, both attention components write directly into their
+final slices. A changed base layout, insufficient window coverage or a missing
+ancestor requires a whole capture. After eight successive extensions a fresh
+root limits the number of obsolete recurrent snapshots pinned by a child.
+
+A child binds its parent digest and ordered segment references using the
+existing chained manifest format. The store keeps ancestors while descendants
+need them. The child's own segment list is sufficient for assembly. The RAM
+tier shares inherited handles when the parent's mirror is available. A cold
+parent stays cold during publication. A later disk load can populate the
+child mirror. `BranchImage::size()` counts the entire logical state.
+`captured_bytes()` counts newly exported KV and recurrent bytes, which can
+exceed the number of new bytes stored after deduplication.
+
+```rust
+let root = lane.checkpoint()?;
+lane.append(&suffix)?;
+let child = lane.checkpoint()?;
+drop(root);
+let ready = child.prepare()?; // Can run on an I/O thread.
+cache.start_branch_session(&mut runtime, "continued", ready)?;
+```
+
+Use the cache created by `KvStageIntegration::from_runtime_with_l3_manager`
+for the receiving runtime. Acquire the ordinary lane before calling
+`start_branch_session` at a mutation boundary. The cache checks the runtime
+instance, model, state identity, store, available cells and empty lane. A
+failed import discards the new session. A busy lane is left untouched. The
+owner still carries the pending prediction, sampler and output stream.
+See the [replay and byte comparisons](../../evals/resident-branches/LINEAGE.md).
 
 When L3 publishes or reads a branch, L2 can use the verified slices directly.
-A disk read still checks the segment and payload digests. The RAM mirror owns
-its own immutable segments, so the lane can reclaim an exclusively owned
-export vector after publication.
+A disk read checks each segment digest and the whole payload or chain digest.
+The RAM mirror owns its immutable segments, so the lane can reclaim an
+exclusively owned export vector after publication.
+
+L2 charges each distinct segment to the lowest live cache key that references
+it. Visiting entries in key order lets a single set of borrowed digests cover
+every layout, including repeated ranges within a branch. A change in ownership
+moves the charge without moving the bytes. For E entries and R total segment
+references, rebuilding charges takes expected O(E log E + R) time.
 
 On Linux CUDA the lane touches the destination pages before the first transfer.
 It can keep one pageable vector between saves if its full capacity fits in the

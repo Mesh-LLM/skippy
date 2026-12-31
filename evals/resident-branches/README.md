@@ -4,7 +4,8 @@
 
 This experiment exercises the [embedded Rust API](../../crates/skippy-serving/src/kv_integration/resident_branches.rs)
 and the native operations it wraps. See the [design](../../docs/design/RESIDENT_BRANCHES.md)
-for the larger scheduling proposal.
+for the larger scheduling proposal and the [incremental checkpoint replay](LINEAGE.md)
+for multi-generation and multi-branch coverage.
 
 ## Using the API
 
