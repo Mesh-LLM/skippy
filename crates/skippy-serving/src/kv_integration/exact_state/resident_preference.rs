@@ -1,6 +1,8 @@
 //! Compare token metadata before choosing a warm alias or loading durable bytes.
 use super::*;
-use crate::frontend::iteration_scheduler::{CacheRuntimeContext, wait_for_cache_result};
+use crate::frontend::iteration_scheduler::{
+    CacheRuntimeContext, cache_reply_channel, wait_for_cache_result,
+};
 use skippy_inference_api::InferenceResult;
 
 /// A cancelled request can leave a blocking filesystem read behind. Bound
@@ -109,11 +111,11 @@ impl KvStageIntegration {
         {
             let kv = Arc::clone(self);
             let worker_control = control.clone();
-            let (sender, result) = std::sync::mpsc::sync_channel(1);
+            let (sender, result) = cache_reply_channel();
             let reader = crate::telemetry::trace_context::propagate(move || {
                 let _permit = permit;
                 let result = kv.read_restore(prepared, probes, Some(&worker_control));
-                let _ = sender.send(result);
+                sender.send(result);
             });
             match std::thread::Builder::new()
                 .name("skippy-restore-reader".into())

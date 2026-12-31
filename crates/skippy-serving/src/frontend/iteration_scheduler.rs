@@ -72,7 +72,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
 use std::sync::mpsc as std_mpsc;
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -302,6 +302,7 @@ struct IterationSchedulerShared {
     off_primary_batcher: Arc<OffPrimaryWaveBatcher>,
     owner_count: AtomicUsize,
     worker: Mutex<Option<JoinHandle<()>>>,
+    worker_thread_id: Arc<OnceLock<thread::ThreadId>>,
     local_execution: crate::local_execution::LocalExecutionClock,
     /// Set by the backend once its KV integration exists; the worker takes it
     /// at its first stop, so the flush runs once per worker.
@@ -714,6 +715,107 @@ where
     (operation, result)
 }
 
+struct CacheReplyState<T> {
+    value: Option<InferenceResult<T>>,
+    senders: usize,
+}
+
+struct CacheReplyInner<T> {
+    state: Mutex<CacheReplyState<T>>,
+    cv: Condvar,
+}
+
+pub(crate) struct CacheReplySender<T> {
+    inner: Arc<CacheReplyInner<T>>,
+}
+
+impl<T> Clone for CacheReplySender<T> {
+    fn clone(&self) -> Self {
+        let mut state = self
+            .inner
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.senders = state.senders.saturating_add(1);
+        drop(state);
+        Self {
+            inner: Arc::clone(&self.inner),
+        }
+    }
+}
+
+impl<T> CacheReplySender<T> {
+    pub(crate) fn send(self, value: InferenceResult<T>) {
+        let mut state = self
+            .inner
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if state.value.is_none() {
+            state.value = Some(value);
+            self.inner.cv.notify_all();
+        }
+    }
+}
+
+impl<T> Drop for CacheReplySender<T> {
+    fn drop(&mut self) {
+        let mut state = self
+            .inner
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.senders = state.senders.saturating_sub(1);
+        if state.senders == 0 && state.value.is_none() {
+            self.inner.cv.notify_all();
+        }
+    }
+}
+
+pub(crate) struct CacheReplyReceiver<T> {
+    inner: Arc<CacheReplyInner<T>>,
+}
+
+impl<T> CacheReplyReceiver<T> {
+    #[cfg(test)]
+    pub(super) fn recv(self) -> Result<InferenceResult<T>, ()> {
+        let mut state = self
+            .inner
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        loop {
+            if let Some(value) = state.value.take() {
+                return Ok(value);
+            }
+            if state.senders == 0 {
+                return Err(());
+            }
+            state = self
+                .inner
+                .cv
+                .wait(state)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+    }
+}
+
+pub(crate) fn cache_reply_channel<T>() -> (CacheReplySender<T>, CacheReplyReceiver<T>) {
+    let inner = Arc::new(CacheReplyInner {
+        state: Mutex::new(CacheReplyState {
+            value: None,
+            senders: 1,
+        }),
+        cv: Condvar::new(),
+    });
+    (
+        CacheReplySender {
+            inner: Arc::clone(&inner),
+        },
+        CacheReplyReceiver { inner },
+    )
+}
+
 fn cache_runtime_operation<T>(
     label: &'static str,
     operation_id: String,
@@ -724,13 +826,13 @@ fn cache_runtime_operation<T>(
     + 'static,
 ) -> (
     RuntimeOperation,
-    std_mpsc::Receiver<InferenceResult<SchedulerRuntimeOutcome<T>>>,
+    CacheReplyReceiver<SchedulerRuntimeOutcome<T>>,
     CacheRuntimeContext,
 )
 where
     T: Send + 'static,
 {
-    let (reply, result) = std_mpsc::sync_channel(1);
+    let (reply, result) = cache_reply_channel();
     let fail_reply = reply.clone();
     let enqueued_at = Instant::now();
     let control = CacheRuntimeContext::new(operation_id, deadline, cancellation);
@@ -741,7 +843,7 @@ where
         label,
         control: Some(control.clone()),
         fail: Some(Box::new(move |error| {
-            let _ = fail_reply.send(Err(error));
+            fail_reply.send(Err(error));
         })),
         run: Box::new(move |runtime: &Arc<Mutex<RuntimeState>>| {
             let _origin = origin.as_ref().map(trace_context::Frame::enter);
@@ -780,7 +882,7 @@ where
                 ));
                 result
             });
-            let _ = reply.send(outcome);
+            reply.send(outcome);
             RuntimeOperationMetrics {
                 compute: metered,
                 session_counts,
@@ -808,6 +910,7 @@ enum SchedulerCommand {
     Draft(DraftOperation),
     Verify(VerificationOperation),
     OffPrimaryPeerExited,
+    Wake,
     ExecuteLaneRuntime(String, RuntimeOperation),
     Submit(ScheduledRequest),
     ExecuteIteration(Box<DirectIteration>),
@@ -838,7 +941,7 @@ impl SchedulerCommand {
                 CommandBarrierScope::SessionExclusive(iteration.session_id.as_str())
             }
             Self::Verify(op) => CommandBarrierScope::SessionExclusive(op.session_id()),
-            Self::Draft(_) | Self::OffPrimaryPeerExited | Self::Submit(_) => {
+            Self::Draft(_) | Self::OffPrimaryPeerExited | Self::Wake | Self::Submit(_) => {
                 CommandBarrierScope::ReadOnly
             }
         }
@@ -929,6 +1032,7 @@ mod deferred_commands {
                 }
                 SchedulerCommand::Cancel(_)
                 | SchedulerCommand::OffPrimaryPeerExited
+                | SchedulerCommand::Wake
                 | SchedulerCommand::Shutdown => {}
             }
         }
@@ -1265,6 +1369,18 @@ impl IterationScheduler {
         self.shared.adaptive_block_mode
     }
 
+    #[expect(dead_code, reason = "wired in binary transport restore parity commit")]
+    pub(crate) fn restores_prefixes_alone(&self) -> bool {
+        self.shared.direct_sessions.restores_prefixes_alone()
+    }
+
+    #[expect(dead_code, reason = "wired in binary transport restore parity commit")]
+    pub(crate) fn set_restores_prefixes_alone(&self, alone: bool) {
+        self.shared
+            .direct_sessions
+            .set_restores_prefixes_alone(alone);
+    }
+
     pub(crate) fn new(
         runtime: Arc<Mutex<RuntimeState>>,
         config: &StageConfig,
@@ -1273,12 +1389,13 @@ impl IterationScheduler {
         planned_pipeline_decode_groups: Option<usize>,
         telemetry: Telemetry,
     ) -> InferenceResult<Self> {
-        let (lane_count, kv_pool_tokens, compute_meter) = {
+        let (lane_count, kv_pool_tokens, compute_meter, restores_prefixes_alone) = {
             let runtime = lock_runtime(&runtime);
             (
                 runtime.lane_count() as usize,
                 runtime.kv_pool_tokens() as usize,
                 runtime.compute_meter(),
+                runtime.restores_prefixes_alone(),
             )
         };
         let (safe_mode, shared_verify, shared_draft, adaptive_block_mode) =
@@ -1355,6 +1472,7 @@ impl IterationScheduler {
             .min(max_direct_iteration_tokens)
             .min(config.ctx_size as usize);
         let direct_sessions = Arc::new(DirectSessions::default());
+        direct_sessions.set_restores_prefixes_alone(restores_prefixes_alone);
         let off_primary_batcher = Arc::new(OffPrimaryWaveBatcher::default());
         direct_sessions.attach_off_primary_batcher(Arc::downgrade(&off_primary_batcher));
         let worker_direct_sessions = Arc::clone(&direct_sessions);
@@ -1377,9 +1495,12 @@ impl IterationScheduler {
             "stage.scheduler",
             SpanLevel::Summary,
         );
+        let worker_thread_id = Arc::new(OnceLock::new());
+        let worker_tid_for_thread = Arc::clone(&worker_thread_id);
         let worker = thread::Builder::new()
             .name("skippy-iteration-scheduler".to_string())
             .spawn(move || {
+                let _ = worker_tid_for_thread.set(thread::current().id());
                 // Iterations and runtime work on this thread nest under the
                 // scheduler's span for its whole life.
                 let _scheduler = scheduler_span.enter();
@@ -1431,6 +1552,7 @@ impl IterationScheduler {
             .map_err(|error| {
                 InferenceError::backend(format!("spawn iteration scheduler worker: {error}"))
             })?;
+        let _ = worker_thread_id.set(worker.thread().id());
         Ok(Self {
             shared: Arc::new(IterationSchedulerShared {
                 commands,
@@ -1443,6 +1565,7 @@ impl IterationScheduler {
                 off_primary_batcher,
                 owner_count: AtomicUsize::new(1),
                 worker: Mutex::new(Some(worker)),
+                worker_thread_id,
                 local_execution,
                 shutdown_flush,
                 shutdown_deadline,
@@ -2179,25 +2302,59 @@ impl<T> PendingRuntime<T> {
     }
 }
 
-pub(crate) fn wait_for_cache_result<T>(
-    result: std_mpsc::Receiver<InferenceResult<T>>,
+pub(crate) fn wait_for_cache_result<T: Send + 'static>(
+    result: CacheReplyReceiver<T>,
     control: &CacheRuntimeContext,
     disconnected: &'static str,
 ) -> InferenceResult<T> {
-    loop {
-        control.ensure_active()?;
-        let remaining = control
-            .deadline
-            .saturating_duration_since(Instant::now())
-            .min(CANCELLATION_POLL_INTERVAL);
-        match result.recv_timeout(remaining) {
-            Ok(outcome) => return outcome,
-            Err(std_mpsc::RecvTimeoutError::Timeout) => continue,
-            Err(std_mpsc::RecvTimeoutError::Disconnected) => {
-                control.ensure_active()?;
-                return Err(InferenceError::backend(disconnected));
+    control.ensure_active()?;
+    let _cancel_guard = match control.cancellation.as_ref() {
+        Some(token) => {
+            let inner = Arc::clone(&result.inner);
+            match token.register_sync_wakeup(move || {
+                let _guard = inner
+                    .state
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                inner.cv.notify_all();
+            }) {
+                Some(guard) => Some(guard),
+                None => {
+                    control.ensure_active()?;
+                    return Err(InferenceError::cancelled(format!(
+                        "cache runtime operation {} was cancelled",
+                        control.operation_id
+                    )));
+                }
             }
         }
+        None => None,
+    };
+    let mut state = result
+        .inner
+        .state
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    loop {
+        if let Some(outcome) = state.value.take() {
+            return outcome;
+        }
+        if state.senders == 0 {
+            drop(state);
+            control.ensure_active()?;
+            return Err(InferenceError::backend(disconnected));
+        }
+        control.ensure_active()?;
+        let remaining = control.deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            control.ensure_active()?;
+        }
+        let (next, _) = result
+            .inner
+            .cv
+            .wait_timeout(state, remaining)
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state = next;
     }
 }
 
@@ -2397,7 +2554,7 @@ impl SchedulerWorker {
             }
             self.drain_deferred_commands();
             for _ in 0..self.max_commands_per_turn {
-                match self.commands.try_recv() {
+                match self.try_recv_command() {
                     Ok(SchedulerCommand::Shutdown) | Err(std_mpsc::TryRecvError::Disconnected) => {
                         self.shutdown_and_fail_all();
                         return;
@@ -2511,6 +2668,7 @@ impl SchedulerWorker {
             }
             SchedulerCommand::Verify(operation) => self.verifications.push_back(operation),
             SchedulerCommand::OffPrimaryPeerExited => {}
+            SchedulerCommand::Wake => self.cache_runtime_queue.prune_inactive(),
             SchedulerCommand::Draft(operation) => self.drafts.push_back(operation),
             SchedulerCommand::Submit(request) => self.submit(request),
             SchedulerCommand::ExecuteIteration(request) => {
@@ -3082,7 +3240,7 @@ impl SchedulerWorker {
 
     fn fail_all(&mut self, error: InferenceError) {
         if self.stopping {
-            while let Ok(command) = self.commands.try_recv() {
+            while let Ok(command) = self.try_recv_command() {
                 DeferredCommandQueue::fail_command(
                     command,
                     &error,
@@ -3091,6 +3249,7 @@ impl SchedulerWorker {
                 );
             }
         }
+        self.direct_sessions.notify_command_room();
         self.deferred_commands
             .fail_all(&error, &mut self.verifications, &mut self.drafts);
         self.fail_verifications(&error);

@@ -70,6 +70,33 @@ pub(super) struct CoalesceWork {
 }
 
 impl SchedulerWorker {
+    pub(super) fn try_recv_command(&self) -> Result<SchedulerCommand, std_mpsc::TryRecvError> {
+        let received = self.commands.try_recv();
+        if received.is_ok() {
+            self.direct_sessions.notify_command_room();
+        }
+        received
+    }
+
+    pub(super) fn recv_command(&self) -> Result<SchedulerCommand, std_mpsc::RecvError> {
+        let received = self.commands.recv();
+        if received.is_ok() {
+            self.direct_sessions.notify_command_room();
+        }
+        received
+    }
+
+    pub(super) fn recv_command_timeout(
+        &self,
+        timeout: Duration,
+    ) -> Result<SchedulerCommand, std_mpsc::RecvTimeoutError> {
+        let received = recv_within(&self.commands, timeout);
+        if received.is_ok() {
+            self.direct_sessions.notify_command_room();
+        }
+        received
+    }
+
     pub(super) fn capture_engine_facts(
         &self,
         runtime: &RuntimeState,
@@ -111,8 +138,12 @@ impl SchedulerWorker {
             return true;
         }
         loop {
-            match self.commands.try_recv() {
+            match self.try_recv_command() {
                 Ok(SchedulerCommand::OffPrimaryPeerExited) => continue,
+                Ok(SchedulerCommand::Wake) => {
+                    self.cache_runtime_queue.prune_inactive();
+                    continue;
+                }
                 Ok(SchedulerCommand::Shutdown) | Err(std_mpsc::TryRecvError::Disconnected) => {
                     drop(runtime);
                     self.shutdown_and_fail_all();
@@ -169,8 +200,12 @@ impl SchedulerWorker {
     /// the next probe check. When no copy can run at all, block for commands.
     pub(super) fn wait_idle(&mut self) -> bool {
         loop {
-            match self.commands.try_recv() {
+            match self.try_recv_command() {
                 Ok(SchedulerCommand::OffPrimaryPeerExited) => continue,
+                Ok(SchedulerCommand::Wake) => {
+                    self.cache_runtime_queue.prune_inactive();
+                    continue;
+                }
                 Ok(SchedulerCommand::Shutdown) | Err(std_mpsc::TryRecvError::Disconnected) => {
                     self.shutdown_and_fail_all();
                     return false;
@@ -202,7 +237,7 @@ impl SchedulerWorker {
             "stage.scheduler_idle",
             SpanLevel::Debug,
         );
-        let command = self.commands.recv();
+        let command = self.recv_command();
         span.end();
         match command {
             Ok(SchedulerCommand::Shutdown) | Err(_) => {
@@ -224,7 +259,7 @@ impl SchedulerWorker {
         timeout: Duration,
     ) -> bool {
         let span = ActiveSpan::start(self.telemetry.as_ref(), name, SpanLevel::Debug);
-        let command = recv_within(&self.commands, timeout);
+        let command = self.recv_command_timeout(timeout);
         span.end();
         match command {
             Ok(SchedulerCommand::Shutdown) | Err(std_mpsc::RecvTimeoutError::Disconnected) => {
@@ -321,6 +356,9 @@ impl SchedulerWorker {
                 break;
             }
             let (received, wait_elapsed) = recv_timeout(&self.commands, remaining);
+            if received.is_ok() {
+                self.direct_sessions.notify_command_room();
+            }
             match received {
                 Ok(SchedulerCommand::Shutdown) | Err(std_mpsc::RecvTimeoutError::Disconnected) => {
                     self.shutdown_and_fail_all();

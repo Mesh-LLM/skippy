@@ -170,6 +170,7 @@ impl RuntimeState {
 
     /// Acquires or validates an active session lane for exact-state restore,
     /// failing cleanly on modelless runtimes before any native payload import.
+    #[expect(dead_code, reason = "used by staged exact-state import wiring")]
     pub(crate) fn ensure_session_lane(&mut self, session_id: &str) -> Result<()> {
         if !self.model.has_native_model() {
             bail!("runtime has no loaded model");

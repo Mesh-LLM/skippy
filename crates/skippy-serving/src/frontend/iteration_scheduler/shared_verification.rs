@@ -2,7 +2,6 @@
 use std::num::{NonZeroU32, NonZeroUsize};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use super::command_waits::recv_within;
 use super::*;
 use crate::runtime_state::RuntimeVerificationRequest;
 use skippy_scheduler::step_plan::VerifyBatchCapability;
@@ -1073,12 +1072,13 @@ impl SchedulerWorker {
                     SpanLevel::Debug,
                 )
             });
+        let (mut plan, mut compatible_queued) = self.verify_gather_plan_with_ready();
         let gather_started = Instant::now();
         let max_gather_deadline = gather_started
             + DEFAULT_OFF_PRIMARY_GATHER_CAP.max(self.batch_policy.tuning().decode_window);
-        let (mut plan, mut compatible_queued) = self.verify_gather_plan_with_ready();
         let mut current_window = plan.gather_window();
         let mut gather_deadline = (gather_started + current_window).min(max_gather_deadline);
+        let mut ready_drains_past_deadline = 0usize;
         loop {
             if self.direct_sessions.take_peer_exit_wakeup() {
                 (plan, compatible_queued) = self.verify_gather_plan_with_ready();
@@ -1092,13 +1092,34 @@ impl SchedulerWorker {
                 break;
             }
             let remaining = gather_deadline.saturating_duration_since(Instant::now());
-            if remaining.is_zero() {
-                break;
-            }
-            match recv_within(&self.commands, remaining) {
+            let received = if remaining.is_zero() {
+                if ready_drains_past_deadline >= self.max_commands_per_turn {
+                    break;
+                }
+                ready_drains_past_deadline += 1;
+                match self.try_recv_command() {
+                    Ok(command) => Ok(command),
+                    Err(std_mpsc::TryRecvError::Disconnected) => {
+                        Err(std_mpsc::RecvTimeoutError::Disconnected)
+                    }
+                    Err(std_mpsc::TryRecvError::Empty) => break,
+                }
+            } else {
+                match self.try_recv_command() {
+                    Ok(command) => Ok(command),
+                    Err(std_mpsc::TryRecvError::Disconnected) => {
+                        Err(std_mpsc::RecvTimeoutError::Disconnected)
+                    }
+                    Err(std_mpsc::TryRecvError::Empty) => self.recv_command_timeout(remaining),
+                }
+            };
+            match received {
                 Ok(SchedulerCommand::Shutdown) | Err(std_mpsc::RecvTimeoutError::Disconnected) => {
                     self.shutdown_and_fail_all();
                     return false;
+                }
+                Ok(SchedulerCommand::Wake) => {
+                    self.cache_runtime_queue.prune_inactive();
                 }
                 Ok(SchedulerCommand::Verify(operation)) => {
                     if self

@@ -6,14 +6,16 @@
 
 use std::fmt;
 use std::num::NonZeroUsize;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc as std_mpsc;
-use std::sync::{Arc, OnceLock, RwLock, Weak};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, RwLock, Weak};
 #[cfg(test)]
 use std::time::Duration;
+use std::time::Instant;
 
-use super::SchedulerCommand;
 use super::off_primary_batcher::OffPrimaryWaveBatcher;
+use super::{SchedulerCommand, ensure_direct_iteration_active};
+use skippy_inference_api::{CancellationToken, InferenceError, InferenceResult};
 use skippy_runtime::{OffPrimaryQueueEta, OffPrimaryTelemetry};
 use skippy_scheduler::CohortWavePartition;
 
@@ -107,17 +109,47 @@ pub(super) struct InFlightWaveState {
 }
 
 #[derive(Default)]
+struct CommandRoomSignal {
+    pops: AtomicU64,
+    waiters: AtomicUsize,
+    lock: Mutex<()>,
+    cv: Condvar,
+}
+
+struct CommandRoomWaiterGuard<'a>(&'a AtomicUsize);
+
+impl Drop for CommandRoomWaiterGuard<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+#[derive(Default)]
 struct TelemetrySlot {
     has_provider: AtomicBool,
     provider: RwLock<Option<OffPrimaryTelemetry>>,
 }
 
-#[derive(Default)]
 pub(crate) struct DirectSessions {
     counters: CacheAligned<AdmissionCounters>,
     in_flight: CacheAligned<InFlightWaveState>,
+    command_room: CacheAligned<CommandRoomSignal>,
     off_primary_telemetry: CacheAligned<TelemetrySlot>,
     off_primary_batcher: OnceLock<Weak<OffPrimaryWaveBatcher>>,
+    restores_prefixes_alone: AtomicBool,
+}
+
+impl Default for DirectSessions {
+    fn default() -> Self {
+        Self {
+            counters: CacheAligned::default(),
+            in_flight: CacheAligned::default(),
+            command_room: CacheAligned::default(),
+            off_primary_telemetry: CacheAligned::default(),
+            off_primary_batcher: OnceLock::new(),
+            restores_prefixes_alone: AtomicBool::new(true),
+        }
+    }
 }
 
 impl fmt::Debug for DirectSessions {
@@ -367,6 +399,98 @@ impl DirectSessions {
     pub(super) fn predicted_off_primary_draft_eta(&self) -> Option<Duration> {
         self.off_primary_queue_eta()
             .and_then(|eta| eta.earliest_remaining.or(eta.ewma_service_time))
+    }
+
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "wired in binary transport restore parity commit")
+    )]
+    pub(crate) fn restores_prefixes_alone(&self) -> bool {
+        self.restores_prefixes_alone.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn set_restores_prefixes_alone(&self, alone: bool) {
+        self.restores_prefixes_alone.store(alone, Ordering::Release);
+    }
+
+    pub(super) fn command_room_generation(&self) -> u64 {
+        self.command_room.0.pops.load(Ordering::SeqCst)
+    }
+
+    pub(super) fn notify_command_room(&self) {
+        let signal = &self.command_room.0;
+        signal.pops.fetch_add(1, Ordering::SeqCst);
+        if signal.waiters.load(Ordering::SeqCst) > 0 {
+            let _guard = signal
+                .lock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            signal.cv.notify_all();
+        }
+    }
+
+    fn wake_command_room_waiters(&self) {
+        let signal = &self.command_room.0;
+        let _guard = signal
+            .lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        signal.cv.notify_all();
+    }
+
+    pub(super) fn wait_for_command_room(
+        self: &Arc<Self>,
+        observed_pops: u64,
+        deadline: Option<Instant>,
+        cancellation: Option<&CancellationToken>,
+    ) -> InferenceResult<()> {
+        ensure_direct_iteration_active(deadline, cancellation)?;
+        let _cancel_guard = match cancellation {
+            Some(token) => {
+                let sessions = Arc::clone(self);
+                match token.register_sync_wakeup(move || sessions.wake_command_room_waiters()) {
+                    Some(guard) => Some(guard),
+                    None => {
+                        return Err(InferenceError::cancelled(
+                            "request cancelled during scheduler iteration",
+                        ));
+                    }
+                }
+            }
+            None => None,
+        };
+        let signal = &self.command_room.0;
+        signal.waiters.fetch_add(1, Ordering::SeqCst);
+        let _waiter_guard = CommandRoomWaiterGuard(&signal.waiters);
+        let mut guard = signal
+            .lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        loop {
+            if signal.pops.load(Ordering::SeqCst) != observed_pops {
+                return Ok(());
+            }
+            ensure_direct_iteration_active(deadline, cancellation)?;
+            match deadline {
+                Some(deadline) => {
+                    let remaining = deadline.saturating_duration_since(Instant::now());
+                    if remaining.is_zero() {
+                        ensure_direct_iteration_active(Some(deadline), cancellation)?;
+                    }
+                    let (next, _) = signal
+                        .cv
+                        .wait_timeout(guard, remaining)
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    guard = next;
+                }
+                None => {
+                    guard = signal
+                        .cv
+                        .wait(guard)
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                }
+            }
+        }
     }
 
     fn counter(&self, role: DirectRole) -> &AtomicUsize {
@@ -848,5 +972,67 @@ mod tests {
 
         drop((l1, v3, v4));
         assert_eq!(sessions.off_primary_verifying(), 0);
+    }
+
+    #[test]
+    fn restores_prefixes_alone_defaults_true_and_toggles_lock_free() {
+        let sessions = DirectSessions::default();
+        assert!(sessions.restores_prefixes_alone());
+        sessions.set_restores_prefixes_alone(false);
+        assert!(!sessions.restores_prefixes_alone());
+        sessions.set_restores_prefixes_alone(true);
+        assert!(sessions.restores_prefixes_alone());
+    }
+
+    #[test]
+    fn command_room_wait_wakes_immediately_on_cancel_and_notifies_all_peers() {
+        use skippy_inference_api::CancellationToken;
+        use std::sync::atomic::Ordering;
+        use std::thread;
+        use std::time::{Duration, Instant};
+
+        let sessions = Arc::new(DirectSessions::default());
+        let observed = sessions.command_room_generation();
+        let cancel_a = CancellationToken::new();
+        let cancel_b = CancellationToken::new();
+        let deadline = Instant::now() + Duration::from_secs(30);
+
+        let sessions_a = Arc::clone(&sessions);
+        let token_a = cancel_a.clone();
+        let waiter_a = thread::spawn(move || {
+            let started = Instant::now();
+            let result = sessions_a.wait_for_command_room(observed, Some(deadline), Some(&token_a));
+            (result, started.elapsed())
+        });
+
+        let sessions_b = Arc::clone(&sessions);
+        let token_b = cancel_b.clone();
+        let waiter_b = thread::spawn(move || {
+            let started = Instant::now();
+            let result = sessions_b.wait_for_command_room(observed, Some(deadline), Some(&token_b));
+            (result, started.elapsed())
+        });
+
+        let wait_started = Instant::now();
+        while sessions.command_room.0.waiters.load(Ordering::SeqCst) < 2 {
+            assert!(wait_started.elapsed() < Duration::from_secs(2));
+            thread::sleep(Duration::from_millis(1));
+        }
+
+        cancel_a.cancel();
+        let (res_a, elapsed_a) = waiter_a.join().unwrap();
+        assert!(res_a.is_err());
+        assert!(
+            elapsed_a < Duration::from_secs(1),
+            "cancel took {elapsed_a:?}"
+        );
+
+        sessions.notify_command_room();
+        let (res_b, elapsed_b) = waiter_b.join().unwrap();
+        assert!(res_b.is_ok());
+        assert!(
+            elapsed_b < Duration::from_secs(1),
+            "room wakeup took {elapsed_b:?}"
+        );
     }
 }
