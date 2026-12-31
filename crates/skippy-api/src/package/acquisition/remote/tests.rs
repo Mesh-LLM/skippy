@@ -345,11 +345,6 @@ fn a_download_larger_than_the_free_disk_is_refused_before_any_request() {
     ensure_download_fits("org/model@main", 1, dir.path()).unwrap();
 }
 
-/// Through the real resolve path: a manifest whose layer declares more bytes
-/// than the disk holds is refused after the manifest fetch and before any
-/// package file is requested. Deleting any ensure_download_fits call site
-/// turns this into a download (and a different failure), so the guard cannot
-/// silently disappear.
 #[test]
 fn a_package_larger_than_the_free_disk_is_refused_before_any_file_download() {
     let mut files = fixture_files();
@@ -388,49 +383,30 @@ fn a_package_larger_than_the_free_disk_is_refused_before_any_file_download() {
     );
 }
 
-/// The preflight counts the bytes still to fetch, so an artifact whose
-/// `.incomplete` blob already holds all but a few bytes is not refused for
-/// space it already occupies. Counting full artifact sizes instead (the
-/// review's case) turns this back into the disk refusal.
+fn cache_partial_blob(cache: &Path, bytes: &[u8], prefix_len: usize) {
+    let blobs = cache.join("models--owner--repo/blobs");
+    fs::create_dir_all(&blobs).unwrap();
+    let path = blobs.join(format!("{}.incomplete", sha256_hex(bytes)));
+    fs::write(path, &bytes[..prefix_len]).unwrap();
+}
+
 #[test]
-fn a_partially_downloaded_artifact_is_not_refused_for_bytes_it_already_has() {
-    let mut files = fixture_files();
+fn package_counts_the_remaining_bytes_of_a_shared_partial_file_once() {
     let cache = tempfile::tempdir().unwrap();
-    // Declared bigger than any host's free space, so reverting to full-size
-    // counting is a refusal everywhere; only the remainder is fetched.
-    let declared = skippy_cache::fsinfo::available_bytes(cache.path()).unwrap() + 1099511627776;
-    let manifest = String::from_utf8(files["model-package.json"].clone())
-        .unwrap()
-        .replace(
-            "\"artifact_bytes\": 5",
-            &format!("\"artifact_bytes\": {declared}"),
-        );
-    assert!(manifest != String::from_utf8(files["model-package.json"].clone()).unwrap());
-    files.insert("model-package.json".to_string(), manifest.into_bytes());
-
-    let server = PackageServer::new(files);
-    // A sparse `.incomplete` blob (the HF cache layout cache::blob_path uses)
-    // holding all but 5 bytes of the layer, keyed by its sha256.
-    let blob_dir = cache.path().join("models--owner--repo/blobs");
-    fs::create_dir_all(&blob_dir).unwrap();
-    let incomplete = blob_dir.join(format!("{}.incomplete", sha256_hex(b"layer")));
-    fs::File::create(&incomplete)
-        .unwrap()
-        .set_len(declared - 5)
-        .unwrap();
-
-    let acquisition = acquisition(cache.path(), &server.endpoint);
-    let error = acquisition
-        .resolve_hf_package_to_local("hf://owner/repo", 0, 1, false, false)
-        .unwrap_err()
-        .to_string();
-    assert!(!error.contains("not enough disk space"), "{error}");
-    // The download ran: the layer was requested and the inflated manifest size
-    // then failed verification, not the disk check.
-    assert!(error.contains("package part size mismatch"), "{error}");
-    let requests = server.requests.lock().unwrap().clone();
-    assert!(
-        requests.iter().any(|path| path.contains("layer-000")),
-        "{requests:?}"
+    let snapshot = cache
+        .path()
+        .join("models--owner--repo/snapshots")
+        .join(COMMIT);
+    let fixture = fixture_files();
+    let manifest = serde_json::from_slice(&fixture["model-package.json"]).unwrap();
+    cache_partial_blob(cache.path(), &fixture["shared/metadata.gguf"], 3);
+    let files = legacy_download_files(&manifest, 0, 0, true, true).unwrap();
+    let missing = files.iter().collect::<Vec<_>>();
+    assert_eq!(missing.len(), 3);
+    let api = (acquisition(cache.path(), "http://127.0.0.1").build_client)().unwrap();
+    let model = api.model("owner", "repo");
+    assert_eq!(
+        preflight::package_bytes_to_fetch(&model, &snapshot, &missing).unwrap(),
+        5
     );
 }

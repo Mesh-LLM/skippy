@@ -19,9 +19,11 @@ use std::{
 };
 
 mod inspection;
+mod preflight;
 pub use inspection::{
     InspectedPackage, PackageInspectionError, PackageInspectionPolicy, PackageInspectionSource,
 };
+use preflight::ensure_download_fits;
 
 /// Explicit storage and transport policy shared by standalone and embedded callers.
 /// The client factory is lazy: a complete cached snapshot never constructs a client.
@@ -303,37 +305,11 @@ impl PackageAcquisition {
             .iter()
             .filter(|(file, _, _)| !package_dir.join(file).is_file())
             .collect();
-        // The snapshot directory is named after the commit the hub resolved
-        // for `revision`; the cache lookups need that immutable name.
-        let commit = package_dir
-            .file_name()
-            .and_then(std::ffi::OsStr::to_str)
-            .context("package snapshot directory has no commit name")?;
-        // Bytes still to fetch, not artifact sizes: a resumable `.incomplete`
-        // blob already holds part of the file, and only the rest hits the
-        // disk. Without a digest the full size is the best known bound.
-        let mut needed_bytes = 0_u64;
-        let mut counted = std::collections::HashSet::new();
-        for (file, size, sha256) in &missing_files {
-            // The legacy list can name one path several times (metadata,
-            // embeddings and output may share it); count each file once.
-            if !counted.insert(file) {
-                continue;
-            }
-            let to_fetch = match (size, sha256) {
-                (Some(size), Some(sha256)) => model_api
-                    .cached_bytes_to_fetch(commit, &file.to_string_lossy(), sha256, *size)
-                    .with_context(|| {
-                        format!("check the cache for {repo}@{revision}/{}", file.display())
-                    })?,
-                (Some(size), None) => *size,
-                (None, _) => 0,
-            };
-            needed_bytes = needed_bytes
-                .checked_add(to_fetch)
-                .context("package file byte count overflow")?;
-        }
-        ensure_download_fits(&format!("{repo}@{revision}"), needed_bytes, &package_dir)?;
+        let context = format!("{repo}@{revision}");
+        let needed_bytes =
+            preflight::package_bytes_to_fetch(&model_api, &package_dir, &missing_files)
+                .with_context(|| format!("check the cache for {context}"))?;
+        ensure_download_fits(&context, needed_bytes, &package_dir)?;
         let package_scope = self
             .progress
             .batch(&progress_label, missing_files.len() + 1);
@@ -416,47 +392,14 @@ impl PackageAcquisition {
                     let (owner, name) = repo.split_once('/').context("invalid HF repo format")?;
                     let model_api = api.model(owner, name);
                     let label = layer_package_progress_label(&repo, &revision);
-                    // The snapshot directory is named after the commit the hub
-                    // resolved for `revision`; the cache lookups need that
-                    // immutable name.
-                    let commit = package_dir_for_download
-                        .file_name()
-                        .and_then(std::ffi::OsStr::to_str)
-                        .context("package snapshot directory has no commit name")?;
-                    // The preflight counts the bytes still to fetch, not the
-                    // artifact sizes: a resumable `.incomplete` blob already
-                    // holds part of the file, and only the rest hits the disk.
-                    let mut needed_bytes = 0_u64;
-                    for (artifact, cached) in &missing {
-                        // A failed-digest artifact is fetched again with
-                        // force_download, which writes the full size beside
-                        // the old blob until the final rename.
-                        let to_fetch = if *cached {
-                            artifact.byte_size
-                        } else {
-                            model_api
-                                .cached_bytes_to_fetch(
-                                    commit,
-                                    &artifact.path,
-                                    &artifact.sha256,
-                                    artifact.byte_size,
-                                )
-                                .with_context(|| {
-                                    format!(
-                                        "check the cache for {repo}@{revision}/{}",
-                                        artifact.path
-                                    )
-                                })?
-                        };
-                        needed_bytes = needed_bytes
-                            .checked_add(to_fetch)
-                            .context("package-v2 artifact byte count overflow")?;
-                    }
-                    ensure_download_fits(
-                        &format!("{repo}@{revision}"),
-                        needed_bytes,
+                    let context = format!("{repo}@{revision}");
+                    let needed_bytes = preflight::stage_bytes_to_fetch(
+                        &model_api,
                         &package_dir_for_download,
-                    )?;
+                        &missing,
+                    )
+                    .with_context(|| format!("check the cache for {context}"))?;
+                    ensure_download_fits(&context, needed_bytes, &package_dir_for_download)?;
                     let scope = acquisition.progress.batch(&label, missing.len());
                     for (index, (artifact, cached)) in missing.iter().enumerate() {
                         download_layer_package_file(
@@ -548,35 +491,6 @@ impl PackageAcquisition {
         )?;
         Ok((package_dir, model_parts, projector))
     }
-}
-
-/// Refuses a package download the disk cannot hold, before any file request,
-/// like the CLI download path's check (#290). Callers pass the bytes still to
-/// fetch, so an artifact with a resumable `.incomplete` blob counts only its
-/// remainder. A needed sum of zero (no file carries a size) skips the check
-/// rather than block the download.
-fn ensure_download_fits(context: &str, needed_bytes: u64, package_dir: &Path) -> Result<()> {
-    if needed_bytes == 0 {
-        return Ok(());
-    }
-    let free_bytes = skippy_cache::fsinfo::available_bytes(package_dir).with_context(|| {
-        format!(
-            "failed to read the free space for {}",
-            package_dir.display()
-        )
-    })?;
-    anyhow::ensure!(
-        needed_bytes <= free_bytes,
-        "not enough disk space to download {context}: it needs {} and the disk holding {} has {} free",
-        gigabytes(needed_bytes),
-        package_dir.display(),
-        gigabytes(free_bytes)
-    );
-    Ok(())
-}
-
-fn gigabytes(bytes: u64) -> String {
-    format!("{:.1} GB", bytes as f64 / 1e9)
 }
 
 /// A file a package still needs: its path, its declared size and its
