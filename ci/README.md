@@ -1041,9 +1041,14 @@ in `config/custom_providers/custom_llama-upgrade.json`. Dynamic JY profiles
 receive an entry for the selected model; a static profile missing it fails
 before launching Goose. Provider credentials remain in JY.
 `GOOSE_MODE=auto` keeps repair noninteractive and session naming is disabled.
-The repository variable `SKIPPY_UPGRADE_REPAIR_COMMAND` may override the command
-with a JSON argv array.
-The preflight verifies the selected executable without opening an agent session.
+The controller gives each Goose invocation up to 1,000 turns within the shared
+11h30 coding window. The repository variable `SKIPPY_UPGRADE_REPAIR_COMMAND`
+may override the command with a JSON argv array. An explicit `--max-turns`
+takes precedence. On a terminal JY gateway 500, 502, 503 or 504, the
+controller resumes the same named session after 5 and then 15 seconds,
+provided the shared coding deadline permits it. Authentication failures and
+other agent errors stop the run. The preflight verifies the selected executable
+without opening an agent session.
 Build, generation and repair subprocesses inherit the job environment, including
 Goose configuration, JY's job-scoped `JIANYANG_GATEWAY_TOKEN`, GitHub Actions
 command-file paths and the `ACTIONS_RUNTIME_TOKEN` used by sccache. Explicit
