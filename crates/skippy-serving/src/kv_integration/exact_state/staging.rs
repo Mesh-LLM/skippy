@@ -28,7 +28,7 @@ use skippy_scheduler::step_plan::{
     ActiveBusTransfer, CacheRestoreShape, DeviceImportOffer, DurableCandidate, HostSample,
     OnlineStepCost, PrefixKey, RestoreCandidatePlan, RestoreCandidateView, RestoreChoice,
     RestorePolicy, RestorePricingPhase, StagingOutcome, StepCostModel, StepCostTerms, StepShape,
-    TransferDirection, plan_durable_probes, plan_restore_candidates,
+    TransferDirection, plan_durable_probes_with_min_tokens, plan_restore_candidates,
 };
 
 use crate::frontend::iteration_scheduler::{
@@ -813,11 +813,18 @@ impl StagingLease {
                 })
             }
             StagingOutcome::CorruptPayload => {
-                if let Some(l2) = &kv.l2 {
-                    if let Some(l2_key) = &l2_key {
-                        l2.remove(l2_key.as_str());
+                if source == StagedSource::L2 {
+                    if let Some(l2) = &kv.l2 {
+                        if let Some(l2_key) = &l2_key {
+                            l2.remove(l2_key.as_str());
+                        }
+                        l2.invalidate_digest(&manifest_key);
                     }
-                    l2.invalidate_digest(&manifest_key);
+                } else {
+                    kv.invalidate_corrupt_durable(
+                        l2_key.as_ref().map(L2Key::as_str),
+                        &manifest_key,
+                    );
                 }
                 drop(claim);
                 drop(reservation);
@@ -948,6 +955,25 @@ impl KvStageIntegration {
         }
     }
 
+    fn min_shared_prefix_tokens(&self) -> NonZeroUsize {
+        usize::try_from(self.checkpoint_policy.min_tokens)
+            .ok()
+            .and_then(NonZeroUsize::new)
+            .unwrap_or(NonZeroUsize::MIN)
+    }
+
+    fn invalidate_corrupt_durable(&self, l2_key: Option<&str>, manifest_key: &str) {
+        if let Some(l2) = &self.l2 {
+            if let Some(l2_key) = l2_key {
+                l2.remove(l2_key);
+            }
+            l2.invalidate_digest(manifest_key);
+        }
+        if let Some(l3) = &self.l3 {
+            let _ = l3.invalidate_manifest(manifest_key);
+        }
+    }
+
     /// Probe L3 metadata and stage the best durable candidate into host RAM off
     /// the scheduler's runtime lock.
     pub(crate) fn stage_exact_state_restore(
@@ -967,7 +993,8 @@ impl KvStageIntegration {
             };
         }
         let views = self.snapshot_ram_candidates(identities, shared_durable_fallback);
-        let probes = plan_durable_probes(&views, policy);
+        let probes =
+            plan_durable_probes_with_min_tokens(&views, policy, self.min_shared_prefix_tokens());
         if probes.is_empty() {
             return PreparedStagedRestore {
                 policy,
@@ -1027,7 +1054,8 @@ impl KvStageIntegration {
         }
 
         let views = self.snapshot_ram_candidates(identities, shared_durable_fallback);
-        let probes = plan_durable_probes(&views, policy);
+        let probes =
+            plan_durable_probes_with_min_tokens(&views, policy, self.min_shared_prefix_tokens());
         if probes.is_empty() {
             return Ok(PreparedStagedRestore {
                 policy,
@@ -1174,6 +1202,7 @@ impl KvStageIntegration {
                 && let Some(token_count) = usize::try_from(loc.token_count)
                     .ok()
                     .and_then(NonZeroUsize::new)
+                && self.meets_shared_prefix_min_tokens(token_count.get())
             {
                 views[probe.index].durable = Some(DurableCandidate {
                     token_count,
@@ -1550,12 +1579,16 @@ impl KvStageIntegration {
         mut committed: CommittedStaging,
     ) -> bool {
         let Some(tokens) = identity.token_ids.get(..committed.token_count.get()) else {
+            if let Some(claim) = committed.claim.as_mut() {
+                claim.set_outcome(FillWaitOutcome::Aborted);
+            }
             return false;
         };
         let resident = self.records_resident_prefixes();
-        if resident {
-            let _ = runtime.rewarm_resident_prefix(self, session_id, identity, tokens);
-        }
+        let resident_rewarmed = resident
+            && runtime
+                .rewarm_resident_prefix(self, session_id, identity, tokens)
+                .is_ok();
         let is_archive = matches!(
             committed.source,
             StagedSource::L3CacheGen | StagedSource::L3TurboQuant
@@ -1574,6 +1607,9 @@ impl KvStageIntegration {
                 })
             };
         if is_archive || (resident && l2_promotion_digest.is_none()) {
+            if !resident_rewarmed && let Some(claim) = committed.claim.as_mut() {
+                claim.set_outcome(FillWaitOutcome::Aborted);
+            }
             return false;
         }
         let Some(admission_credit) = ExactStateAdmissionCredit::acquire(
@@ -1582,13 +1618,19 @@ impl KvStageIntegration {
             &self.admission_best_effort_outstanding,
             CaptureAdmission::BestEffort,
         ) else {
+            if !resident_rewarmed && let Some(claim) = committed.claim.as_mut() {
+                claim.set_outcome(FillWaitOutcome::Aborted);
+            }
             return false;
         };
         if !self.try_begin_record(&identity.page_id) {
+            if !resident_rewarmed && let Some(claim) = committed.claim.as_mut() {
+                claim.set_outcome(FillWaitOutcome::Aborted);
+            }
             return false;
         }
         let mut claim = committed.claim.take();
-        if let Some(claim) = claim.as_mut() {
+        if !resident_rewarmed && let Some(claim) = claim.as_mut() {
             claim.set_outcome(FillWaitOutcome::Aborted);
         }
         matches!(
@@ -1776,28 +1818,37 @@ impl KvStageIntegration {
             }
         }
 
-        let claim_key = l3_fill_claim_key(l3, location);
-        let claim = match self.inflight_fills.try_acquire(&claim_key) {
-            FillAcquireOutcome::Claimed(claim) => claim,
-            FillAcquireOutcome::InFlight => {
-                if control.is_some() {
-                    return Ok(StageCandidateOutcome::AwaitInFlight(claim_key));
+        // Lossy archives on non-resident stages never publish to L1/L2, so
+        // coalescing siblings behind InflightFillTable would starve them into
+        // cold prefills.
+        let coalesce_fill = location.kv_archive.is_none() || self.records_resident_prefixes();
+        let claim = if coalesce_fill {
+            let claim_key = l3_fill_claim_key(l3, location);
+            match self.inflight_fills.try_acquire(&claim_key) {
+                FillAcquireOutcome::Claimed(claim) => Some(claim),
+                FillAcquireOutcome::InFlight => {
+                    if control.is_some() {
+                        return Ok(StageCandidateOutcome::AwaitInFlight(claim_key));
+                    }
+                    return Ok(StageCandidateOutcome::None);
                 }
-                return Ok(StageCandidateOutcome::None);
+                FillAcquireOutcome::Saturated => {
+                    tracing::debug!(
+                        claim_key = %claim_key,
+                        saturated_count = self.inflight_fills.saturated_count(),
+                        "single-flight L3 fill table saturated; skipping durable stage"
+                    );
+                    return Ok(StageCandidateOutcome::None);
+                }
             }
-            FillAcquireOutcome::Saturated => {
-                tracing::debug!(
-                    claim_key = %claim_key,
-                    saturated_count = self.inflight_fills.saturated_count(),
-                    "single-flight L3 fill table saturated; skipping durable stage"
-                );
-                return Ok(StageCandidateOutcome::None);
-            }
+        } else {
+            None
         };
-        let Some(reservation) = snapshot_headroom::reserve_staging(shape.bytes) else {
+        let stage_wire_bytes = shape.wire_bytes.max(1);
+        let Some(reservation) = snapshot_headroom::reserve_staging(stage_wire_bytes) else {
             return Ok(StageCandidateOutcome::None);
         };
-        let transfer_guard = NonZeroU64::new(shape.bytes).map(|bytes| {
+        let transfer_guard = NonZeroU64::new(shape.wire_bytes).map(|bytes| {
             self.active_transfers().register(
                 bytes,
                 TransferDirection::L3ToHost,
@@ -1808,7 +1859,7 @@ impl KvStageIntegration {
         let fill_started = Instant::now();
         #[cfg(test)]
         self.staging_pool.pause_at(StagingPausePoint::BeforeL3Load);
-        let fill_result = l3.load_bounded_for_restore(location, shape.bytes);
+        let fill_result = l3.load_bounded_for_restore(location, shape.bytes.max(shape.wire_bytes));
         drop(transfer_guard);
         let fill = match fill_result {
             Ok(fill) => fill,
@@ -1827,9 +1878,7 @@ impl KvStageIntegration {
         }
 
         if fill.payload.byte_len() == 0 || fill.token_count != location.token_count {
-            if let Some(l2) = &self.l2 {
-                l2.invalidate_digest(&location.manifest_key);
-            }
+            self.invalidate_corrupt_durable(None, &location.manifest_key);
             return Ok(StageCandidateOutcome::None);
         }
         if (location.native_kv_passthrough || location.kv_archive.is_some())
@@ -1837,9 +1886,7 @@ impl KvStageIntegration {
                 || fill.kv_archive != location.kv_archive
                 || fill.kv_decoded_bytes != location.kv_decoded_bytes)
         {
-            if let Some(l2) = &self.l2 {
-                l2.invalidate_digest(&location.manifest_key);
-            }
+            self.invalidate_corrupt_durable(None, &location.manifest_key);
             return Ok(StageCandidateOutcome::None);
         }
         if !self.native_payload_is_complete(fill.payload.kind()) {
@@ -1851,9 +1898,7 @@ impl KvStageIntegration {
                 Some(json) => match serde_json::from_str::<RuntimeKvPageDesc>(json) {
                     Ok(desc) => Some(desc),
                     Err(_) => {
-                        if let Some(l2) = &self.l2 {
-                            l2.invalidate_digest(&location.manifest_key);
-                        }
+                        self.invalidate_corrupt_durable(None, &location.manifest_key);
                         return Ok(StageCandidateOutcome::None);
                     }
                 },
@@ -1863,9 +1908,7 @@ impl KvStageIntegration {
         let Some((payload, reconstruct, kv_room_tokens)) =
             self.validate_staged_payload(&fill.payload, kv_desc, fill.kv_archive, token_count)
         else {
-            if let Some(l2) = &self.l2 {
-                l2.invalidate_digest(&location.manifest_key);
-            }
+            self.invalidate_corrupt_durable(None, &location.manifest_key);
             return Ok(StageCandidateOutcome::None);
         };
 
@@ -1891,11 +1934,7 @@ impl KvStageIntegration {
             prefix_key: prefix_key_of(&location.prefix_key),
             token_count,
             kv_room_tokens,
-            shape: CacheRestoreShape::archived(
-                logical_bytes,
-                fill.payload_bytes,
-                fill.chain_depth,
-            ),
+            shape: CacheRestoreShape::archived(logical_bytes, fill.payload_bytes, fill.chain_depth),
             source,
             lookup,
             fill: fill_time,
@@ -1905,7 +1944,7 @@ impl KvStageIntegration {
             manifest_key: location.manifest_key.clone(),
             chained: fill.chained,
             reconstruct,
-            claim: Some(claim),
+            claim,
             reservation,
         })))
     }
@@ -2026,12 +2065,15 @@ impl KvStageIntegration {
                 }
                 let page = match kv_desc {
                     Some(desc) => {
-                        let valid = if let Some(codec) = archive {
-                            usize::try_from(desc.payload_bytes)
+                        let valid = match archive {
+                            Some(KvArchiveCodec::TurboQuant) => {
+                                skippy_runtime::validate_turboquant_kv_page(&desc, &kv_shared)
+                                    .is_ok()
+                            }
+                            Some(codec) => usize::try_from(desc.payload_bytes)
                                 .ok()
-                                .is_some_and(|raw_len| archive_valid(&kv_shared, raw_len, codec))
-                        } else {
-                            desc.validate_payload(kv_shared.len()).is_ok()
+                                .is_some_and(|raw_len| archive_valid(&kv_shared, raw_len, codec)),
+                            None => desc.validate_payload(kv_shared.len()).is_ok(),
                         };
                         if !valid || desc.token_start != 0 || desc.token_count != token_count_u64 {
                             return None;
@@ -2062,7 +2104,28 @@ impl KvStageIntegration {
                     kv_room_tokens,
                 ))
             }
-            ExactStatePayload::RecurrentOnly { .. } => None,
+            ExactStatePayload::RecurrentOnly { recurrent } => {
+                if kv_desc.is_some() || archive.is_some() {
+                    return None;
+                }
+                let (rec_shared, stats) = recurrent.shared_bytes().ok()?;
+                if rec_shared.is_empty()
+                    || !self.native_components_are_complete(0, rec_shared.len() as u64, false)
+                    || self
+                        .loaded_memory_cache
+                        .is_some_and(|caps| caps.resident && caps.resident_attention)
+                {
+                    return None;
+                }
+                Some((
+                    ValidatedPayload::KvRecurrent {
+                        page: None,
+                        recurrent: rec_shared,
+                    },
+                    stats,
+                    0,
+                ))
+            }
         }
     }
 }
@@ -2311,14 +2374,17 @@ mod tests {
         spill_kv(&kv, &identity, &tokens);
         insert_radix(&kv, &identity, 4);
 
-        // SplitBoundary keeps the 4-token radix hit and skips L3 probing/staging.
-        let split = kv.stage_exact_state_restore(
+        // SplitBoundary extends past a partial 4-token radix hit to stage the full 8-token boundary.
+        let split_partial = kv.stage_exact_state_restore(
             std::slice::from_ref(&identity),
             false,
             RestorePolicy::SplitBoundary,
         );
-        assert!(split.lease.is_none());
-        assert!(split.locations[0].is_none());
+        assert_eq!(
+            split_partial.lease().map(|lease| lease.token_count.get()),
+            Some(8)
+        );
+        drop(split_partial);
 
         // LocalExtend with stride=5 cannot reach 4+5=9 on an 8-token prompt -> skips L3.
         let too_short = kv.stage_exact_state_restore(
@@ -2345,6 +2411,16 @@ mod tests {
         assert_eq!(lease.staged_tokens().get(), 8);
         assert_eq!(lease.source(), StagedSource::L3);
         drop(lease);
+
+        // Once radix covers the full prompt boundary, SplitBoundary skips L3 probing/staging.
+        insert_radix(&kv, &identity, 8);
+        let split_full = kv.stage_exact_state_restore(
+            std::slice::from_ref(&identity),
+            false,
+            RestorePolicy::SplitBoundary,
+        );
+        assert!(split_full.lease.is_none());
+        assert!(split_full.locations[0].is_none());
         root.close().unwrap();
     }
 
@@ -3173,6 +3249,8 @@ mod tests {
                         .resolve(StagingOutcome::CorruptPayload, &kv)
                         .is_none()
                 );
+                // CorruptPayload on an L3 lease evicts the corrupt manifest; re-spill for the next case.
+                spill_kv(&kv, &identity, &tokens);
             } else {
                 drop(lease_a);
             }
@@ -3660,6 +3738,83 @@ mod tests {
 
         drop(held_claims);
         assert!(kv.inflight_fills.is_empty());
+        root.close().unwrap();
+    }
+
+    #[test]
+    fn recurrent_only_l3_checkpoint_stages_with_zero_kv_room_tokens() {
+        let _guard = super::super::TEST_HEADROOM_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let root = tempfile::tempdir().unwrap();
+        let manager = L3CacheManager::acquire(root.path(), StoreLimits::new(1 << 20, 0)).unwrap();
+        let (_, config, base) = fixture(root.path());
+        let kv = KvStageIntegration::from_loaded_model_with_l3_manager(
+            &config,
+            Some(ModelStateKind::Recurrent),
+            Some(MemoryCacheCapabilities {
+                resident: true,
+                resident_checkpoint: true,
+                resident_attention: false,
+                kv_recurrent: true,
+                full_state: false,
+            }),
+            Some(manager),
+            None,
+        )
+        .unwrap()
+        .unwrap();
+        let tokens = [1, 2, 3, 4, 5, 6, 7, 8];
+        let identity = kv.prefill_identity(&config, &base, 0, &tokens);
+        let l3 = kv.l3.as_ref().unwrap();
+        let payload = ExactStatePayload::recurrent_only(vec![0x3c; 512]);
+        l3.spill(&identity.namespace, &tokens, &payload, None, None)
+            .expect("spill recurrent-only checkpoint");
+
+        let prepared = kv.stage_exact_state_restore(
+            std::slice::from_ref(&identity),
+            false,
+            RestorePolicy::SplitBoundary,
+        );
+        let lease = prepared
+            .lease()
+            .expect("RecurrentOnly L3 checkpoint must stage cleanly");
+        assert_eq!(lease.token_count.get(), tokens.len());
+        assert_eq!(lease.kv_room_tokens, 0);
+        assert_eq!(lease.source(), StagedSource::L3);
+        drop(prepared);
+        root.close().unwrap();
+    }
+
+    #[test]
+    fn corrupt_l3_source_evicts_l3_manifest_to_prevent_reload_loop() {
+        let _guard = super::super::TEST_HEADROOM_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let root = tempfile::tempdir().unwrap();
+        let (kv, config, base) = fixture(root.path());
+        let tokens = [1, 2, 3, 4, 5, 6, 7, 8];
+        let identity = kv.prefill_identity(&config, &base, 0, &tokens);
+        spill_kv(&kv, &identity, &tokens);
+
+        let prepared = kv.stage_exact_state_restore(
+            std::slice::from_ref(&identity),
+            false,
+            RestorePolicy::SplitBoundary,
+        );
+        let lease = prepared.lease.expect("staged from L3");
+        assert_eq!(lease.source(), StagedSource::L3);
+        assert!(lease.resolve(StagingOutcome::CorruptPayload, &kv).is_none());
+
+        let retry = kv.stage_exact_state_restore(
+            std::slice::from_ref(&identity),
+            false,
+            RestorePolicy::SplitBoundary,
+        );
+        assert!(
+            retry.lease().is_none(),
+            "corrupt L3 manifest must be evicted so subsequent lookups do not loop"
+        );
         root.close().unwrap();
     }
 }

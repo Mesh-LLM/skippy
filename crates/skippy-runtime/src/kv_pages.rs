@@ -229,6 +229,9 @@ pub fn encode_turboquant_kv_page(
 /// Validate a TurboQuant archive against the runtime page descriptor (both
 /// framing and per-component geometry, dtypes, and transpose flags).
 pub fn validate_turboquant_kv_page(desc: &RuntimeKvPageDesc, archive: &[u8]) -> Result<()> {
+    let raw_len = validate_archive_payload_len(desc, KvArchiveCodecKind::TurboQuant)?;
+    skippy_cache::turboquant::validate_archive(archive, raw_len)
+        .map_err(|err| kv_archive_decode_err(KvArchiveCodecKind::TurboQuant, err))?;
     let layout = turboquant_page_layout(desc)
         .map_err(|err| kv_archive_decode_err(KvArchiveCodecKind::TurboQuant, err))?;
     skippy_cache::turboquant::validate_archive_layout(archive, &layout)
