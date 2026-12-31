@@ -1,3 +1,7 @@
+use skippy_guardrails::{
+    RETRY_NUDGE_END, RETRY_STRUCTURED_CONTRACT, RETRY_TEXT_CONTRACT, RETRY_TOOL_CONTRACT,
+};
+
 use crate::{
     common::FinishReason,
     errors::InferenceError,
@@ -138,15 +142,11 @@ fn retry_nudge(
     classified: &ClassifiedGuardrailResponse,
 ) -> String {
     let contract = if request_disables_tool_calls(prepared) {
-        "Reply with normal assistant text and do not make a tool call."
+        RETRY_TEXT_CONTRACT
     } else {
         match request_kind(prepared) {
-            GuardrailContractKind::Tool => {
-                "Reply with exactly one valid tool call using only the provided tools and valid JSON arguments."
-            }
-            GuardrailContractKind::Structured => {
-                "Reply with exactly one valid structured-output tool call whose JSON arguments satisfy the requested schema."
-            }
+            GuardrailContractKind::Tool => RETRY_TOOL_CONTRACT,
+            GuardrailContractKind::Structured => RETRY_STRUCTURED_CONTRACT,
         }
     };
     let failure = match classified.category {
@@ -181,7 +181,7 @@ fn retry_nudge(
             "Your previous reply did not satisfy the guarded contract."
         }
     };
-    format!("{failure} {contract} Do not add extra text.\n\n")
+    format!("{failure} {contract} {RETRY_NUDGE_END}\n\n")
 }
 
 fn request_disables_tool_calls(prepared: &PreparedGuardrailRequest) -> bool {
