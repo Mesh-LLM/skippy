@@ -23,6 +23,15 @@ TEST(TokensFromNative, ValuesSurvive) {
     EXPECT_THAT(tokens, ElementsAre(Token{11}, Token{22}, Token{33}));
 }
 
+TEST(TokensFromNative, ReadOnlyInputIsAccepted) {
+    const std::vector<std::int32_t> native{11, 22, 33};
+    std::vector<Token> scratch;
+
+    const auto tokens = tokens_from_native(native, scratch);
+
+    EXPECT_THAT(tokens, ElementsAre(Token{11}, Token{22}, Token{33}));
+}
+
 TEST(TokensFromNative, EmptyInputIsEmptyView) {
     std::vector<std::int32_t> native;
     std::vector<Token> scratch{Token{99}};
