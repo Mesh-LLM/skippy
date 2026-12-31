@@ -744,10 +744,7 @@ impl StagingLease {
             prefix_key,
             token_count,
             kv_room_tokens,
-            shape: CacheRestoreShape {
-                bytes: reserved_bytes,
-                chain_depth: 0,
-            },
+            shape: CacheRestoreShape::uniform(reserved_bytes, 0),
             source: StagedSource::L3,
             lookup: Duration::ZERO,
             fill: Duration::ZERO,
@@ -1180,10 +1177,11 @@ impl KvStageIntegration {
             {
                 views[probe.index].durable = Some(DurableCandidate {
                     token_count,
-                    shape: CacheRestoreShape {
-                        bytes: shape.bytes,
-                        chain_depth: shape.chain_depth,
-                    },
+                    shape: CacheRestoreShape::archived(
+                        shape.bytes,
+                        shape.wire_bytes,
+                        shape.chain_depth,
+                    ),
                 });
             }
             locations[probe.index] = location;
@@ -1893,10 +1891,11 @@ impl KvStageIntegration {
             prefix_key: prefix_key_of(&location.prefix_key),
             token_count,
             kv_room_tokens,
-            shape: CacheRestoreShape {
-                bytes: logical_bytes,
-                chain_depth: fill.chain_depth,
-            },
+            shape: CacheRestoreShape::archived(
+                logical_bytes,
+                fill.payload_bytes,
+                fill.chain_depth,
+            ),
             source,
             lookup,
             fill: fill_time,
@@ -1968,10 +1967,7 @@ impl KvStageIntegration {
             prefix_key: prefix_key_of(&location.prefix_key),
             token_count,
             kv_room_tokens,
-            shape: CacheRestoreShape {
-                bytes: logical_bytes,
-                chain_depth: 0,
-            },
+            shape: CacheRestoreShape::uniform(logical_bytes, 0),
             source: StagedSource::L2,
             lookup,
             fill: fill_started.elapsed(),

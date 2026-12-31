@@ -710,9 +710,15 @@ impl<'a> StepView<'a> {
             .iter()
             .filter(|transfer| match self.bus_topology {
                 BusTopology::DiscretePcie => transfer.direction == TransferDirection::HostToDevice,
-                BusTopology::UnifiedMemory | BusTopology::CpuOnly => matches!(
+                BusTopology::UnifiedMemory => matches!(
                     transfer.direction,
                     TransferDirection::HostToDevice | TransferDirection::DeviceToHost
+                ),
+                BusTopology::CpuOnly => matches!(
+                    transfer.direction,
+                    TransferDirection::HostToDevice
+                        | TransferDirection::DeviceToHost
+                        | TransferDirection::L3ToHost
                 ),
             })
             .fold(0u64, |acc, transfer| {
@@ -727,9 +733,15 @@ impl<'a> StepView<'a> {
             .iter()
             .filter(|transfer| match self.bus_topology {
                 BusTopology::DiscretePcie => transfer.direction == TransferDirection::DeviceToHost,
-                BusTopology::UnifiedMemory | BusTopology::CpuOnly => matches!(
+                BusTopology::UnifiedMemory => matches!(
                     transfer.direction,
                     TransferDirection::HostToDevice | TransferDirection::DeviceToHost
+                ),
+                BusTopology::CpuOnly => matches!(
+                    transfer.direction,
+                    TransferDirection::HostToDevice
+                        | TransferDirection::DeviceToHost
+                        | TransferDirection::L3ToHost
                 ),
             })
             .fold(0u64, |acc, transfer| {

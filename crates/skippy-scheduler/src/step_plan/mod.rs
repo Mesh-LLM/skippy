@@ -22,7 +22,8 @@ pub use cost::{
 };
 pub use partition::{
     CacheCapturePolicy, DynamicStallConfig, Exchange, FinishOrder, MaxHold, OutputBoundHint,
-    PLANNED_PROMPTS, PartitionParams, SetupAwarePartition, StallCap, plan_staging_offers,
+    PLANNED_PROMPTS, PartitionParams, SetupAwarePartition, StallCap, StepImportOutcome,
+    plan_staging_offers,
 };
 pub use plan::{
     CaptureHeld, DecodeRows, Held, HoldReason, ImportHeld, PlanError, PlannedCapture, PlannedChunk,
@@ -32,7 +33,7 @@ pub use plan::{
 pub use restore::{
     DurableCandidate, DurableProbePlan, FallbackCandidate, RestoreCandidatePlan,
     RestoreCandidateView, RestoreChoice, RestorePolicy, RestorePricingPhase, StagingOutcome,
-    plan_durable_probes, plan_restore_candidates,
+    plan_durable_probes, plan_durable_probes_with_min_tokens, plan_restore_candidates,
 };
 pub use sources::{HostMetrics, HostSample, NoHostMetrics, PublishedTerms, SharedCostTerms};
 pub use view::{

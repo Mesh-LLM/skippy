@@ -1165,10 +1165,7 @@ mod tests {
                 .expect("shortest_first creates a step planner");
         let mut runtime = runtime_with_capture(1 << 20);
         runtime.note_restore(
-            CacheRestoreShape {
-                bytes: 4 << 20,
-                chain_depth: 1,
-            },
+            CacheRestoreShape::uniform(4 << 20, 1),
             Some(Duration::from_millis(6)),
             Duration::from_millis(3),
         );
@@ -1723,30 +1720,21 @@ mod tests {
             prefix: PrefixKey(1),
             tokens: NonZeroUsize::new(256).unwrap(),
             kv_room_tokens: 256,
-            shape: CacheRestoreShape {
-                bytes: 4096,
-                chain_depth: 0,
-            },
+            shape: CacheRestoreShape::uniform(4096, 0),
         };
         let small_fit = DeviceImportOffer {
             order: 2,
             prefix: PrefixKey(2),
             tokens: NonZeroUsize::new(64).unwrap(),
             kv_room_tokens: 64,
-            shape: CacheRestoreShape {
-                bytes: 4096,
-                chain_depth: 0,
-            },
+            shape: CacheRestoreShape::uniform(4096, 0),
         };
         let huge_stall = DeviceImportOffer {
             order: 3,
             prefix: PrefixKey(3),
             tokens: NonZeroUsize::new(64).unwrap(),
             kv_room_tokens: 64,
-            shape: CacheRestoreShape {
-                bytes: 16 << 30,
-                chain_depth: 0,
-            },
+            shape: CacheRestoreShape::uniform(16 << 30, 0),
         };
 
         for kind in [
@@ -1814,10 +1802,7 @@ mod tests {
             prefix: PrefixKey(7),
             tokens: NonZeroUsize::new(64).unwrap(),
             kv_room_tokens: 64,
-            shape: CacheRestoreShape {
-                bytes: 4096,
-                chain_depth: 0,
-            },
+            shape: CacheRestoreShape::uniform(4096, 0),
         };
 
         for kind in [

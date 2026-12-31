@@ -696,10 +696,7 @@ mod tests {
     #[test]
     fn restore_samples_are_handed_over_once_and_bounded() {
         let mut runtime = runtime_with_active_lane();
-        let shape = CacheRestoreShape {
-            bytes: 1 << 20,
-            chain_depth: 2,
-        };
+        let shape = CacheRestoreShape::uniform(1 << 20, 2);
         for _ in 0..RESTORE_SAMPLES + 3 {
             runtime.note_restore(
                 shape,

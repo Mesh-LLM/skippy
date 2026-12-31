@@ -5,7 +5,7 @@
 //! under a cap on what it adds to any generating request's gap.
 
 use super::StepPolicy;
-use super::cost::{CacheCaptureShape, CacheRestoreShape, MixOrSplit, StepCostModel, StepShape};
+use super::cost::{CacheCaptureShape, MixOrSplit, StepCostModel, StepShape};
 use super::plan::{
     CaptureHeld, DecodeRows, Held, HoldReason, PlanError, PlannedCapture, PlannedChunk, StepClass,
     StepDecision, StepPlan,
@@ -353,12 +353,21 @@ fn attach_stagings(
     Ok(decision)
 }
 
+/// Outcome of evaluating staged device imports against the current step view.
+#[derive(Clone, Debug)]
+pub enum StepImportOutcome {
+    /// One staged import fits headroom, bus contention, and stall-cap limits.
+    Admitted(Box<StepDecision>),
+    /// Every staged import was held, with the exact reason per offer index.
+    AllHeld(Vec<ImportHeld>),
+}
+
 fn plan_import_from_view(
     view: &StepView<'_>,
     cost: &dyn StepCostModel,
     effective_stall_cap: Duration,
     last_step_stalled_decode: bool,
-) -> Result<Option<StepDecision>, PlanError> {
+) -> Result<Option<StepImportOutcome>, PlanError> {
     let imports = view.device_imports();
     if imports.is_empty() {
         return Ok(None);
@@ -368,10 +377,7 @@ fn plan_import_from_view(
     let generating_active = direct_generating || off_primary_cycling;
     let active_bus_bytes = view.contending_import_bytes();
     let bus_contention = if active_bus_bytes > 0 {
-        cost.predict_import(&CacheRestoreShape {
-            bytes: active_bus_bytes,
-            chain_depth: 0,
-        })
+        cost.predict_import_transfer_only(active_bus_bytes)
     } else {
         Duration::ZERO
     };
@@ -415,18 +421,24 @@ fn plan_import_from_view(
 
     let mut outcomes = Vec::with_capacity(imports.len());
     for (idx, &offer) in imports.iter().enumerate() {
-        outcomes.push((idx, offer.order, evaluate(offer)));
+        outcomes.push((idx, evaluate(offer)));
     }
+    // Select the first admissible offer in caller-provided priority/affinity order.
     let Some((selected_idx, predicted)) = outcomes
         .iter()
-        .filter_map(|&(idx, order, res)| res.ok().map(|predicted| (idx, order, predicted)))
-        .min_by_key(|&(_, order, _)| order)
-        .map(|(idx, _, predicted)| (idx, predicted))
+        .find_map(|&(idx, res)| res.ok().map(|predicted| (idx, predicted)))
     else {
-        return Ok(None);
+        let held = outcomes
+            .into_iter()
+            .map(|(idx, res)| ImportHeld {
+                import: idx,
+                reason: res.expect_err("no import was admissible"),
+            })
+            .collect();
+        return Ok(Some(StepImportOutcome::AllHeld(held)));
     };
     let mut held = Vec::with_capacity(imports.len().saturating_sub(1));
-    for &(idx, _, res) in &outcomes {
+    for &(idx, res) in &outcomes {
         if idx == selected_idx {
             continue;
         }
@@ -439,7 +451,6 @@ fn plan_import_from_view(
             reason,
         });
     }
-    held.sort_by_key(|entry| imports[entry.import].order);
     let plan = StepPlan::import(
         view,
         vec![PlannedImport {
@@ -447,7 +458,7 @@ fn plan_import_from_view(
         }],
         held,
     )?;
-    Ok(Some(StepDecision {
+    Ok(Some(StepImportOutcome::Admitted(Box::new(StepDecision {
         class: StepClass::CacheImport,
         plan,
         predicted,
@@ -457,7 +468,7 @@ fn plan_import_from_view(
             Duration::ZERO
         },
         shrunk: false,
-    }))
+    }))))
 }
 
 fn plan_capture_from_view(
@@ -483,9 +494,7 @@ fn plan_capture_from_view(
     }
     let contending_bytes = view.contending_capture_bytes();
     let bus_contention = if contending_bytes > 0 {
-        cost.predict_capture(&CacheCaptureShape {
-            bytes: contending_bytes,
-        })
+        cost.predict_capture_transfer_only(contending_bytes)
     } else {
         Duration::ZERO
     };
@@ -610,15 +619,33 @@ impl CacheCapturePolicy {
         view: &StepView<'_>,
         cost: &dyn StepCostModel,
     ) -> Result<Option<StepDecision>, PlanError> {
+        match self.plan_import_detailed(view, cost)? {
+            Some(StepImportOutcome::Admitted(decision)) => Ok(Some(*decision)),
+            Some(StepImportOutcome::AllHeld(_)) | None => Ok(None),
+        }
+    }
+
+    pub fn plan_import_detailed(
+        &mut self,
+        view: &StepView<'_>,
+        cost: &dyn StepCostModel,
+    ) -> Result<Option<StepImportOutcome>, PlanError> {
         let cap = effective_stall_cap(self.stall_cap, view, cost);
-        let Some(decision) = plan_import_from_view(view, cost, cap, self.last_step_stalled_decode)?
+        let Some(outcome) = plan_import_from_view(view, cost, cap, self.last_step_stalled_decode)?
         else {
             return Ok(None);
         };
-        self.last_effective_stall_cap = cap;
-        self.last_step_stalled_decode =
-            !view.generating().is_empty() || view.engine().off_primary_cycling;
-        attach_stagings(view, decision, self.max_concurrent_stagings).map(Some)
+        match outcome {
+            StepImportOutcome::Admitted(decision) => {
+                self.last_effective_stall_cap = cap;
+                self.last_step_stalled_decode =
+                    !view.generating().is_empty() || view.engine().off_primary_cycling;
+                Ok(Some(StepImportOutcome::Admitted(Box::new(
+                    attach_stagings(view, *decision, self.max_concurrent_stagings)?,
+                ))))
+            }
+            StepImportOutcome::AllHeld(held) => Ok(Some(StepImportOutcome::AllHeld(held))),
+        }
     }
 
     pub fn note_compute_step(&mut self, stalled_decode: bool) {
@@ -744,18 +771,36 @@ impl SetupAwarePartition {
         view: &StepView<'_>,
         cost: &dyn StepCostModel,
     ) -> Result<Option<StepDecision>, PlanError> {
+        match self.plan_import_detailed(view, cost)? {
+            Some(StepImportOutcome::Admitted(decision)) => Ok(Some(*decision)),
+            Some(StepImportOutcome::AllHeld(_)) | None => Ok(None),
+        }
+    }
+
+    pub fn plan_import_detailed(
+        &mut self,
+        view: &StepView<'_>,
+        cost: &dyn StepCostModel,
+    ) -> Result<Option<StepImportOutcome>, PlanError> {
         let cap = effective_stall_cap(self.params.stall_cap, view, cost);
-        let Some(decision) = plan_import_from_view(view, cost, cap, self.last_step_stalled_decode)?
+        let Some(outcome) = plan_import_from_view(view, cost, cap, self.last_step_stalled_decode)?
         else {
             return Ok(None);
         };
-        self.last_effective_stall_cap = cap;
-        self.last_step_stalled_decode =
-            !view.generating().is_empty() || view.engine().off_primary_cycling;
-        if let Some(max_hold) = self.params.max_hold {
-            self.holds.update(view, &decision.plan, max_hold);
+        match outcome {
+            StepImportOutcome::Admitted(decision) => {
+                self.last_effective_stall_cap = cap;
+                self.last_step_stalled_decode =
+                    !view.generating().is_empty() || view.engine().off_primary_cycling;
+                if let Some(max_hold) = self.params.max_hold {
+                    self.holds.update(view, &decision.plan, max_hold);
+                }
+                Ok(Some(StepImportOutcome::Admitted(Box::new(
+                    attach_stagings(view, *decision, self.max_concurrent_stagings)?,
+                ))))
+            }
+            StepImportOutcome::AllHeld(held) => Ok(Some(StepImportOutcome::AllHeld(held))),
         }
-        attach_stagings(view, decision, self.max_concurrent_stagings).map(Some)
     }
 }
 
@@ -779,9 +824,11 @@ impl StepPolicy for SetupAwarePartition {
         if has_shutdown_capture && let Some(decision) = self.plan_capture(view, cost)? {
             return Ok(decision);
         }
-        if let Some(decision) = self.plan_import(view, cost)? {
-            return Ok(decision);
-        }
+        let held_imports = match self.plan_import_detailed(view, cost)? {
+            Some(StepImportOutcome::Admitted(decision)) => return Ok(*decision),
+            Some(StepImportOutcome::AllHeld(held)) => Some(held),
+            None => None,
+        };
         if let Some(decision) = self.plan_capture(view, cost)? {
             return Ok(decision);
         }
@@ -800,28 +847,7 @@ impl StepPolicy for SetupAwarePartition {
                     plan,
                 });
             }
-            if !view.device_imports().is_empty() {
-                let mut held_imports: Vec<ImportHeld> = view
-                    .device_imports()
-                    .iter()
-                    .enumerate()
-                    .map(|(idx, offer)| {
-                        let reason = if view
-                            .limits()
-                            .pool_room_tokens
-                            .is_some_and(|room| offer.kv_room_tokens > room)
-                        {
-                            TransferHoldReason::KvHeadroom
-                        } else {
-                            TransferHoldReason::StallCap
-                        };
-                        ImportHeld {
-                            import: idx,
-                            reason,
-                        }
-                    })
-                    .collect();
-                held_imports.sort_by_key(|entry| view.device_imports()[entry.import].order);
+            if let Some(held_imports) = held_imports {
                 let plan = StepPlan::import(view, Vec::new(), held_imports)?;
                 return Ok(StepDecision {
                     class: StepClass::CacheImport,

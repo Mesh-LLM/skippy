@@ -1746,10 +1746,7 @@ fn cache_io_predictions_saturate_on_positive_overflow() {
             Duration::MAX
         );
         assert_eq!(
-            terms.predict_restore(&CacheRestoreShape {
-                bytes,
-                chain_depth: 0,
-            }),
+            terms.predict_restore(&CacheRestoreShape::uniform(bytes, 0)),
             Duration::MAX
         );
     }
@@ -1782,10 +1779,7 @@ fn online_step_cost_learns_cache_io_and_compares_restore_against_prefill() {
         Duration::from_millis(25),
     );
     online.observe_restore(
-        &CacheRestoreShape {
-            bytes: 4_096,
-            chain_depth: 1,
-        },
+        &CacheRestoreShape::uniform(4_096, 1),
         Duration::from_millis(25),
     );
     assert_eq!(online.cache_io(), initial);
@@ -1794,10 +1788,7 @@ fn online_step_cost_learns_cache_io_and_compares_restore_against_prefill() {
     let cap_shape = CacheCaptureShape {
         bytes: 20 * 1_048_576,
     };
-    let rest_shape = CacheRestoreShape {
-        bytes: 10 * 1_048_576,
-        chain_depth: 2,
-    };
+    let rest_shape = CacheRestoreShape::uniform(10 * 1_048_576, 2);
     // True capture rate: (61 - 1) / 20 = 3.0 ms/MiB. True restore rate: (12 - 1 - 2*0.5) / 10 = 1.0 ms/MiB.
     online.observe_capture(&cap_shape, Duration::from_millis(61));
     online.observe_restore(&rest_shape, Duration::from_millis(12));
@@ -1814,14 +1805,8 @@ fn online_step_cost_learns_cache_io_and_compares_restore_against_prefill() {
     assert!((online.cache_io().restore_per_mib_ms() - 1.0).abs() < 1e-6);
 
     let fixed = FixedStepCost::GB10_QWEN35_4B;
-    let fast_restore = CacheRestoreShape {
-        bytes: 8 * 1_048_576,
-        chain_depth: 1,
-    };
-    let slow_restore = CacheRestoreShape {
-        bytes: 2_048 * 1_048_576,
-        chain_depth: 20,
-    };
+    let fast_restore = CacheRestoreShape::uniform(8 * 1_048_576, 1);
+    let slow_restore = CacheRestoreShape::uniform(2_048 * 1_048_576, 20);
     assert!(fixed.restore_beats_prefill(&fast_restore, 512, 512));
     assert!(!fixed.restore_beats_prefill(&slow_restore, 512, 512));
     assert!(!fixed.restore_beats_prefill(&fast_restore, 0, 0));
@@ -2073,10 +2058,7 @@ fn import_offer(order: u64, prefix: u64, mib: u64, kv_room_tokens: usize) -> Dev
         prefix: PrefixKey(prefix),
         tokens: n(512),
         kv_room_tokens,
-        shape: CacheRestoreShape {
-            bytes: mib * 1_048_576,
-            chain_depth: 0,
-        },
+        shape: CacheRestoreShape::uniform(mib * 1_048_576, 0),
     }
 }
 
@@ -2085,10 +2067,7 @@ fn staging_offer(order: u64, prefix: u64, mib: u64) -> StagingOffer {
         order,
         prefix: PrefixKey(prefix),
         tokens: n(512),
-        shape: CacheRestoreShape {
-            bytes: mib * 1_048_576,
-            chain_depth: 0,
-        },
+        shape: CacheRestoreShape::uniform(mib * 1_048_576, 0),
     }
 }
 

@@ -116,18 +116,25 @@ pub fn plan_durable_probes(
     candidates: &[RestoreCandidateView],
     policy: RestorePolicy,
 ) -> Vec<DurableProbePlan> {
+    plan_durable_probes_with_min_tokens(candidates, policy, NonZeroUsize::MIN)
+}
+
+/// Same as [`plan_durable_probes`] while enforcing a caller-configured shared
+/// prefix minimum (`min_shared_tokens`), preventing short L3 hits below the
+/// checkpoint policy threshold from overriding RAM or bypassing affinity rules.
+#[must_use]
+pub fn plan_durable_probes_with_min_tokens(
+    candidates: &[RestoreCandidateView],
+    policy: RestorePolicy,
+    min_shared_tokens: NonZeroUsize,
+) -> Vec<DurableProbePlan> {
     if policy == RestorePolicy::SplitBoundary
-        && candidates
-            .iter()
-            .any(|candidate| candidate.radix_tokens > 0)
+        && candidates.iter().any(|candidate| {
+            candidate.prompt_tokens > 0 && candidate.radix_tokens >= candidate.prompt_tokens
+        })
     {
         return Vec::new();
     }
-    let max_resident = candidates
-        .iter()
-        .map(|candidate| candidate.resident_tokens)
-        .max()
-        .unwrap_or(0);
     let max_ram = candidates
         .iter()
         .map(|candidate| candidate.radix_tokens.max(candidate.resident_tokens))
@@ -137,12 +144,14 @@ pub fn plan_durable_probes(
     let mut probes = Vec::new();
     for candidate in candidates {
         let min_tokens = match policy {
-            RestorePolicy::SplitBoundary => max_resident.saturating_add(1),
+            RestorePolicy::SplitBoundary => max_ram.saturating_add(1).max(min_shared_tokens.get()),
             RestorePolicy::LocalExtend { stride_tokens } => {
                 if max_ram > 0 {
-                    max_ram.saturating_add(stride_tokens.get())
+                    max_ram
+                        .saturating_add(stride_tokens.get())
+                        .max(min_shared_tokens.get())
                 } else {
-                    1
+                    min_shared_tokens.get()
                 }
             }
         };
@@ -183,26 +192,18 @@ pub fn plan_restore_candidates(
     let best_ram = ram_fallbacks
         .first()
         .map_or(0, |fallback| fallback.token_count.get());
-    let has_radix_hit = candidates
-        .iter()
-        .any(|candidate| candidate.radix_tokens > 0);
-    let max_resident = candidates
-        .iter()
-        .map(|candidate| candidate.resident_tokens)
-        .max()
-        .unwrap_or(0);
+    let has_full_radix_hit = candidates.iter().any(|candidate| {
+        candidate.prompt_tokens > 0 && candidate.radix_tokens >= candidate.prompt_tokens
+    });
 
-    let best_durable = if policy == RestorePolicy::SplitBoundary && has_radix_hit {
+    let best_durable = if policy == RestorePolicy::SplitBoundary && has_full_radix_hit {
         None
     } else {
         candidates
             .iter()
             .filter_map(|candidate| {
                 let durable = candidate.durable?;
-                let baseline = match policy {
-                    RestorePolicy::LocalExtend { .. } => best_ram,
-                    RestorePolicy::SplitBoundary => max_resident,
-                };
+                let baseline = best_ram;
                 let saved = durable.token_count.get().checked_sub(baseline)?;
                 let saved_prefill = NonZeroUsize::new(saved)?;
                 if let RestorePolicy::LocalExtend { stride_tokens } = policy
@@ -267,10 +268,7 @@ mod tests {
     }
 
     fn cheap_shape(mib: u64) -> CacheRestoreShape {
-        CacheRestoreShape {
-            bytes: mib * 1_048_576,
-            chain_depth: 0,
-        }
+        CacheRestoreShape::uniform(mib * 1_048_576, 0)
     }
 
     #[test]
@@ -313,7 +311,46 @@ mod tests {
         );
 
         let split = plan_durable_probes(&candidates, RestorePolicy::SplitBoundary);
-        assert!(split.is_empty());
+        assert_eq!(
+            split,
+            vec![
+                DurableProbePlan {
+                    index: 0,
+                    min_tokens: nz(129),
+                },
+                DurableProbePlan {
+                    index: 1,
+                    min_tokens: nz(129),
+                },
+            ]
+        );
+
+        let full_radix = [RestoreCandidateView {
+            radix_tokens: 256,
+            ..candidates[0]
+        }];
+        assert!(plan_durable_probes(&full_radix, RestorePolicy::SplitBoundary).is_empty());
+
+        let floored = plan_durable_probes_with_min_tokens(
+            &[RestoreCandidateView {
+                index: 0,
+                prompt_tokens: 2_048,
+                radix_tokens: 0,
+                resident_tokens: 0,
+                durable: None,
+            }],
+            RestorePolicy::LocalExtend {
+                stride_tokens: nz(128),
+            },
+            nz(256),
+        );
+        assert_eq!(
+            floored,
+            vec![DurableProbePlan {
+                index: 0,
+                min_tokens: nz(256),
+            }]
+        );
     }
 
     #[test]
@@ -445,8 +482,13 @@ mod tests {
                 shape: cheap_shape(4),
             }),
         }];
+        // Full radix hit covering the entire prompt suppresses durable replacement.
+        let full_radix = [RestoreCandidateView {
+            radix_tokens: 2_048,
+            ..with_radix[0]
+        }];
         let kept = plan_restore_candidates(
-            &with_radix,
+            &full_radix,
             RestorePolicy::SplitBoundary,
             RestorePricingPhase::PreStage,
             2_048,
@@ -456,7 +498,24 @@ mod tests {
             kept.primary,
             Some(RestoreChoice::Ram {
                 index: 0,
-                token_count: nz(256),
+                token_count: nz(2_048),
+            })
+        );
+
+        // Short partial radix hit (256 < 2048) allows a full 2048-token durable boundary hit.
+        let extended_from_short_radix = plan_restore_candidates(
+            &with_radix,
+            RestorePolicy::SplitBoundary,
+            RestorePricingPhase::PreStage,
+            2_048,
+            &cost,
+        );
+        assert_eq!(
+            extended_from_short_radix.primary,
+            Some(RestoreChoice::Durable {
+                index: 0,
+                token_count: nz(2_048),
+                saved_prefill: nz(1_792),
             })
         );
 
@@ -493,7 +552,7 @@ mod tests {
             }]
         );
 
-        let mixed_radix = [
+        let mixed_full_radix = [
             RestoreCandidateView {
                 index: 0,
                 prompt_tokens: 2_048,
@@ -504,14 +563,14 @@ mod tests {
             RestoreCandidateView {
                 index: 1,
                 prompt_tokens: 2_048,
-                radix_tokens: 100,
+                radix_tokens: 2_048,
                 resident_tokens: 0,
                 durable: None,
             },
         ];
         assert!(
-            plan_durable_probes(&mixed_radix, RestorePolicy::SplitBoundary).is_empty(),
-            "SplitBoundary must suppress all durable probes when any candidate has a radix hit"
+            plan_durable_probes(&mixed_full_radix, RestorePolicy::SplitBoundary).is_empty(),
+            "SplitBoundary must suppress durable probes once any candidate covers the full boundary in radix"
         );
     }
 }

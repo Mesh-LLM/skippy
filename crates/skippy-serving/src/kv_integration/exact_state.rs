@@ -1581,10 +1581,7 @@ mod restore_gate_tests {
 
     /// A 4k-token record of a 4B model: its KV page plus the recurrent
     /// state, written as one delta of a shorter record.
-    const TYPICAL_RESTORE: CacheRestoreShape = CacheRestoreShape {
-        bytes: 20 << 20,
-        chain_depth: 1,
-    };
+    const TYPICAL_RESTORE: CacheRestoreShape = CacheRestoreShape::uniform(20 << 20, 1);
 
     #[test]
     fn the_default_terms_admit_a_typical_restore_over_its_prefill() {
