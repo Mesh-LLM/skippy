@@ -2,7 +2,7 @@ use std::{
     num::NonZeroUsize,
     pin::Pin,
     sync::{
-        Arc, OnceLock,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicBool, AtomicU8, Ordering},
     },
 };
@@ -76,11 +76,49 @@ impl std::fmt::Display for StreamCancelReason {
     }
 }
 
+type SyncCancelCallback = Box<dyn Fn() + Send + Sync>;
+
+#[derive(Default)]
+struct SyncCancelRegistry {
+    cancelled: bool,
+    next_id: u64,
+    waiters: std::collections::HashMap<u64, SyncCancelCallback>,
+}
+
+impl std::fmt::Debug for SyncCancelRegistry {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("SyncCancelRegistry")
+            .field("cancelled", &self.cancelled)
+            .field("waiter_count", &self.waiters.len())
+            .finish()
+    }
+}
+
 #[derive(Debug, Default)]
 struct CancellationState {
     cancelled: Arc<AtomicBool>,
     reason: AtomicU8,
     notify: Notify,
+    sync_waiters: Mutex<SyncCancelRegistry>,
+}
+
+/// RAII guard unregistering a synchronous cancellation wakeup callback on drop.
+#[derive(Debug)]
+pub struct CancelWakeGuard {
+    state: Arc<CancellationState>,
+    id: u64,
+}
+
+impl Drop for CancelWakeGuard {
+    fn drop(&mut self) {
+        let mut reg = self
+            .state
+            .sync_waiters
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _ = reg.waiters.remove(&self.id);
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -100,20 +138,69 @@ impl CancellationToken {
 
     /// Record the first cancellation reason and wake any waiters.
     pub fn cancel_with_reason(&self, reason: StreamCancelReason) {
-        if self
+        let won = self
             .state
             .reason
             .compare_exchange(0, reason as u8, Ordering::AcqRel, Ordering::Acquire)
-            .is_ok()
-        {
-            self.state.cancelled.store(true, Ordering::Release);
+            .is_ok();
+        self.state.cancelled.store(true, Ordering::Release);
+        if won {
             self.state.notify.notify_waiters();
+            let waiters = {
+                let mut reg = self
+                    .state
+                    .sync_waiters
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                reg.cancelled = true;
+                std::mem::take(&mut reg.waiters)
+            };
+            let mut first_panic: Option<Box<dyn std::any::Any + Send>> = None;
+            for (_, wake) in waiters {
+                if let Err(payload) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(wake))
+                    && first_panic.is_none()
+                {
+                    first_panic = Some(payload);
+                }
+            }
+            if let Some(payload) = first_panic {
+                std::panic::resume_unwind(payload);
+            }
         }
+    }
+
+    /// Register a synchronous wakeup callback that fires immediately if this
+    /// token is cancelled while the returned guard is alive.
+    ///
+    /// Returns `None` without registering or invoking `wake` when the token is
+    /// already cancelled.
+    pub fn register_sync_wakeup(
+        &self,
+        wake: impl Fn() + Send + Sync + 'static,
+    ) -> Option<CancelWakeGuard> {
+        if self.state.cancelled.load(Ordering::Acquire) {
+            return None;
+        }
+        let mut reg = self
+            .state
+            .sync_waiters
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if reg.cancelled || self.state.cancelled.load(Ordering::Acquire) {
+            return None;
+        }
+        let id = reg.next_id;
+        reg.next_id = reg.next_id.wrapping_add(1);
+        reg.waiters.insert(id, Box::new(wake));
+        Some(CancelWakeGuard {
+            state: Arc::clone(&self.state),
+            id,
+        })
     }
 
     #[must_use]
     pub fn is_cancelled(&self) -> bool {
-        self.state.reason.load(Ordering::Acquire) != 0
+        self.state.cancelled.load(Ordering::Acquire)
     }
 
     #[must_use]
@@ -567,5 +654,96 @@ mod tests {
             assert_eq!(parsed, reason);
             assert_eq!(reason.to_string(), reason.as_str());
         }
+    }
+
+    #[test]
+    fn sync_wakeup_fires_immediately_outside_lock_and_respects_guard_drop() {
+        let already = CancellationToken::new();
+        already.cancel();
+        let fired = Arc::new(AtomicBool::new(false));
+        let fired_clone = Arc::clone(&fired);
+        assert!(
+            already
+                .register_sync_wakeup(move || fired_clone.store(true, Ordering::Release))
+                .is_none()
+        );
+        assert!(!fired.load(Ordering::Acquire));
+
+        let dropped_token = CancellationToken::new();
+        let dropped_fired = Arc::new(AtomicBool::new(false));
+        let dropped_clone = Arc::clone(&dropped_fired);
+        let guard = dropped_token
+            .register_sync_wakeup(move || dropped_clone.store(true, Ordering::Release))
+            .expect("active token registers wakeup");
+        drop(guard);
+        dropped_token.cancel();
+        assert!(!dropped_fired.load(Ordering::Acquire));
+
+        let active = CancellationToken::new();
+        let reentered = Arc::new(AtomicBool::new(false));
+        let reentered_clone = Arc::clone(&reentered);
+        let token_clone = active.clone();
+        let _guard = active
+            .register_sync_wakeup(move || {
+                // Re-entering register_sync_wakeup proves the registry lock is not held.
+                assert!(token_clone.is_cancelled());
+                assert!(token_clone.register_sync_wakeup(|| {}).is_none());
+                reentered_clone.store(true, Ordering::Release);
+            })
+            .expect("active token registers wakeup");
+        active.cancel();
+        assert!(reentered.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn sync_wakeup_panic_still_fires_sibling_propagates_and_does_not_poison() {
+        use std::sync::atomic::AtomicUsize;
+
+        const SIBLINGS: usize = 16;
+        let token = CancellationToken::new();
+        let siblings_fired = Arc::new(AtomicUsize::new(0));
+        let mut guards = Vec::with_capacity(SIBLINGS + 1);
+        for _ in 0..(SIBLINGS / 2) {
+            let fired = Arc::clone(&siblings_fired);
+            guards.push(
+                token
+                    .register_sync_wakeup(move || {
+                        fired.fetch_add(1, Ordering::AcqRel);
+                    })
+                    .expect("register sibling wakeup"),
+            );
+        }
+        guards.push(
+            token
+                .register_sync_wakeup(|| panic!("intentional wakeup panic"))
+                .expect("register panicking wakeup"),
+        );
+        for _ in 0..(SIBLINGS / 2) {
+            let fired = Arc::clone(&siblings_fired);
+            guards.push(
+                token
+                    .register_sync_wakeup(move || {
+                        fired.fetch_add(1, Ordering::AcqRel);
+                    })
+                    .expect("register sibling wakeup"),
+            );
+        }
+
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| token.cancel()));
+        assert!(outcome.is_err(), "panic must propagate from cancel()");
+        assert_eq!(
+            siblings_fired.load(Ordering::Acquire),
+            SIBLINGS,
+            "every sibling wakeup must still fire when another callback panics"
+        );
+        assert!(token.is_cancelled());
+        assert!(
+            !token.state.sync_waiters.is_poisoned(),
+            "panicking wakeup must not poison sync_waiters"
+        );
+        assert!(
+            token.register_sync_wakeup(|| {}).is_none(),
+            "subsequent registration must return None"
+        );
     }
 }

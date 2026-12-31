@@ -37,8 +37,8 @@ pub use audio::{
     AudioTranscriptionResponse, AudioTranscriptionSegment, AudioTranscriptionTiming,
 };
 pub use backend::{
-    CancellationToken, CompletionStream, InferenceBackend, InferenceRequestContext,
-    InferenceResult, StreamCancelReason,
+    CancelWakeGuard, CancellationToken, CompletionStream, InferenceBackend,
+    InferenceRequestContext, InferenceResult, StreamCancelReason,
 };
 pub use chat::{
     AssistantMessage, CapsuleMarker, ChatCompletionChoice, ChatCompletionChunk,
