@@ -760,13 +760,26 @@ fn a_damaged_bundle_next_to_the_program_is_named_and_left_out() {
     let bundle = dir.path().join("native-runtimes/damaged-bundle");
     std::fs::create_dir_all(&bundle).unwrap();
     std::fs::write(bundle.join("manifest.json"), "{").unwrap();
-    let output = std::process::Command::new(&skippy)
+    let mut command = std::process::Command::new(&skippy);
+    command
         .env_remove("SKIPPY_NATIVE_RUNTIME_BUNDLE_DIR")
         .arg("--runtime-cache")
         .arg(dir.path().join("empty"))
-        .args(["runtime", "list"])
-        .output()
-        .unwrap();
+        .args(["runtime", "list"]);
+    // A process that another test forks during the copy holds the program open
+    // for writing until it execs, and Linux refuses to start it meanwhile.
+    let mut attempts = 0;
+    let output = loop {
+        match command.output() {
+            Err(error)
+                if error.kind() == std::io::ErrorKind::ExecutableFileBusy && attempts < 100 =>
+            {
+                attempts += 1;
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            output => break output.unwrap(),
+        }
+    };
     assert!(output.status.success(), "{output:?}");
     let listed: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(listed, serde_json::json!([]));
