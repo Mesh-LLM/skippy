@@ -999,7 +999,7 @@ pub const OPTIONS: &[OptionSpec] = &[
         "api",
         "compaction.enabled",
         Kind::Bool,
-        "Automatically compact chat history",
+        "Remove old tool results near the context limit; off by default",
     ),
     option(
         "compact-drop-reasoning",

@@ -195,7 +195,7 @@ Use the separate `skippy-quantize` tool to convert or quantize local weights.
 | `search QUERY...` | Search Hugging Face for GGUF artifacts (`--gguf`) or complete ONNX bundles (`--onnx`). Defaults to `--limit 20` and `--sort trending`. Use `--catalog` to search the GGUF catalog. Sort values are `trending`, `downloads`, `likes`, `created`, `updated`, `parameters-desc`, and `parameters-asc`. |
 | `show MODEL` | Describe an exact model reference and its resolved files. |
 | `download MODEL` | Download a model. Use `--direct` to bypass catalog layer packages and `--draft` to also fetch the recommended speculative draft. |
-| `installed` | List GGUF models, ONNX bundles, and installed layer packages in the local Hugging Face cache. |
+| `installed` | List GGUF models, ONNX bundles, NInfer files, and installed layer packages in the local Hugging Face cache. |
 | `updates [REPO]` | Check for newer revisions with `--check`. To refresh cached files, name a repository or use `--all`. The alias is `update`. |
 | `delete MODEL` | Preview removal of a specific model from local storage. Apply with `--yes`. |
 | `cleanup` | Preview removal of Skippy-managed model files. Filter by age with `--unused-since 30d` or `--unused-since 12h`, counted from the last download or `skippy serve` start. A stage served with `--config` does not renew it. Apply with `--yes`. |
@@ -278,7 +278,7 @@ See [Anonymous analytics](/configuration/analytics/) for precedence and the data
 
 This example uses a local `model.gguf` with a release-certified split recipe
 and writes to a new `split-plan` directory. Skippy admits the stages before
-writing `stage-N.json` and `admissions.json`.
+writing `stage-N.json`, `topology.json`, and `admissions.json`.
 
 ```console
 skippy plan-split --model-path model.gguf \
@@ -289,7 +289,7 @@ skippy plan-split --model-path model.gguf \
 | --- | --- |
 | `--model-path PATH` | Required local GGUF file. Use the first shard for a multipart model. |
 | `--worker ADDRESS` | Supply at least two distinct stage endpoints in pipeline order. |
-| `--output-dir DIR` | Required new directory for stage configs and admission diagnostics. |
+| `--output-dir DIR` | Required new directory for stage configs, their topology, and admission diagnostics. |
 | `--model-id ID` | Set the model ID. Defaults to the GGUF filename stem. |
 | `--ctx-size N`, `--lanes N` | Set context capacity and concurrency per stage. Defaults are 512 tokens and one lane. |
 | `--n-gpu-layers N` | Set GPU layer placement. Defaults to `0` for CPU execution. |

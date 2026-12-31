@@ -40,15 +40,14 @@ pub struct InferenceGuardrailsConfig {
 }
 
 impl InferenceGuardrailsConfig {
-    /// Shared serving policy: automatic chat compaction and operator-selected guardrails.
+    /// Shared serving policy: operator-selected guardrails. Chat compaction is off
+    /// until the operator or a request asks for it, since the client gets no sign
+    /// that messages were removed.
     pub fn with_policy(policy: GuardrailPolicyHandle) -> Self {
         Self {
             target: InferenceGuardrailsTarget::Skippy,
             policy,
-            compaction: Some(CompactionConfig {
-                enabled: true,
-                ..CompactionConfig::default()
-            }),
+            compaction: Some(CompactionConfig::default()),
         }
     }
 

@@ -1,0 +1,62 @@
+[package]
+name = "skippy-engine-ninfer"
+edition.workspace = true
+license.workspace = true
+publish = false
+version.workspace = true
+description = "Private resident NInfer engine adapter for Skippy inference backends"
+repository = "https://github.com/Mesh-LLM/skippy"
+readme = "README.md"
+
+[lib]
+name = "skippy_engine_ninfer"
+path = "src/lib.rs"
+
+[[bin]]
+name = "skippy-engine-ninfer"
+path = "src/main.rs"
+required-features = ["ninfer-cuda"]
+
+[features]
+ninfer-cuda = ["dep:minijinja", "dep:minijinja-contrib", "dep:skippy-hardware-profile", "dep:skippy-native-runtime", "dep:skippy-specialize", "dep:skippy-tokenizer", "dep:tokenizers", "skippy-specialize/cuda"]
+
+[dependencies]
+anyhow.workspace = true
+async-trait = "0.1"
+futures-util = "0.3"
+hex = "0.4"
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+skippy-engine = { path = "../skippy-engine" }
+skippy-inference-api = { path = "../skippy-inference-api", version = "0.80.0", default-features = false }
+thiserror = "2"
+tokio = { version = "1", features = ["rt", "sync"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+minijinja = { version = "=2.24.0", features = ["fuel", "loader"], optional = true }
+minijinja-contrib = { version = "=2.24.0", features = ["pycompat"], optional = true }
+skippy-hardware-profile = { path = "../skippy-hardware-profile", version = "0.80.0", optional = true }
+skippy-native-runtime = { path = "../skippy-native-runtime", version = "0.80.0", optional = true }
+skippy-specialize = { path = "../skippy-specialize", version = "0.80.0", optional = true }
+skippy-tokenizer = { path = "../skippy-tokenizer", version = "0.80.0", optional = true }
+tokenizers = { version = "=0.23.2", default-features = false, features = ["fancy-regex"], optional = true }
+
+[build-dependencies]
+hex = "0.4"
+sha2.workspace = true
+
+[dev-dependencies]
+axum = "0.8"
+minijinja = { version = "=2.24.0", features = ["fuel", "loader"] }
+minijinja-contrib = { version = "=2.24.0", features = ["pycompat"] }
+skippy-native-runtime = { path = "../skippy-native-runtime", version = "0.80.0" }
+skippy-specialize = { path = "../skippy-specialize", version = "0.80.0" }
+skippy-tokenizer = { path = "../skippy-tokenizer", version = "0.80.0" }
+tempfile = "3"
+tokenizers = { version = "=0.23.2", default-features = false, features = ["fancy-regex"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"] }
+tower = { version = "0.5", features = ["util"] }
+
+[lints]
+workspace = true

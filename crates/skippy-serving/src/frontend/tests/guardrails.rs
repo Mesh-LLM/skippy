@@ -303,7 +303,7 @@ async fn compaction_and_guardrails_can_stack() {
 }
 
 #[test]
-fn serving_defaults_preserve_chat_compaction_for_every_guardrail_mode() {
+fn serving_leaves_chat_compaction_off_for_every_guardrail_mode() {
     use crate::frontend::InferenceGuardrailsMode;
     assert_eq!(
         InferenceGuardrailsMode::default(),
@@ -315,7 +315,7 @@ fn serving_defaults_preserve_chat_compaction_for_every_guardrail_mode() {
         InferenceGuardrailsMode::Enforce,
     ] {
         let config = InferenceGuardrailsConfig::for_standalone_mode(mode);
-        assert!(config.compaction.unwrap().enabled);
+        assert!(!config.compaction.unwrap().enabled);
     }
     let default = InferenceGuardrailsConfig::disabled_for_skippy();
     assert_eq!(
