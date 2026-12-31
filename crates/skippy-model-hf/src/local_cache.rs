@@ -104,8 +104,9 @@ pub fn remove_repository(root: &Path, repo: &str, dry_run: bool) -> Result<Local
 /// the file, and names that blob.
 ///
 /// Returns `false`, with nothing removed, when `path` is outside the model
-/// repositories of `root` or is a link to a file outside its own repository:
-/// that file belongs to the user. The caller holds [`lock_cache`].
+/// repositories of `root`, or when a link leads it, its folder, the blobs
+/// folder or the repository itself elsewhere: those files belong to the user.
+/// The caller holds [`lock_cache`].
 pub fn discard_damaged_file(root: &Path, path: &Path, sha256: &str) -> Result<bool> {
     ensure!(crate::is_sha256(sha256), "invalid SHA-256 {sha256:?}");
     let Some(folder) = path
@@ -117,10 +118,26 @@ pub fn discard_damaged_file(root: &Path, path: &Path, sha256: &str) -> Result<bo
         return Ok(false);
     };
     let repo = root.join(folder);
-    if !path.canonicalize()?.starts_with(repo.canonicalize()?) {
+    if repo.symlink_metadata()?.is_symlink() {
         return Ok(false);
     }
-    for file in [path, &repo.join("blobs").join(sha256)] {
+    let canonical_repo = repo.canonicalize()?;
+    let blobs = repo.join("blobs");
+    // Removing a file follows the links in its parent folders, so check every
+    // folder before the first removal.
+    for checked in [Some(path), path.parent(), Some(&blobs)] {
+        let Some(checked) = checked else { continue };
+        match checked.canonicalize() {
+            Ok(real) if real.starts_with(&canonical_repo) => {}
+            Ok(_) => return Ok(false),
+            // A cache of plain copies has no blobs folder.
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound && checked == blobs => {}
+            Err(error) => {
+                return Err(error).with_context(|| format!("resolve {}", checked.display()));
+            }
+        }
+    }
+    for file in [path, &blobs.join(sha256)] {
         match std::fs::remove_file(file) {
             Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
                 return Err(error)
@@ -180,6 +197,65 @@ mod tests {
         }
         assert!(blob.exists());
         assert!(discard_damaged_file(root.path(), &blob, "../../mine.gguf").is_err());
+    }
+
+    /// A folder link: a symbolic link, or on Windows a junction, which needs
+    /// no special right.
+    fn link_folder(target: &Path, link: &Path) {
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(target, link).unwrap();
+        #[cfg(windows)]
+        {
+            // `mklink` reads a path part after a slash as an option.
+            let native = |path: &Path| path.to_string_lossy().replace('/', "\\");
+            let output = std::process::Command::new("cmd")
+                .args(["/C", "mklink", "/J"])
+                .args([native(link), native(target)])
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+        }
+    }
+
+    #[test]
+    fn discarding_removes_nothing_when_a_folder_is_linked_elsewhere() {
+        for linked in [
+            "models--org--repo",
+            "models--org--repo/blobs",
+            "models--org--repo/snapshots",
+            "models--org--repo/snapshots/0123",
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let (blob, file) = damaged_blob(root.path());
+            std::fs::write(&file, b"damaged").unwrap();
+            let outside = tempfile::tempdir().unwrap();
+            let moved = outside.path().join("moved");
+            let linked = root.path().join(linked);
+            std::fs::rename(&linked, &moved).unwrap();
+            link_folder(&moved, &linked);
+
+            let discarded = discard_damaged_file(root.path(), &file, SHA256).unwrap();
+
+            assert!(!discarded, "{}", linked.display());
+            assert!(file.exists(), "{}", linked.display());
+            assert!(blob.exists(), "{}", linked.display());
+        }
+    }
+
+    #[test]
+    fn discarding_works_without_a_blobs_folder_and_in_a_linked_cache() {
+        let real = tempfile::tempdir().unwrap();
+        let (blob, file) = damaged_blob(real.path());
+        std::fs::write(&file, b"damaged").unwrap();
+        std::fs::remove_dir_all(blob.parent().unwrap()).unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        let root = elsewhere.path().join("hub");
+        link_folder(real.path(), &root);
+        let through_link = root.join(file.strip_prefix(real.path()).unwrap());
+
+        assert!(discard_damaged_file(&root, &through_link, SHA256).unwrap());
+
+        assert!(!file.exists());
     }
 
     #[cfg(unix)]
