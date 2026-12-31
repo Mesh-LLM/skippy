@@ -3,7 +3,8 @@
 //! The final stage may still be sending when the request ends, and closes the
 //! stream once it has stopped. So an observed stream is not cancelled with its
 //! waiter: it is read on for [`PREDICTION_RETURN_DRAIN`], unless the request
-//! ended without an answer.
+//! ended without an answer. That one limit starts when the request ends and
+//! also bounds a reply that is half read then.
 
 use std::{io, sync::Arc, time::Duration};
 
@@ -26,6 +27,8 @@ const PREDICTION_RETURN_DRAIN: Duration = Duration::from_secs(5);
 pub(super) struct ObservedReturn {
     attempt: Arc<AttemptFrames>,
     complete: bool,
+    /// When reading stops, set once the request has ended.
+    deadline: Option<Instant>,
 }
 
 impl Drop for ObservedReturn {
@@ -51,6 +54,7 @@ impl ObservedReturn {
         Self {
             attempt,
             complete: false,
+            deadline: None,
         }
     }
 
@@ -106,10 +110,9 @@ impl ObservedReturn {
         Ok(())
     }
 
-    /// The next reply of a request that still waits. A reply that has started
-    /// is read to its end.
+    /// The next reply of a request that still waits.
     async fn next_reply(
-        &self,
+        &mut self,
         stream: &mut TcpStream,
         cancel: &mut CancelSet,
     ) -> io::Result<Frame> {
@@ -125,23 +128,28 @@ impl ObservedReturn {
     }
 
     async fn finish_reply(
-        &self,
+        &mut self,
         stream: &mut TcpStream,
         in_flight: InFlightReplyHeader,
         cancel: &mut CancelSet,
     ) -> io::Result<Frame> {
+        #[cfg(test)]
+        tests::note_reply_begun(&self.attempt);
         let read = read_reply_frame_after_first_read(stream, in_flight, Some(&self.attempt));
         tokio::pin!(read);
-        let mut ended = false;
         loop {
+            let deadline = self.deadline;
             tokio::select! {
                 biased;
                 () = cancel.hub_shutdown.wait() => return Ok(Frame::GivenUp),
-                () = request_ended(&mut cancel.waiter_cancel, &mut cancel.guard_cancel), if !ended => {
+                () = request_ended(&mut cancel.waiter_cancel, &mut cancel.guard_cancel), if deadline.is_none() => {
                     if self.attempt.is_abandoned() {
                         return Ok(Frame::GivenUp);
                     }
-                    ended = true;
+                    self.deadline = Some(Instant::now() + PREDICTION_RETURN_DRAIN);
+                }
+                () = tokio::time::sleep_until(deadline.unwrap_or_else(Instant::now)), if deadline.is_some() => {
+                    return Ok(Frame::GivenUp);
                 }
                 reply = &mut read => return reply.map(|reply| Frame::Reply(Box::new(reply))),
             }
@@ -151,7 +159,9 @@ impl ObservedReturn {
     /// Digests the frames still sent to a request that no longer waits for
     /// them, such as a draft that follows the last verdict.
     async fn drain(mut self, mut stream: TcpStream, cancel: &mut CancelSet) {
-        let deadline = Instant::now() + PREDICTION_RETURN_DRAIN;
+        let deadline = self
+            .deadline
+            .unwrap_or_else(|| Instant::now() + PREDICTION_RETURN_DRAIN);
         while !self.attempt.is_abandoned() {
             let next = tokio::select! {
                 biased;
@@ -196,3 +206,6 @@ async fn drain_frame(stream: &mut TcpStream, attempt: &AttemptFrames) -> io::Res
     read_reply_frame_after_first_read(stream, in_flight, Some(attempt)).await?;
     Ok(true)
 }
+
+#[cfg(test)]
+mod tests;
