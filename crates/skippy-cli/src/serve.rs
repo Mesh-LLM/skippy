@@ -42,6 +42,9 @@ pub async fn run(
             crate::model_source::resolve(model).await.with_context(|| {
                 format!("resolve {}", crate::multi_model::describe_model(model))
             })?;
+            if !args.print_effective_config {
+                crate::model_source::record_use(model);
+            }
             let onnx = crate::onnx::bundle(model)?.is_some();
             has_onnx |= onnx;
             has_native |= !onnx;
@@ -55,6 +58,9 @@ pub async fn run(
         return crate::multi_model::run(args).await;
     }
     crate::model_source::resolve(&mut args.public).await?;
+    if !args.print_effective_config {
+        crate::model_source::record_use(&args.public);
+    }
     if let Some(speech) = crate::speech::detect(&args)? {
         if args.native_startup_receipt {
             bail!("--native-startup-receipt is unavailable for Whisper serving");

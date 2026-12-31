@@ -501,6 +501,65 @@ fn model_download_has_no_skippy_only_pin_flags() {
     assert!(!root.path().join("models--org--repo").exists());
 }
 
+/// Unix only: the usage records follow `HOME` and `XDG_CACHE_HOME` there,
+/// while Windows always keeps them in the profile of the current user.
+#[cfg(unix)]
+#[test]
+fn serving_a_cached_model_renews_its_cleanup_age() {
+    let root = tempfile::tempdir().unwrap();
+    let snapshot = root
+        .path()
+        .join("hub/models--org--model/snapshots/abcdef1234567890");
+    std::fs::create_dir_all(&snapshot).unwrap();
+    // The server finds the projector beside the weights by itself.
+    for file in ["model-Q4_K_M.gguf", "mmproj-model-F16.gguf"] {
+        std::fs::write(snapshot.join(file), b"GGUF fixture, never loaded").unwrap();
+    }
+    let skippy = |args: &[&str]| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_skippy"))
+            .env("HF_ENDPOINT", "http://127.0.0.1:1")
+            .env("HF_HUB_CACHE", root.path().join("hub"))
+            .env("HOME", root.path())
+            .env("XDG_CACHE_HOME", root.path().join("cache"))
+            .env("SKIPPY_ANALYTICS", "0")
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    // The Whisper option stops the server once it has resolved the model and
+    // before it needs a native runtime.
+    let serve = || {
+        let output = skippy(&["serve", "--model", "org/model:Q4_K_M", "--speech-lanes=1"]);
+        let text = [output.stdout, output.stderr].concat();
+        let text = String::from_utf8_lossy(&text);
+        assert!(text.contains("apply only to Whisper"), "{text}");
+    };
+    let cleanup = || -> serde_json::Value {
+        let output = skippy(&["models", "cleanup", "--unused-since", "30d", "--json"]);
+        serde_json::from_slice(&output.stdout).unwrap()
+    };
+
+    serve();
+    let records = cleanup()["mesh_cache_dir"].as_str().unwrap().to_owned();
+    for record in std::fs::read_dir(records).unwrap() {
+        let record = record.unwrap().path();
+        // The same record as a download made long ago.
+        let mut usage: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&record).unwrap()).unwrap();
+        usage["mesh_managed"] = true.into();
+        usage["managed_paths"] = serde_json::json!([usage["primary_path"]]);
+        usage["last_used_at"] = "2020-01-01T00:00:00Z".into();
+        std::fs::write(&record, usage.to_string()).unwrap();
+    }
+    let old = cleanup();
+    assert_eq!(old["plan"]["candidates"].as_array().unwrap().len(), 2);
+
+    serve();
+    let renewed = cleanup();
+    assert_eq!(renewed["plan"]["candidates"], serde_json::json!([]));
+    assert_eq!(renewed["plan"]["skipped_recent"], 2);
+}
+
 #[test]
 fn model_delete_uses_mesh_preview_first_policy() {
     let root = tempfile::tempdir().unwrap();
