@@ -348,13 +348,31 @@ test('the repository switch routes Windows CUDA 13 and eligible Linux and macOS 
   const workflows = ['ci', 'ci-images', 'ci-image-builds', 'docs', 'inference', 'llama-upgrade', 'pr-checks', 'release'];
   for (const name of workflows) {
     const yaml = readFileSync(join(__dirname, '../workflows', name + '.yml'), 'utf8');
-    const labels = [...yaml.matchAll(/^    runs-on: (.+)\n((?:      .+\n)*)/gm)]
-      .map(([, label, continuation]) => `${label} ${continuation.trim().replaceAll(/\s+/g, ' ')}`.trim());
-    assert.ok(labels.some(label => label.includes('SKIPPY_DEPOT_RUNNERS_ENABLED')), name);
-    for (const label of labels) {
+    const jobs = [];
+    let currentJob = null;
+    const lines = yaml.split('\n');
+    for (let i = 0; i < lines.length; i += 1) {
+      const jobMatch = lines[i].match(/^  ([\w-]+):$/);
+      if (jobMatch) {
+        currentJob = jobMatch[1];
+        continue;
+      }
+      const runMatch = lines[i].match(/^    runs-on: (.+)$/);
+      if (runMatch) {
+        const parts = [runMatch[1]];
+        while (i + 1 < lines.length && /^      \S/.test(lines[i + 1])) {
+          i += 1;
+          parts.push(lines[i].trim());
+        }
+        jobs.push({ job: currentJob, label: parts.join(' ').replaceAll(/\s+/g, ' ').trim() });
+      }
+    }
+    assert.ok(jobs.some(({ label }) => label.includes('SKIPPY_DEPOT_RUNNERS_ENABLED')), name);
+    for (const { job, label } of jobs) {
       if (name.startsWith('llama-upgrade') && label === '${{ matrix.runner }}') continue;
       if (name === 'ci' && ['windows-2022', 'windows-11-arm'].includes(label)) continue;
-      assert.match(label, /vars.SKIPPY_DEPOT_RUNNERS_ENABLED == 'true'.*depot-/, name);
+      if (name === 'release' && job === 'attest' && label === 'ubuntu-24.04') continue;
+      assert.match(label, /vars.SKIPPY_DEPOT_RUNNERS_ENABLED == 'true'.*depot-/, `${name}.${job}`);
     }
   }
   assert.doesNotMatch(workflow, /windows_toolchain_probe/);

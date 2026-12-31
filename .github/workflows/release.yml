@@ -143,8 +143,61 @@ jobs:
           if-no-files-found: error
           overwrite: true
           retention-days: 7
-  publish:
+  attest:
+    name: Attest release build provenance
     needs: [admission, verify]
+    if: ${{ !inputs.canary }}
+    # Intentionally outside the `release` environment so OIDC (`id-token: write`)
+    # here cannot assume the crates.io Trusted Publishing identity, and pinned to
+    # GitHub-hosted `ubuntu-24.04` so Fulcio stamps `runner_environment=github-hosted`.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.admission.outputs.source }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: prepared-release-${{ needs.admission.outputs.source }}
+          path: dist/release
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: validated-release-${{ needs.admission.outputs.source }}
+          path: release-receipt
+      - name: Verify prepared artifacts match the candidate receipt
+        run: |
+          python3 scripts/ci-release.py verify dist/release
+          cmp release-receipt/release.json dist/release/release.json
+      - name: Build SLSA provenance predicate bound to verified candidate commit
+        env:
+          RELEASE_TAG: ${{ needs.admission.outputs.tag }}
+          SOURCE_SHA: ${{ needs.admission.outputs.source }}
+        run: |
+          if [ "$(git rev-parse HEAD)" != "$SOURCE_SHA" ]; then
+            echo "HEAD ($(git rev-parse HEAD)) does not match admission source ($SOURCE_SHA)" >&2
+            exit 1
+          fi
+          python3 scripts/release-provenance-predicate.py \
+            --source-sha "$SOURCE_SHA" \
+            --release-tag "$RELEASE_TAG" \
+            --output "$RUNNER_TEMP/slsa-predicate.json"
+      - name: Attest build provenance for release artifacts
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            dist/release/*.tar.gz
+            dist/release/native-runtimes.json
+            dist/release/release.json
+          predicate-type: https://slsa.dev/provenance/v1
+          predicate-path: ${{ runner.temp }}/slsa-predicate.json
+  publish:
+    needs: [admission, verify, attest]
     if: ${{ !inputs.canary }}
     environment: release
     runs-on: ${{ vars.SKIPPY_DEPOT_RUNNERS_ENABLED == 'true' && 'depot-ubuntu-24.04-4' || 'ubuntu-24.04' }}
