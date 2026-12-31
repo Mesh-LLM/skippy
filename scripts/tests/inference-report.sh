@@ -21,6 +21,8 @@ if [[ $1 == run && $2 == download ]]; then
   case $3:$7 in
     '40:inference-*-40-*') source=$FIXTURE/baseline ;;
     '42:inference-*-42-*') source=$FIXTURE/attempts ;;
+    '50:inference-*-50-*') source=$FIXTURE/partial-baseline ;;
+    '51:inference-*-51-*') source=$FIXTURE/push-baseline ;;
     *) exit 1 ;;
   esac
   [[ -n $(ls -A "$source" 2>/dev/null) ]] || { echo 'no valid artifacts found to download' >&2; exit 1; }
@@ -29,16 +31,32 @@ if [[ $1 == run && $2 == download ]]; then
   exit
 fi
 [[ $1 == api ]]
+has_paginate=false
+has_slurp=false
+for arg in "$@"; do
+  [[ $arg == --paginate ]] && has_paginate=true
+  [[ $arg == --slurp ]] && has_slurp=true
+done
+if [[ $has_slurp == true && $has_paginate != true ]]; then
+  echo '`--paginate` required when passing `--slurp`' >&2
+  exit 1
+fi
+if [[ $2 == */workflows/inference.yml/runs\?* && $has_paginate == true ]]; then
+  echo 'runs query must fetch a single page without --paginate' >&2
+  exit 1
+fi
 if [[ ${3:-} == --method ]]; then
   printf '%s %s\n' "$2" "$4" > "$FIXTURE/mutation"
   cp "$6" "$FIXTURE/posted.json"
 else
   case $2 in
     */workflows/inference.yml/runs\?*) cat "$FIXTURE/main-runs.json" ;;
-    */git/trees/1111111111111111111111111111111111111111\?*) cat "$FIXTURE/current-tree.json" ;;
-    */git/trees/2222222222222222222222222222222222222222\?*) cat "$FIXTURE/main-tree.json" ;;
+    */git/trees/1111111111111111111111111111111111111111\?*) [[ ! -f $FIXTURE/tree-fails ]] && cat "$FIXTURE/current-tree.json" || exit 1 ;;
+    */git/trees/2222222222222222222222222222222222222222\?*) [[ ! -f $FIXTURE/tree-fails ]] && cat "$FIXTURE/main-tree.json" || exit 1 ;;
     */runs/40/jobs\?filter=all\&per_page=100) cat "$FIXTURE/main-jobs.json" ;;
     */runs/42/jobs\?filter=all\&per_page=100) cat "$FIXTURE/jobs.json" ;;
+    */runs/50/jobs\?filter=all\&per_page=100) [[ -f $FIXTURE/partial-jobs.json ]] && cat "$FIXTURE/partial-jobs.json" || exit 1 ;;
+    */runs/51/jobs\?filter=all\&per_page=100) [[ -f $FIXTURE/push-jobs.json ]] && cat "$FIXTURE/push-jobs.json" || exit 1 ;;
     */comments\?*) cat "$FIXTURE/comments.json" ;;
     */pulls/52) cat "$FIXTURE/pr.json" ;;
     *) exit 1 ;;
@@ -148,12 +166,12 @@ cp "$fixture/good-receipt.json" "$receipt"
 cp "$fixture/good-rates.json" "$rates"
 jq '[{jobs: [.[] | .jobs[]]}]' "$fixture/all-jobs.json" > "$fixture/jobs.json"
 export BASELINE_SHA=2222222222222222222222222222222222222222
-jq -n --arg sha "$BASELINE_SHA" '[{workflow_runs:[
+jq -n --arg sha "$BASELINE_SHA" '{workflow_runs:[
   {id:40,run_attempt:3,head_branch:"main",head_sha:$sha,conclusion:"success",event:"workflow_dispatch",created_at:"2026-11-21"},
   {id:30,run_attempt:1,head_branch:"main",head_sha:$sha,conclusion:"success",event:"schedule",created_at:"2026-11-20"},
   {id:50,run_attempt:1,head_branch:"main",head_sha:$sha,conclusion:"failure",event:"schedule",created_at:"2026-11-22"},
   {id:60,run_attempt:1,head_branch:"main",head_sha:$sha,conclusion:"success",event:"pull_request_target",created_at:"2026-11-22"}
-]}]' > "$fixture/main-runs.json"
+]}' > "$fixture/main-runs.json"
 jq '.[0].jobs[].run_attempt=3' "$fixture/jobs.json" > "$fixture/main-success.json"
 cp "$fixture/main-success.json" "$fixture/main-jobs.json"
 jq -n '{truncated:false,tree:(["scripts/inference-execute.py", "scripts/lib/inference_checks.py",
@@ -161,7 +179,7 @@ jq -n '{truncated:false,tree:(["scripts/inference-execute.py", "scripts/lib/infe
   "scripts/lib/inference_pr_trace.py", "scripts/lib/inference_inputs.py",
   "scripts/lib/inference_ladder.py", "scripts/lib/ci_artifacts.py", "scripts/lib/ci_process.py",
   "scripts/lib/ci_smoke.py", "scripts/inference-build.py", "ci/inference.just",
-  "ci/inference-quality.json", "ci/inference-artifacts.json",
+  "ci/inference-ladder.json", "ci/inference-quality.json", "ci/inference-artifacts.json",
   "ci/inference-pr-trace.jsonl", ".gi/templates.yaml"] | map({path:.,type:"blob",sha:"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}))}' > "$fixture/current-tree.json"
 cp "$fixture/current-tree.json" "$fixture/main-tree.json"
 baseline="$fixture/baseline/inference-$row-40-3"
@@ -172,7 +190,8 @@ cp "$fixture/hardware-job.json" "$receipt"
 jq --arg sha "$BASELINE_SHA" '.repo_rev=$sha' "$receipt" > "$baseline/$row-job.json"
 jq --arg sha "$BASELINE_SHA" '.source_sha=$sha | .prefill_ms=1200 | .decode_ms=1920' "$rates" > "$baseline/$row-throughput.json"
 report
-jq -e '.body | contains("| 500.0 | +100.0% (main 250.0) | 100.0 | -50.0% (main 200.0) ⚠️ |") and contains("Advisory performance check:") and contains("Coarse PR trace sanity") and contains("| `qwen35-4b-standalone` | Unavailable | Unavailable | Unavailable | Unavailable | Unavailable | Unavailable |") and contains("/runs/40/attempts/3") and contains("commit `2222222222222222222222222222222222222222`")' "$fixture/posted.json" > /dev/null
+grep -q 'Skipping main baseline candidate run 50 (attempt 1): could not read jobs' "$fixture/stderr"
+jq -e '.body | contains("| 500.0 | +100.0% (main 250.0) | 100.0 | -50.0% (main 200.0) ⚠️ |") and contains("Advisory performance check:") and contains("Coarse PR trace sanity") and contains("| `qwen35-4b-standalone` | Unavailable | Unavailable | Unavailable | Unavailable | Unavailable | Unavailable |") and contains("/runs/40/attempts/3") and contains("commit `2222222222222222222222222222222222222222` (2026-11-21).")' "$fixture/posted.json" > /dev/null
 # A main re-run inherits legs that passed earlier: their evidence keeps attempt 1.
 inherited="$fixture/baseline/inference-$row-40-1"
 mv "$baseline" "$inherited"
@@ -264,12 +283,129 @@ report
 jq -e '.body | contains("+0.0% (main 500.0)") and contains("100.0 | +0.1% (main 100.0)")' "$fixture/posted.json" > /dev/null
 cp "$fixture/good-rates.json" "$rates"
 cp "$fixture/main-rates.json" "$baseline/$row-throughput.json"
-for changed in '.truncated=true' '.tree[0].sha="changed"' '.tree=[]'; do
+all_missing=$(jq -r '[.tree[].path] | sort | join(", ")' "$fixture/current-tree.json")
+for pair in \
+  '.truncated=true|tree truncated' \
+  '.tree[0].sha="changed"|changed: scripts/inference-execute.py' \
+  '.tree |= map(if .path == "ci/inference-ladder.json" then .sha = "changed" else . end)|changed: ci/inference-ladder.json' \
+  ".tree=[]|missing: $all_missing"; do
+  changed=${pair%|*}
+  expected_detail=${pair##*|}
   jq "$changed" "$fixture/current-tree.json" > "$fixture/main-tree.json"
   unavailable
-  jq -e '.body | contains("workload inputs changed or could not be verified")' "$fixture/posted.json" > /dev/null
+  jq -e --arg detail "$expected_detail" '.body | contains("workload inputs changed or could not be verified") and contains($detail)' "$fixture/posted.json" > /dev/null
 done
 cp "$fixture/current-tree.json" "$fixture/main-tree.json"
+touch "$fixture/tree-fails"
+unavailable
+jq -e '.body | contains("workload inputs changed or could not be verified (tree lookup failed)")' "$fixture/posted.json" > /dev/null
+rm "$fixture/tree-fails"
+
+# A failed scheduled nightly whose PR smoke legs all passed still provides the baseline,
+# even when the PR row's nightly-profile twin failed and uploaded a non-PR artifact.
+partial_dir="$fixture/partial-baseline/inference-smoke-$row-50-1"
+nightly_twin_dir="$fixture/partial-baseline/inference-$row-50-1"
+mkdir -p "$partial_dir" "$nightly_twin_dir"
+cp "$fixture/main-plan.json" "$partial_dir/plan.json"
+cp "$fixture/main-job.json" "$partial_dir/$row-job.json"
+jq '.prefill_ms=1200 | .decode_ms=1920' "$fixture/main-rates.json" > "$partial_dir/$row-throughput.json"
+jq '.profile="nightly"' "$fixture/main-plan.json" > "$nightly_twin_dir/plan.json"
+cp "$fixture/main-job.json" "$nightly_twin_dir/$row-job.json"
+jq '.prefill_ms=600 | .decode_ms=3840' "$fixture/main-rates.json" > "$nightly_twin_dir/$row-throughput.json"
+jq --arg row "$row" '.[0].jobs |= (map(.run_attempt=1 | .name=("qualification (smoke-" + (.name | ltrimstr("qualification ("))) ) + [{id:99,name:"qualification (qwen38-27b-split)",conclusion:"failure",run_attempt:1,started_at:"2026-11-22T00:00:00Z",completed_at:"2026-11-22T00:10:00Z"}, {id:98,name:("qualification (" + $row + ")"),conclusion:"failure",run_attempt:1,started_at:"2026-11-22T00:00:00Z",completed_at:"2026-11-22T00:10:00Z"}])' \
+  "$fixture/main-success.json" > "$fixture/partial-jobs.json"
+report
+jq -e '.body | contains("Latest complete PR-smoke main:") and contains("/runs/50/attempts/1") and contains("(2026-11-22; non-smoke job failed).") and contains("+100.0% (main 250.0)")' "$fixture/posted.json" > /dev/null
+# If a PR smoke leg failed (even when its nightly-profile twin succeeded), fall back to run 40.
+jq --arg row "$row" '.[0].jobs |= (map(if .name == ("qualification (smoke-" + $row + ")") then .conclusion = "failure" else . end) + [{id:100,name:("qualification (" + $row + ")"),conclusion:"success",run_attempt:1,started_at:"2026-11-22T00:00:00Z",completed_at:"2026-11-22T00:10:00Z"}])' \
+  "$fixture/partial-jobs.json" > "$fixture/partial-smoke-failed.json"
+mv "$fixture/partial-smoke-failed.json" "$fixture/partial-jobs.json"
+report
+jq -e '.body | contains("Latest successful main:") and contains("/runs/40/attempts/3")' "$fixture/posted.json" > /dev/null
+# Failed or successful workflow_dispatch nightly runs containing non-PR jobs are skipped.
+cp "$fixture/main-runs.json" "$fixture/main-runs-orig.json"
+for conclusion in failure success; do
+  jq --arg conclusion "$conclusion" '.workflow_runs |= map(if .id == 50 then .event = "workflow_dispatch" | .conclusion = $conclusion else . end)' \
+    "$fixture/main-runs-orig.json" > "$fixture/main-runs.json"
+  jq --arg conclusion "$conclusion" '.[0].jobs |= (map(.run_attempt=1) + [{id:101,name:"qualification (qwen35-08b-standalone)",conclusion:$conclusion,run_attempt:1,started_at:"2026-11-22T00:00:00Z",completed_at:"2026-11-22T00:10:00Z"}])' \
+    "$fixture/main-success.json" > "$fixture/partial-jobs.json"
+  report
+  jq -e '.body | contains("Latest successful main:") and contains("/runs/40/attempts/3")' "$fixture/posted.json" > /dev/null
+done
+# A failed push run with a failed leg or a missing PR row falls back to run 40.
+jq '.workflow_runs |= map(if .id == 50 then .event = "push" | .conclusion = "failure" else . end)' \
+  "$fixture/main-runs-orig.json" > "$fixture/main-runs.json"
+for mutate in '.[0].jobs |= (map(.run_attempt=1) | .[0].conclusion = "failure")' '.[0].jobs |= (map(.run_attempt=1) | .[1:])'; do
+  jq "$mutate" "$fixture/main-success.json" > "$fixture/partial-jobs.json"
+  report
+  jq -e '.body | contains("Latest successful main:") and contains("/runs/40/attempts/3")' "$fixture/posted.json" > /dev/null
+done
+# A successful dispatch with zero qualification jobs or a successful push with a skipped leg falls back to run 40.
+jq '.workflow_runs |= map(if .id == 50 then .event = "workflow_dispatch" | .conclusion = "success" else . end)' \
+  "$fixture/main-runs-orig.json" > "$fixture/main-runs.json"
+printf '[{"jobs":[{"id":102,"name":"plan","conclusion":"success","run_attempt":1,"started_at":"2026-11-22T00:00:00Z","completed_at":"2026-11-22T00:01:00Z"}]}]\n' > "$fixture/partial-jobs.json"
+report
+jq -e '.body | contains("Latest successful main:") and contains("/runs/40/attempts/3")' "$fixture/posted.json" > /dev/null
+jq '.workflow_runs |= map(if .id == 50 then .event = "push" | .conclusion = "success" else . end)' \
+  "$fixture/main-runs-orig.json" > "$fixture/main-runs.json"
+jq '.[0].jobs |= (map(.run_attempt=1) | .[0].conclusion = "skipped")' \
+  "$fixture/main-success.json" > "$fixture/partial-jobs.json"
+report
+jq -e '.body | contains("Latest successful main:") and contains("/runs/40/attempts/3")' "$fixture/posted.json" > /dev/null
+# A failed smoke-<row> leg on workflow_dispatch is never masked by a passing <row> twin.
+jq '.workflow_runs |= map(if .id == 50 then .event = "workflow_dispatch" | .conclusion = "failure" else . end)' \
+  "$fixture/main-runs-orig.json" > "$fixture/main-runs.json"
+jq --arg row "$row" '.[0].jobs |= (map(.run_attempt=1) + [{id:103,name:("qualification (smoke-" + $row + ")"),conclusion:"failure",run_attempt:1,started_at:"2026-11-22T00:00:00Z",completed_at:"2026-11-22T00:10:00Z"}])' \
+  "$fixture/main-success.json" > "$fixture/partial-jobs.json"
+report
+jq -e '.body | contains("Latest successful main:") and contains("/runs/40/attempts/3")' "$fixture/posted.json" > /dev/null
+# Attempt-1 success cannot mask an attempt-2 failure, while attempt-2 recovery is accepted.
+jq '.workflow_runs |= map(if .id == 50 then .event = "schedule" | .conclusion = "failure" | .run_attempt = 2 else . end)' \
+  "$fixture/main-runs-orig.json" > "$fixture/main-runs.json"
+jq --arg row "$row" '
+  .[0].jobs |= map(.name=("qualification (smoke-" + (.name | ltrimstr("qualification (")))) |
+  (.[0].jobs | map(.run_attempt=1)) as $a1 |
+  (.[0].jobs | map(.run_attempt=2 | if .name == ("qualification (smoke-" + $row + ")") then .conclusion="failure" | .started_at="2026-11-22T01:00:00Z" | .completed_at="2026-11-22T01:10:00Z" else . end)) as $a2 |
+  [{jobs: ($a1 + $a2)}]
+' "$fixture/main-success.json" > "$fixture/partial-jobs.json"
+report
+jq -e '.body | contains("Latest successful main:") and contains("/runs/40/attempts/3")' "$fixture/posted.json" > /dev/null
+cp -R "$partial_dir" "$fixture/partial-baseline/inference-smoke-$row-50-2"
+jq --arg row "$row" '
+  .[0].jobs |= map(.name=("qualification (smoke-" + (.name | ltrimstr("qualification (")))) |
+  (.[0].jobs | map(.run_attempt=1 | if .name == ("qualification (smoke-" + $row + ")") then .conclusion="failure" else . end)) as $a1 |
+  (.[0].jobs | map(.run_attempt=2 | if .name == ("qualification (smoke-" + $row + ")") then .conclusion="success" | .started_at="2026-11-22T01:00:00Z" | .completed_at="2026-11-22T01:10:00Z" else . end)) as $a2 |
+  [{jobs: ($a1 + $a2)}]
+' "$fixture/main-success.json" > "$fixture/partial-jobs.json"
+report
+jq -e '.body | contains("Latest complete PR-smoke main:") and contains("/runs/50/attempts/2") and contains("+100.0% (main 250.0)")' "$fixture/posted.json" > /dev/null
+# Cancelled, timed-out, and non-main-branch runs are ignored.
+for bad in '.conclusion="cancelled"' '.conclusion="timed_out"' '.head_branch="feature"'; do
+  jq --arg sha "$BASELINE_SHA" ".workflow_runs |= map(if .id == 50 then .event = \"push\" | $bad else . end)" \
+    "$fixture/main-runs-orig.json" > "$fixture/main-runs.json"
+  jq '.[0].jobs |= map(.run_attempt=1)' "$fixture/main-success.json" > "$fixture/partial-jobs.json"
+  report
+  jq -e '.body | contains("Latest successful main:") and contains("/runs/40/attempts/3")' "$fixture/posted.json" > /dev/null
+done
+# More than 20 newer eligible failed runs ahead of run 40 hit the 20-candidate cap.
+jq --arg sha "$BASELINE_SHA" '.workflow_runs += [range(61; 81) | {id:.,run_attempt:1,head_branch:"main",head_sha:$sha,conclusion:"failure",event:"schedule",created_at:"2026-11-23T00:00:00Z"}]' \
+  "$fixture/main-runs-orig.json" > "$fixture/main-runs.json"
+rm -f "$fixture/partial-jobs.json"
+report
+jq -e '.body | contains("no readable main baseline run") and (contains("/runs/40/") | not)' "$fixture/posted.json" > /dev/null
+# A successful main push run (from a workload-input change) is selected as the latest baseline.
+push_dir="$fixture/push-baseline/inference-$row-51-1"
+mkdir -p "$push_dir"
+cp "$fixture/main-plan.json" "$push_dir/plan.json"
+cp "$fixture/main-job.json" "$push_dir/$row-job.json"
+jq '.prefill_ms=1200 | .decode_ms=1920' "$fixture/main-rates.json" > "$push_dir/$row-throughput.json"
+jq '.[0].jobs[].run_attempt=1' "$fixture/main-success.json" > "$fixture/push-jobs.json"
+jq --arg sha "$BASELINE_SHA" '.workflow_runs += [{id:51,run_attempt:1,head_branch:"main",head_sha:$sha,conclusion:"success",event:"push",created_at:"2026-11-23T01:41:19Z"}]' \
+  "$fixture/main-runs-orig.json" > "$fixture/main-runs.json"
+report
+jq -e '.body | contains("Latest successful main:") and contains("/runs/51/attempts/1") and contains("(2026-11-23).") and contains("+100.0% (main 250.0)")' "$fixture/posted.json" > /dev/null
+mv "$fixture/main-runs-orig.json" "$fixture/main-runs.json"
+rm -rf "$fixture/partial-baseline" "$fixture/partial-jobs.json" "$fixture/push-baseline" "$fixture/push-jobs.json"
 touch "$fixture/download-fails"
 unavailable
 jq -e '.body | contains("missing, expired or unreadable")' "$fixture/posted.json" > /dev/null

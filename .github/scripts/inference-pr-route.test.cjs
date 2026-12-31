@@ -83,7 +83,7 @@ test('unfiltered protected routing gates PR hardware and preserves manual, night
   }
   const fork = { ...pr, event: { pull_request: { head: { repo: { id: 43 } } }, repository: { id: 42 } } };
   assert.equal(plans(fork, need('success', 'true'), () => true, () => false), false);
-  for (const event_name of ['schedule', 'workflow_dispatch', 'workflow_run', 'workflow_call']) {
+  for (const event_name of ['schedule', 'push', 'workflow_dispatch', 'workflow_run', 'workflow_call']) {
     assert.equal(plans({ event_name }, need('skipped', ''), () => true, () => false), true);
     assert.equal(plans({ event_name }, need('skipped', ''), () => true, () => true), false);
   }
