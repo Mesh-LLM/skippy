@@ -8,6 +8,7 @@ use tower::ServiceExt;
 mod benchmark;
 mod scheduling;
 mod split;
+mod split_replay;
 
 /// Configure a real causal GGUF with bounded CPU lanes and prefix caching.
 fn model_config() -> Result<StageConfig> {

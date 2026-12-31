@@ -16,7 +16,7 @@ pub(crate) fn generate_dflash(
     let mut session = target.create_session()?;
     let target_prefill_started = Instant::now();
     if run.prompt_tokens.len() > 1 {
-        session.prefill_chunk(&run.prompt_tokens[..run.prompt_tokens.len() - 1])?;
+        session.prefill_chunked(&run.prompt_tokens[..run.prompt_tokens.len() - 1])?;
     }
     let target_prefill_ms = elapsed_ms(target_prefill_started);
 
@@ -25,6 +25,7 @@ pub(crate) fn generate_dflash(
     let mut stats = SpecStats::default();
     let mut target_decode_ms = 0.0;
     let mut draft_decode_ms = 0.0;
+    let mut resolve_ms = 0.0;
     let mut ttft_ms = 0.0;
     let started = Instant::now();
 
@@ -73,23 +74,31 @@ pub(crate) fn generate_dflash(
                 break;
             }
         }
+        let resolve_started = Instant::now();
         if committed == inputs.len() {
             session.retire_verify_checkpoint(base, inputs.len() as u64)?;
         } else {
             session.trim_session(base + committed as u64)?;
         }
+        resolve_ms += elapsed_ms(resolve_started);
         if stopped {
             break;
         }
     }
 
+    let decode_wall_ms = elapsed_ms(started);
+    let rollback = session.verify_rollback_counts()?;
     Ok(SpecGeneration {
+        verify_windows_in_place: rollback.in_place,
+        verify_windows_checkpointed: rollback.checkpointed,
+        decode_wall_ms,
         tokens: generated,
         stats,
         target_prefill_ms,
         draft_prefill_ms: 0.0,
         target_decode_ms,
         draft_decode_ms,
+        resolve_ms,
         ttft_ms,
     })
 }

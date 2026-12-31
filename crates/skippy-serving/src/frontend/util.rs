@@ -122,12 +122,55 @@ pub(super) fn openai_backend_error(error: anyhow::Error) -> InferenceError {
 pub(super) fn openai_media_error(error: anyhow::Error) -> InferenceError {
     match error.downcast_ref::<skippy_runtime::MediaRejected>() {
         Some(rejected) => InferenceError::invalid_request(rejected.to_string()),
-        None => openai_backend_error(error),
+        None => openai_text_error(error),
     }
 }
 
+/// Maps a failure on text the request sent: the native library takes C strings,
+/// so a NUL character in that text is the client's error.
+pub(super) fn openai_text_error(error: anyhow::Error) -> InferenceError {
+    if is_nul_in_text(&error) {
+        InferenceError::invalid_request(NUL_IN_TEXT)
+    } else {
+        openai_backend_error(error)
+    }
+}
+
+pub(super) const NUL_IN_TEXT: &str = "text must not contain a NUL character (U+0000)";
+
+pub(super) fn is_nul_in_text(error: &anyhow::Error) -> bool {
+    error.downcast_ref::<std::ffi::NulError>().is_some()
+}
+
+/// Frontend I/O is stage-socket I/O, and those sockets carry read and write
+/// deadlines, so an expired deadline means the downstream stages stopped
+/// answering. The platform text for that ("Resource temporarily unavailable")
+/// says nothing useful to a caller, so name the condition instead.
 pub(super) fn openai_io_error(error: std::io::Error) -> InferenceError {
+    if matches!(
+        error.kind(),
+        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+    ) {
+        return InferenceError::backend(format!(
+            "downstream stage did not answer before its deadline ({error})"
+        ));
+    }
     InferenceError::backend(error.to_string())
+}
+
+#[cfg(test)]
+mod io_error_tests {
+    use super::openai_io_error;
+
+    #[test]
+    fn expired_stage_deadline_is_named() {
+        let error = openai_io_error(std::io::ErrorKind::WouldBlock.into());
+        assert!(
+            error
+                .to_string()
+                .contains("did not answer before its deadline")
+        );
+    }
 }
 
 #[cfg(test)]

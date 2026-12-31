@@ -1,5 +1,6 @@
 const { existsSync, readdirSync, readFileSync } = require('node:fs');
 const { join } = require('node:path');
+const { admittedPR, source } = require('./pr-fork-runs.cjs');
 
 // A qualification run is retried only when every leg that did not pass was
 // stopped by the lab rather than judged. The candidate's own failures are
@@ -88,15 +89,37 @@ async function runJobs(github, repo, run) {
   return jobs.filter(job => (job.run_attempt ?? run.run_attempt) <= run.run_attempt);
 }
 
+// The same question for an approved fork run. Its head_sha is main and another
+// PR can have the same commit, so the PR it was admitted for tells them apart.
+async function forkSuperseded(github, repo, run, jobs) {
+  const candidate = source(run);
+  const number = admittedPR(run, jobs);
+  if (!candidate || !number) return 'the run was not admitted for a fork PR';
+  const runs = await github.paginate(github.rest.actions.listWorkflowRuns, {
+    ...repo, workflow_id: run.workflow_id, created: `>=${run.created_at}`, per_page: 100 });
+  for (const other of runs.filter(other => other.id > run.id && source(other) === candidate)) {
+    const admitted = admittedPR(other, await runJobs(github, repo, other));
+    // Both runs of a PR share a concurrency group: re-running this one would
+    // cancel a replacement that is still being admitted.
+    if (admitted === number || admitted === undefined) return 'a newer run exists';
+  }
+  const { data: pull } = await github.rest.pulls.get({ ...repo, pull_number: number });
+  return pull.state === 'open' && pull.head.sha === candidate ? '' : 'the PR head moved or the PR closed';
+}
+
 // Whether a newer run or PR head has already superseded this run's source.
-async function superseded(github, repo, run) {
+async function superseded(github, repo, run, jobs) {
+  if (run.event === 'workflow_run') return forkSuperseded(github, repo, run, jobs);
   const release = run.name === 'Release';
   if (release) {
     const { data: main } = await github.rest.git.getRef({ ...repo, ref: 'heads/main' });
     if (main.object.sha !== run.head_sha) return 'protected main advanced';
   }
+  const query = run.event === 'push'
+    ? { event: 'push', branch: 'main' }
+    : { head_sha: run.head_sha };
   const { data: { workflow_runs: runs } } = await github.rest.actions.listWorkflowRuns({
-    ...repo, workflow_id: run.workflow_id, head_sha: run.head_sha, per_page: 20 });
+    ...repo, workflow_id: run.workflow_id, ...query, per_page: 20 });
   if (runs.some(other => other.id > run.id && (release || other.event === run.event))) return 'a newer run exists';
   if (run.event !== 'pull_request_target') return '';
   const { data: pulls } = await github.rest.repos.listPullRequestsAssociatedWithCommit({
@@ -109,7 +132,8 @@ async function superseded(github, repo, run) {
 async function retry({ github, context, core, directory, sleep = ms => new Promise(r => setTimeout(r, ms)) }) {
   const repo = context.repo;
   const run = context.payload.workflow_run;
-  const result = assess(await runJobs(github, repo, run), readOutcomes(directory), run.run_attempt);
+  const jobs = await runJobs(github, repo, run);
+  const result = assess(jobs, readOutcomes(directory), run.run_attempt);
   await core.summary.addHeading(`Qualification attempt ${run.run_attempt}: ${result.verdict}`)
     .addRaw(`${describe(result)}\n\n${table(result)}\n`).write();
   core.setOutput('verdict', result.verdict);
@@ -125,7 +149,7 @@ async function retry({ github, context, core, directory, sleep = ms => new Promi
     core.info('The run was already re-run; leaving it alone.');
     return result;
   }
-  const reason = await superseded(github, repo, run);
+  const reason = await superseded(github, repo, run, jobs);
   if (reason) {
     core.info(`Not retrying: ${reason}.`);
     return result;

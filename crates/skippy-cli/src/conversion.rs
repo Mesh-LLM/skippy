@@ -30,13 +30,7 @@ pub(crate) fn binary_stage_options(
     )?;
     let tuning = args.settings.tuning(args.settings.guardrail_mode()?)?;
     let (mut config, flush_origin) = args.settings.load_stage(&args.config)?;
-    let topology = match args.topology.as_ref() {
-        Some(path) => Some(
-            load_json::<StageTopology>(path)
-                .with_context(|| format!("load topology {}", path.display()))?,
-        ),
-        None => None,
-    };
+    let topology = stage_topology(&args, &config)?;
     let bind_addr = args.bind_addr.unwrap_or(config.bind_addr.parse()?);
     let openai_generation_concurrency = args
         .openai_generation_concurrency
@@ -161,6 +155,54 @@ pub(crate) fn binary_stage_options(
         receipts,
     };
     Ok((options, flush_origin))
+}
+
+/// The topology given with `--topology`, or the one that `plan-split` wrote next
+/// to the stage config. The final stage returns its predictions to stage 0. When
+/// stage 0 is not its neighbor, only the topology gives the address.
+fn stage_topology(args: &ServeBinaryArgs, config: &StageConfig) -> Result<Option<StageTopology>> {
+    let returns_past_its_neighbor = config.downstream.is_none()
+        && config
+            .upstream
+            .as_ref()
+            .is_some_and(|upstream| upstream.stage_index != 0);
+    let topology = match args.topology.as_ref() {
+        Some(path) => Some(
+            load_json::<StageTopology>(path)
+                .with_context(|| format!("load topology {}", path.display()))?,
+        ),
+        None => {
+            let path = args.config.with_file_name("topology.json");
+            match load_json::<StageTopology>(&path) {
+                // The directory may hold the topology of another plan.
+                Ok(topology) => {
+                    Some(topology).filter(|topology| topology.topology_id == config.topology_id)
+                }
+                Err(error) if returns_past_its_neighbor && path.exists() => {
+                    return Err(error.context(format!("load topology {}", path.display())));
+                }
+                Err(_) => None,
+            }
+        }
+    };
+    // The final stage takes the address from the topology when it has one, even
+    // when stage 0 is its neighbor.
+    let is_final_stage = config.downstream.is_none() && config.upstream.is_some();
+    let knows_stage_zero = match &topology {
+        Some(topology) => topology
+            .stages
+            .iter()
+            .any(|stage| stage.stage_index == 0 && !stage.endpoint.is_empty()),
+        None => !returns_past_its_neighbor,
+    };
+    if is_final_stage && !knows_stage_zero {
+        bail!(
+            "{} returns its predictions to stage 0 and needs its address: put the topology.json of this plan next to {}, or pass it with --topology. A plan without topology.json must be made again with plan-split",
+            config.stage_id,
+            args.config.display()
+        );
+    }
+    Ok(topology)
 }
 
 fn binary_frontend_defaults(
@@ -395,7 +437,9 @@ mod tests {
     use std::fs;
 
     use clap::Parser;
-    use skippy_protocol::{FlashAttentionType, LoadMode, StageConfig};
+    use skippy_protocol::{
+        FlashAttentionType, LoadMode, PeerConfig, StageConfig, StageTopologyEntry,
+    };
 
     use super::*;
     use crate::cli::{Cli, Command};
@@ -794,5 +838,121 @@ mod tests {
         } else {
             assert_eq!(options.trace.otlp_http_endpoint(), None);
         }
+    }
+
+    /// Serve the last stage of a three-stage plan from `dir`.
+    fn serve_final_stage(dir: &std::path::Path) -> Result<Option<StageTopology>> {
+        serve_stage_after(dir, 1)
+    }
+
+    /// Serve stage 2 as the final stage, with `upstream_index` as its neighbor.
+    fn serve_stage_after(
+        dir: &std::path::Path,
+        upstream_index: u32,
+    ) -> Result<Option<StageTopology>> {
+        let peer = PeerConfig {
+            stage_id: format!("stage-{upstream_index}"),
+            stage_index: upstream_index,
+            endpoint: format!("127.0.0.1:{}", 9400 + upstream_index),
+            persistent_lane_marker: false,
+        };
+        let config = StageConfig {
+            stage_id: "stage-2".to_string(),
+            stage_index: 2,
+            layer_start: 8,
+            layer_end: 12,
+            upstream: Some(peer),
+            ..stage_config()
+        };
+        let path = dir.join("stage-2.json");
+        fs::write(&path, serde_json::to_vec(&config)?)?;
+        let cli = Cli::try_parse_from([
+            "skippy",
+            "serve",
+            "--config",
+            path.to_str().expect("UTF-8 stage path"),
+            "--stage-transport",
+            "binary",
+            "--worker-only",
+        ])?;
+        binary_stage_options(binary_args(cli)).map(|(options, _)| options.topology)
+    }
+
+    fn write_topology(dir: &std::path::Path, topology_id: &str) -> StageTopology {
+        let topology = StageTopology {
+            topology_id: topology_id.to_string(),
+            model_id: "model".to_string(),
+            stages: (0..3)
+                .map(|index| StageTopologyEntry {
+                    stage_id: format!("stage-{index}"),
+                    stage_index: index,
+                    host: None,
+                    endpoint: format!("127.0.0.1:{}", 9400 + index),
+                    layer_start: index * 4,
+                    layer_end: index * 4 + 4,
+                    load_mode: LoadMode::RuntimeSlice,
+                })
+                .collect(),
+        };
+        fs::write(
+            dir.join("topology.json"),
+            serde_json::to_vec(&topology).expect("serialize topology"),
+        )
+        .expect("write topology");
+        topology
+    }
+
+    #[test]
+    fn stage_config_brings_the_topology_of_its_plan() {
+        let dir = tempfile::tempdir().expect("create temp directory");
+        let topology = write_topology(dir.path(), "topology");
+
+        assert_eq!(serve_final_stage(dir.path()).unwrap(), Some(topology));
+    }
+
+    #[test]
+    fn final_stage_that_cannot_reach_stage_zero_is_refused() {
+        let dir = tempfile::tempdir().expect("create temp directory");
+        let error = serve_final_stage(dir.path()).unwrap_err().to_string();
+        assert!(error.contains("--topology"), "{error}");
+
+        write_topology(dir.path(), "another-plan");
+        let error = serve_final_stage(dir.path()).unwrap_err().to_string();
+        assert!(error.contains("--topology"), "{error}");
+
+        fs::write(dir.path().join("topology.json"), "{").expect("write damaged topology");
+        let error = serve_final_stage(dir.path()).unwrap_err().to_string();
+        assert!(error.contains("load topology"), "{error}");
+    }
+
+    #[test]
+    fn topology_without_the_address_of_stage_zero_is_refused() {
+        let dir = tempfile::tempdir().expect("create temp directory");
+        let write = |topology: &StageTopology| {
+            fs::write(
+                dir.path().join("topology.json"),
+                serde_json::to_vec(topology).expect("serialize topology"),
+            )
+            .expect("write topology");
+        };
+
+        let mut topology = write_topology(dir.path(), "topology");
+        topology.stages[0].endpoint.clear();
+        write(&topology);
+        let error = serve_final_stage(dir.path()).unwrap_err().to_string();
+        assert!(error.contains("needs its address"), "{error}");
+
+        topology.stages.retain(|stage| stage.stage_index == 2);
+        write(&topology);
+        for upstream_index in [0, 1] {
+            let error = serve_stage_after(dir.path(), upstream_index)
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains("needs its address"), "{error}");
+        }
+
+        // Next to stage 0, the stage config alone has the address.
+        fs::remove_file(dir.path().join("topology.json")).expect("remove topology");
+        assert_eq!(serve_stage_after(dir.path(), 0).unwrap(), None);
     }
 }

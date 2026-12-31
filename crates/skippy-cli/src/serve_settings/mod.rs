@@ -558,7 +558,9 @@ fn section_order(section: &str) -> usize {
 
 fn description(name: &str) -> Option<&'static str> {
     match name {
-        "topology" => Some("Admitted topology JSON matching the prepared stage configuration"),
+        "topology" => Some(
+            "Admitted topology JSON matching the prepared stage configuration; a binary stage defaults to the topology.json next to its config",
+        ),
         "default-max-tokens" => Some(
             "Default completion ceiling when a request omits its output limit; clamped to remaining context",
         ),

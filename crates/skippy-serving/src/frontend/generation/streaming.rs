@@ -5,12 +5,13 @@ use crate::frontend::generation::GenerationCacheStats;
 use crate::frontend::generation::GenerationMetrics;
 use crate::frontend::generation::ParsedChatMessage;
 use crate::frontend::generation::PreparedGenerationPrompt;
+use crate::frontend::generation::PreparedTextPrompt;
 use crate::frontend::generation::StageOpenAiBackend;
 use crate::frontend::generation::incremental_text::suffix_delta;
 use crate::frontend::generation::tool_call_stream::ToolCallStreamState;
 use crate::frontend::generation::tool_calls_requested;
 use crate::frontend::generation::tool_calls_stream_delta;
-use crate::frontend::stop_sequences::stop_in_new_text;
+use crate::frontend::stop_sequences::{possible_stop_start, stop_in_new_text};
 use crate::frontend::tool_emulation;
 use crate::frontend::util::finish_reason_for_generation;
 use crate::frontend::util::openai_backend_error;
@@ -21,6 +22,7 @@ use serde_json::Value;
 use skippy_inference_api::CompletionChunk;
 use skippy_inference_api::FinishReason;
 use skippy_inference_api::InferenceError;
+use skippy_inference_api::InferenceRequestContext;
 use skippy_inference_api::InferenceResult;
 use skippy_inference_api::Usage;
 #[cfg(test)]
@@ -29,6 +31,7 @@ use skippy_inference_api::generation::GenerationEvent;
 use skippy_inference_api::generation::GenerationRequest;
 use skippy_runtime::StageModelReader;
 use std::collections::BTreeMap;
+use std::collections::VecDeque;
 use std::time::Instant;
 
 pub(in crate::frontend) type GenerationStream = std::pin::Pin<
@@ -37,6 +40,8 @@ pub(in crate::frontend) type GenerationStream = std::pin::Pin<
 
 pub(in crate::frontend) enum GenerationStreamEvent {
     Delta(String),
+    /// A content delta and the usage of the stream up to and including it.
+    CountedDelta(String, Usage),
     ReasoningDelta(String),
     ToolCalls(Value),
     Usage(Usage, Option<BTreeMap<String, Value>>),
@@ -250,6 +255,11 @@ pub(in crate::frontend) fn generation_event_to_inference_event(
 ) -> InferenceResult<GenerationEvent> {
     match event? {
         GenerationStreamEvent::Delta(delta) => Ok(GenerationEvent::delta(model.to_string(), delta)),
+        GenerationStreamEvent::CountedDelta(delta, usage) => Ok(GenerationEvent::delta_with_usage(
+            model.to_string(),
+            delta,
+            usage,
+        )),
         GenerationStreamEvent::ReasoningDelta(delta) => Ok(GenerationEvent {
             id: skippy_inference_api::completion_id("chatcmpl"),
             created: skippy_inference_api::now_unix_secs(),
@@ -311,7 +321,9 @@ pub(in crate::frontend) fn generation_event_to_completion_chunk(
     model: &str,
 ) -> InferenceResult<CompletionChunk> {
     match event? {
-        GenerationStreamEvent::Delta(delta) => Ok(CompletionChunk::delta(model.to_string(), delta)),
+        GenerationStreamEvent::Delta(delta) | GenerationStreamEvent::CountedDelta(delta, _) => {
+            Ok(CompletionChunk::delta(model.to_string(), delta))
+        }
         GenerationStreamEvent::ReasoningDelta(_) => {
             Ok(CompletionChunk::delta(model.to_string(), ""))
         }
@@ -325,6 +337,37 @@ pub(in crate::frontend) fn generation_event_to_completion_chunk(
             Ok(CompletionChunk::done_with_reason(model.to_string(), reason).with_receipt(receipt))
         }
     }
+}
+
+/// The prompt tokens that content deltas state in their usage, or `None` when
+/// they state no usage: the request did not ask for it, or it carries media
+/// and its prompt count is known only after its prefill.
+#[must_use]
+pub(in crate::frontend) fn stream_delta_prompt_tokens(
+    context: &InferenceRequestContext,
+    prepared: Option<&PreparedTextPrompt>,
+) -> Option<u32> {
+    prepared
+        .filter(|_| context.wants_stream_delta_usage())
+        .map(|prepared| saturating_u32(prepared.token_ids.len()))
+}
+
+/// State `usage` on the content deltas of `events`. The other events pass
+/// unchanged.
+#[must_use]
+pub(in crate::frontend) fn count_content_deltas(
+    events: Vec<GenerationStreamEvent>,
+    usage: &Usage,
+) -> Vec<GenerationStreamEvent> {
+    events
+        .into_iter()
+        .map(|event| match event {
+            GenerationStreamEvent::Delta(delta) => {
+                GenerationStreamEvent::CountedDelta(delta, usage.clone())
+            }
+            event => event,
+        })
+        .collect()
 }
 
 /// Index of the stop value that occurs earliest in `text`, as `trim_at_stop` cuts.
@@ -365,15 +408,24 @@ pub(in crate::frontend) fn emulation_generation_active(
         .unwrap_or(false)
 }
 
+/// Collects generated tokens into text and streams the text that is safe to
+/// send. `on_text_chunk` gets each piece of text and how many completion
+/// tokens stand behind all the text streamed so far, that piece included.
 pub(in crate::frontend) struct TextGenerationCollector<'a, F>
 where
-    F: FnMut(&str) -> InferenceResult<()>,
+    F: FnMut(&str, usize) -> InferenceResult<()>,
 {
     model: Option<StageModelReader>,
     stop_values: Vec<&'a str>,
     on_text_chunk: F,
     text: String,
     streamed_text_len: usize,
+    /// Completion tokens whose text begins inside the streamed text. A token
+    /// that is only partly streamed counts whole.
+    streamed_tokens: usize,
+    /// Where the text of each token after `streamed_tokens` begins, as a
+    /// byte offset into `generated_text_bytes`.
+    unstreamed_token_starts: VecDeque<usize>,
     max_stop_bytes: usize,
     /// Length of `text` already searched for stop sequences.
     stop_searched_len: usize,
@@ -396,7 +448,7 @@ where
 
 impl<'a, F> TextGenerationCollector<'a, F>
 where
-    F: FnMut(&str) -> InferenceResult<()>,
+    F: FnMut(&str, usize) -> InferenceResult<()>,
 {
     pub(in crate::frontend) fn new(
         model: StageModelReader,
@@ -427,6 +479,8 @@ where
             on_text_chunk,
             text: String::new(),
             streamed_text_len: 0,
+            streamed_tokens: 0,
+            unstreamed_token_starts: VecDeque::new(),
             max_stop_bytes,
             stop_searched_len: 0,
             generated_text_bytes: Vec::new(),
@@ -463,6 +517,16 @@ where
         self
     }
 
+    /// Speculative verify stop semantics matching [`Self::push_token`].
+    pub(in crate::frontend) fn verify_stop_contract(
+        &self,
+    ) -> crate::frontend::linear_proposal::VerifyStopContract {
+        crate::frontend::linear_proposal::VerifyStopContract {
+            stop_on_eog: !self.ignore_eos,
+            can_stop_on_non_eog: !self.stop_values.is_empty() || self.emulation_active,
+        }
+    }
+
     pub(in crate::frontend) fn push_token(&mut self, token: i32) -> InferenceResult<TokenControl> {
         let model = self
             .model
@@ -493,6 +557,8 @@ where
         }
         self.completion_tokens += 1;
         self.emitted_tokens.push(token);
+        self.unstreamed_token_starts
+            .push_back(self.generated_text_bytes.len());
         self.generated_text_bytes.extend_from_slice(piece);
         let valid_len = valid_utf8_prefix_len(&self.generated_text_bytes);
         if valid_len > 0 {
@@ -535,24 +601,27 @@ where
     }
 
     pub(in crate::frontend) fn emit_safe_delta(&mut self, flush_all: bool) -> InferenceResult<()> {
-        let mut target_len = if flush_all || self.max_stop_bytes == 0 {
+        let target_len = if flush_all {
             self.text.len()
         } else {
-            self.text
-                .len()
-                .saturating_sub(self.max_stop_bytes.saturating_sub(1))
+            possible_stop_start(&self.text, self.streamed_text_len, &self.stop_values)
         };
-        while target_len > self.streamed_text_len && !self.text.is_char_boundary(target_len) {
-            target_len -= 1;
-        }
         if target_len < self.streamed_text_len {
             self.streamed_text_len = target_len;
             return Ok(());
         }
         if target_len > self.streamed_text_len {
+            while self
+                .unstreamed_token_starts
+                .front()
+                .is_some_and(|start| *start < target_len)
+            {
+                self.unstreamed_token_starts.pop_front();
+                self.streamed_tokens += 1;
+            }
             let delta = &self.text[self.streamed_text_len..target_len];
             let emit_timer = Instant::now();
-            (self.on_text_chunk)(delta)?;
+            (self.on_text_chunk)(delta, self.streamed_tokens)?;
             self.metrics.text_emit_ms += emit_timer.elapsed().as_secs_f64() * 1000.0;
             self.streamed_text_len = target_len;
         }
@@ -671,7 +740,7 @@ mod tests {
     #[test]
     fn token_after_stop_sequence_does_not_bring_back_trimmed_text() {
         let chunks = std::cell::RefCell::new(Vec::<String>::new());
-        let mut collector = TextGenerationCollector::without_model(vec!["END"], |chunk| {
+        let mut collector = TextGenerationCollector::without_model(vec!["END"], |chunk, _| {
             chunks.borrow_mut().push(chunk.to_string());
             Ok(())
         })
@@ -692,10 +761,247 @@ mod tests {
         assert_eq!(late, TokenControl::Stop);
     }
 
+    /// Text held back for a possible stop sequence, or cut inside a character,
+    /// has not reached the caller, so its tokens are not counted yet.
+    #[test]
+    fn a_streamed_chunk_counts_only_the_tokens_behind_streamed_text() {
+        let chunks = std::cell::RefCell::new(Vec::<(String, usize)>::new());
+        let mut collector = TextGenerationCollector::without_model(vec!["END"], |chunk, tokens| {
+            chunks.borrow_mut().push((chunk.to_string(), tokens));
+            Ok(())
+        })
+        .unwrap();
+
+        // "E" may start the stop sequence: the second token is only partly out.
+        collector.push_piece(1, b"ab").unwrap();
+        collector.push_piece(2, b"cE").unwrap();
+        collector.push_piece(3, b"d").unwrap();
+        // A character cut between two tokens waits for its second half.
+        collector.push_piece(4, b"\xc3").unwrap();
+        collector.push_piece(5, b"\xa9").unwrap();
+        collector.emit_safe_delta(true).unwrap();
+
+        assert_eq!(
+            *chunks.borrow(),
+            vec![
+                ("ab".to_string(), 1),
+                ("c".to_string(), 2),
+                ("Ed".to_string(), 3),
+                ("é".to_string(), 5),
+            ]
+        );
+        assert_eq!(collector.completion_tokens, 5);
+    }
+
+    /// One token can hold several characters, and one chunk several tokens.
+    #[test]
+    fn a_chunk_that_carries_several_tokens_counts_them_all() {
+        let last = std::cell::Cell::new(0);
+        let mut collector = TextGenerationCollector::without_model(vec!["#####"], |_, tokens| {
+            last.set(tokens);
+            Ok(())
+        })
+        .unwrap();
+        for token in 0..4 {
+            collector.push_piece(token, b"#").unwrap();
+        }
+        assert_eq!(last.get(), 0, "four bytes may start the stop sequence");
+        collector.push_piece(4, b"yyyy").unwrap();
+        assert_eq!(last.get(), 5);
+    }
+
+    /// The tokens of a matched stop sequence are generated but never streamed.
+    #[test]
+    fn a_matched_stop_sequence_is_not_in_the_streamed_count() {
+        let chunks = std::cell::RefCell::new(Vec::<(String, usize)>::new());
+        let mut collector = TextGenerationCollector::without_model(vec!["END"], |chunk, tokens| {
+            chunks.borrow_mut().push((chunk.to_string(), tokens));
+            Ok(())
+        })
+        .unwrap();
+
+        collector.push_piece(1, b"abc").unwrap();
+        collector.push_piece(2, b"E").unwrap();
+        assert_eq!(collector.push_piece(3, b"ND").unwrap(), TokenControl::Stop);
+        collector.emit_safe_delta(true).unwrap();
+
+        assert_eq!(*chunks.borrow(), vec![("abc".to_string(), 1)]);
+        assert_eq!(collector.completion_tokens, 3);
+    }
+
+    #[test]
+    fn deltas_are_counted_only_when_asked_and_the_prompt_count_is_known() {
+        let prepared = PreparedTextPrompt {
+            token_ids: vec![1, 2, 3],
+            max_tokens: 8,
+        };
+        let silent = InferenceRequestContext::default();
+        let asking = InferenceRequestContext::default().with_stream_delta_usage(true);
+
+        assert_eq!(stream_delta_prompt_tokens(&silent, Some(&prepared)), None);
+        assert_eq!(
+            stream_delta_prompt_tokens(&asking, Some(&prepared)),
+            Some(3)
+        );
+        assert_eq!(stream_delta_prompt_tokens(&asking, None), None);
+    }
+
+    #[test]
+    fn only_content_deltas_state_usage() {
+        let events = count_content_deltas(
+            vec![
+                GenerationStreamEvent::ReasoningDelta("hm".to_string()),
+                GenerationStreamEvent::Delta("hi".to_string()),
+            ],
+            &Usage::new(3, 2),
+        );
+        assert!(matches!(
+            events.as_slice(),
+            [
+                GenerationStreamEvent::ReasoningDelta(_),
+                GenerationStreamEvent::CountedDelta(delta, usage),
+            ] if delta == "hi" && usage.completion_tokens == 2
+        ));
+    }
+
+    #[test]
+    fn a_counted_delta_becomes_one_event_with_text_and_usage() {
+        let event = generation_event_to_inference_event(
+            Ok(GenerationStreamEvent::CountedDelta(
+                "hi".to_string(),
+                Usage::new(3, 2),
+            )),
+            "test",
+        )
+        .unwrap();
+        assert_eq!(event.choices[0].delta.content.as_deref(), Some("hi"));
+        assert_eq!(event.usage, Some(Usage::new(3, 2)));
+    }
+
+    /// The text that each piece sends, and last the text that the end of the
+    /// output sends.
+    fn sent_by_piece(stops: &[&str], pieces: &[&[u8]]) -> Vec<String> {
+        let sent = std::cell::RefCell::new(String::new());
+        let mut collector = TextGenerationCollector::without_model(stops.to_vec(), |chunk, _| {
+            sent.borrow_mut().push_str(chunk);
+            Ok(())
+        })
+        .unwrap();
+        let mut steps = Vec::new();
+        for piece in pieces {
+            collector.push_piece(0, piece).unwrap();
+            steps.push(sent.take());
+        }
+        collector.emit_safe_delta(true).unwrap();
+        steps.push(sent.take());
+        steps
+    }
+
+    #[test]
+    fn text_that_cannot_start_a_stop_sequence_is_sent_at_once() {
+        assert_eq!(
+            sent_by_piece(&["@@@@", "\n\nUser:"], &[b"One", b" per", b" line\n", b"2"]),
+            ["One", " per", " line", "\n2", ""]
+        );
+    }
+
+    #[test]
+    fn the_start_of_a_stop_sequence_waits_for_the_text_after_it() {
+        assert_eq!(
+            sent_by_piece(&["END"], &[b"an E", b"N", b"D"]),
+            ["an ", "", "", ""]
+        );
+        assert_eq!(
+            sent_by_piece(&["END"], &[b"an E", b"N", b"x"]),
+            ["an ", "", "ENx", ""]
+        );
+        assert_eq!(sent_by_piece(&["END"], &[b"an EN"]), ["an ", "EN"]);
+    }
+
+    #[test]
+    fn a_stop_sequence_can_start_inside_another_one() {
+        let stops = ["ABCX", "BCD"];
+        assert_eq!(sent_by_piece(&stops, &[b"ABC", b"D"]), ["", "A", ""]);
+        assert_eq!(sent_by_piece(&stops, &[b"ABC", b"X"]), ["", "", ""]);
+        assert_eq!(sent_by_piece(&stops, &[b"ABC", b"E"]), ["", "ABCE", ""]);
+        // The first one is ruled out while the second one goes on.
+        assert_eq!(
+            sent_by_piece(&["ABCX", "CDE"], &[b"ABC", b"D", b"!"]),
+            ["", "AB", "CD!", ""]
+        );
+        // A sequence can also start again inside itself.
+        assert_eq!(sent_by_piece(&["AAB"], &[b"AAA", b"B"]), ["A", "", ""]);
+    }
+
+    #[test]
+    fn a_character_cut_between_pieces_can_start_a_stop_sequence() {
+        let stops = ["é!"];
+        assert_eq!(
+            sent_by_piece(&stops, &[b"a\xc3", b"\xa9", b"?"]),
+            ["a", "", "é?", ""]
+        );
+        assert_eq!(sent_by_piece(&stops, &[b"\xc3", b"\xa9!"]), ["", "", ""]);
+        // "è" begins with the same byte as "é".
+        assert_eq!(sent_by_piece(&stops, &[b"a\xc3", b"\xa8"]), ["a", "è", ""]);
+    }
+
+    /// Every text of five characters, cut into pieces in every way: what is
+    /// sent is the text before the stop sequence, once, and what waits is
+    /// always the start of one.
+    #[test]
+    fn only_the_text_before_a_stop_sequence_is_sent() {
+        let stop_sets: [&[&str]; 5] =
+            [&["ab"], &["aab", "bé"], &["aba"], &["abab", "ba"], &["éaé"]];
+        for number in 0..3_usize.pow(5) {
+            let text = (0..5)
+                .map(|at| ['a', 'b', 'é'][number / 3_usize.pow(at) % 3])
+                .collect::<String>();
+            for cuts in 0..1_usize << (text.len() - 1) {
+                for stops in stop_sets {
+                    check_sent_text(stops, text.as_bytes(), cuts);
+                }
+            }
+        }
+    }
+
+    /// Push `text`, cut after each byte whose bit is set in `cuts`.
+    fn check_sent_text(stops: &[&str], text: &[u8], cuts: usize) {
+        let sent = std::cell::RefCell::new(String::new());
+        let mut collector = TextGenerationCollector::without_model(stops.to_vec(), |chunk, _| {
+            sent.borrow_mut().push_str(chunk);
+            Ok(())
+        })
+        .unwrap();
+        let mut start = 0;
+        for end in 1..=text.len() {
+            if end < text.len() && cuts & (1 << (end - 1)) == 0 {
+                continue;
+            }
+            let control = collector.push_piece(0, &text[start..end]).unwrap();
+            start = end;
+            if control == TokenControl::Stop {
+                break;
+            }
+            let waits = collector.text.strip_prefix(&*sent.borrow()).unwrap();
+            assert!(
+                waits.is_empty() || stops.iter().any(|stop| stop.starts_with(waits)),
+                "{waits:?} waits in {:?}, cuts {cuts:b}, stops {stops:?}",
+                collector.text,
+            );
+        }
+        collector.emit_safe_delta(true).unwrap();
+        let whole = std::str::from_utf8(&text[..valid_utf8_prefix_len(&text[..start])]).unwrap();
+        assert_eq!(
+            *sent.borrow(),
+            trim_at_stop(whole, stops),
+            "{whole:?}, cuts {cuts:b}, stops {stops:?}"
+        );
+    }
+
     #[test]
     fn only_request_stop_sequences_are_reported_as_matched() {
         let mut collector =
-            TextGenerationCollector::without_model(vec!["3", "<|im_end|>"], |_| Ok(()))
+            TextGenerationCollector::without_model(vec!["3", "<|im_end|>"], |_, _| Ok(()))
                 .unwrap()
                 .with_reported_stops(1);
         assert_eq!(
@@ -705,7 +1011,7 @@ mod tests {
         assert_eq!(collector.matched_stop.as_deref(), Some("3"));
 
         let mut collector =
-            TextGenerationCollector::without_model(vec!["3", "<|im_end|>"], |_| Ok(()))
+            TextGenerationCollector::without_model(vec!["3", "<|im_end|>"], |_, _| Ok(()))
                 .unwrap()
                 .with_reported_stops(1);
         assert_eq!(
@@ -771,5 +1077,38 @@ mod tests {
             &reasoning.to_string(),
             false,
         ));
+    }
+
+    #[test]
+    fn verify_stop_contract_tracks_ignore_eos_and_non_eog_stop_sources() {
+        let collector = TextGenerationCollector::without_model(Vec::new(), |_, _| Ok(()))
+            .unwrap()
+            .with_ignore_eos(true);
+        let contract = collector.verify_stop_contract();
+        assert!(!contract.stops_on_eog());
+        assert!(contract.allows_folded_recurrent_trim());
+
+        let default_collector =
+            TextGenerationCollector::without_model(Vec::new(), |_, _| Ok(())).unwrap();
+        let default_contract = default_collector.verify_stop_contract();
+        assert!(default_contract.stops_on_eog());
+        assert!(default_contract.allows_folded_recurrent_trim());
+
+        let stop_collector =
+            TextGenerationCollector::without_model(vec!["END"], |_, _| Ok(())).unwrap();
+        assert!(stop_collector.verify_stop_contract().stops_on_eog());
+        assert!(
+            !stop_collector
+                .verify_stop_contract()
+                .allows_folded_recurrent_trim()
+        );
+
+        let emulated_collector = TextGenerationCollector::without_model(Vec::new(), |_, _| Ok(()))
+            .unwrap()
+            .with_emulation_stop(true)
+            .with_ignore_eos(true);
+        let emulated_contract = emulated_collector.verify_stop_contract();
+        assert!(!emulated_contract.stops_on_eog());
+        assert!(!emulated_contract.allows_folded_recurrent_trim());
     }
 }

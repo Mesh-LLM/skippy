@@ -10,8 +10,12 @@ skippy plan-split --model-path /models/model.gguf --model-id local-model \
   --worker 10.0.0.10:9400 --worker 10.0.0.11:9401 --output-dir split-plan
 ```
 
-Place each generated `stage-N.json` on its worker with the exact model bytes
-recorded by the plan. Start the final stage first and stage zero last:
+Place each generated `stage-N.json` on its worker, with the `topology.json` of
+the plan in the same directory and the exact model bytes recorded by the plan.
+`serve` finds `topology.json` next to the stage file; `--topology` names another
+path. With three or more stages, the final stage needs it to return predictions
+to stage zero and refuses to start without it. Start the final stage first and
+stage zero last:
 
 ```console
 skippy serve --config split-plan/stage-1.json --stage-transport binary --worker-only

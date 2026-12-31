@@ -8,7 +8,9 @@ export MACOSX_DEPLOYMENT_TARGET := if macos_target == "" { trim(read(justfile_di
 default: build
 
 import "ci/automation.just"
+import "ci/engines.just"
 import "ci/inference.just"
+import "ci/specialize.just"
 
 docs-install:
     @npm ci --prefix docs-site
@@ -135,6 +137,7 @@ deny:
 
 test: skippy-api-test
     @cargo test --workspace --no-default-features
+    @cargo test -p skippy-ffi --lib # with its default feature, the dynamic loader
 
 # Run cargo test only for crates with uncommitted or branch changes.
 [positional-arguments]
@@ -175,8 +178,8 @@ llama-prepare:
 llama-build: llama-prepare
     @scripts/build-llama.sh
 
-# CPU checkpoint, sampling-history and recurrent-retention CTest entries,
-# including the loop-model checkpoint over the file layer range.
+# CPU checkpoint, sampling-history, recurrent-retention and backend-sample-capacity
+# CTest entries, including the loop-model checkpoint over the file layer range.
 native-checkpoint-tests: llama-prepare
     #!/usr/bin/env bash
     set -euo pipefail
@@ -184,7 +187,20 @@ native-checkpoint-tests: llama-prepare
     scripts/build-llama.sh --build-only
     build_dir="$(scripts/build-llama.sh --print-build-dir)"
     ctest --test-dir "$build_dir" --output-on-failure --no-tests=error --timeout 900 \
-      -R '^skippy_(checkpoint|sampling_history|recurrent_retention)'
+      -R '^skippy_(checkpoint|sampling_history|recurrent_retention|mtmd_impl|backend_sample_capacity)'
+
+# Compose a synthetic 2-shard MTP GGUF with skippy-quantize and load it through
+# the dynamic native runtime, including malformed-metadata rejection checks.
+test-compose-mtp-native backend="cpu": llama-prepare
+    #!/usr/bin/env bash
+    set -euo pipefail
+    export LLAMA_STAGE_BACKEND="{{ backend }}" LLAMA_STAGE_LINK_MODE=dynamic SKIPPY_SPEECH_RECOGNITION=OFF
+    scripts/build-llama.sh --build-only
+    build_dir="$(scripts/build-llama.sh --print-build-dir)"
+    LD_LIBRARY_PATH="$build_dir/bin${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
+    SKIPPY_COMPOSE_MTP_NATIVE_TEST=1 \
+    SKIPPY_NATIVE_RUNTIME_BUNDLE_DIR="$build_dir/bin" \
+      cargo test --locked -p skippy-quantize --features dynamic-skippy-runtime --test compose_mtp_native_load -- --nocapture
 
 # Includes placement, released-page compaction, sampling-pool, and row-list
 # operator regressions. Accelerator qualification selects its backend explicitly.
@@ -658,7 +674,12 @@ ci-gpu-image-smoke backend arch="amd64":
       test -s /etc/skippy-ci-image-id
       test "$(id -u)" = 1001
       test "$SKIPPY_CI_BACKEND" = "{{ backend }}"
+      ldd --version | head -n 1 | grep -F "2.35"
       case "$SKIPPY_CI_BACKEND" in
+        runtime)
+          test ! -e /usr/local/cuda
+          test ! -e /opt/rocm
+          ;;
         cuda13)
           test -s /usr/local/cuda/EULA.txt
           /usr/local/cuda-13.1/bin/nvcc --version | grep -F "release 13.1,"
@@ -741,6 +762,11 @@ release-prepare-candidate tag input_dir:
 [positional-arguments]
 release-verify directory="dist/release":
     @"{{ automation_python }}" scripts/ci-release.py verify "$@"
+
+# Add each packaged engine's device qualification status to a release body.
+[positional-arguments]
+release-engine-notes directory body:
+    @"{{ automation_python }}" scripts/ci-release.py engine-notes "$@"
 
 [positional-arguments]
 release-select tag index:

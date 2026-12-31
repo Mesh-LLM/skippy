@@ -329,3 +329,84 @@ fn failed_transfer_drops_observer_without_ready_and_releases_download_lock() {
         .unwrap_err();
     assert_eq!(error.to_string(), "next acquisition reached client");
 }
+
+#[test]
+fn a_download_larger_than_the_free_disk_is_refused_before_any_request() {
+    let dir = tempfile::tempdir().unwrap();
+    // u64::MAX, not free + 1: the volume's free count moves between reads.
+    let error = ensure_download_fits("org/model@main", u64::MAX, dir.path()).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("not enough disk space to download")
+    );
+    // A needed sum of zero never consults the disk, and a small sum fits.
+    ensure_download_fits("org/model@main", 0, dir.path()).unwrap();
+    ensure_download_fits("org/model@main", 1, dir.path()).unwrap();
+}
+
+#[test]
+fn a_package_larger_than_the_free_disk_is_refused_before_any_file_download() {
+    let mut files = fixture_files();
+    // The layer block is the only manifest entry with artifact_bytes 5.
+    let manifest = String::from_utf8(files["model-package.json"].clone())
+        .unwrap()
+        .replace(
+            "\"artifact_bytes\": 5",
+            "\"artifact_bytes\": 9223372036854775807",
+        );
+    assert!(manifest != String::from_utf8(files["model-package.json"].clone()).unwrap());
+    files.insert("model-package.json".to_string(), manifest.into_bytes());
+
+    let server = PackageServer::new(files);
+    let cache = tempfile::tempdir().unwrap();
+    let acquisition = acquisition(cache.path(), &server.endpoint);
+    let error = acquisition
+        .resolve_hf_package_to_local("hf://owner/repo", 0, 1, false, false)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("not enough disk space to download owner/repo@main"),
+        "{error}"
+    );
+    let requests = server.requests.lock().unwrap().clone();
+    assert!(
+        requests
+            .iter()
+            .any(|path| path.ends_with("/resolve/main/model-package.json")),
+        "{requests:?}"
+    );
+    assert!(
+        !requests.iter().any(|path| path.contains("layer-000")
+            || path.ends_with("/resolve/main/shared/metadata.gguf")),
+        "a package file was requested before the refusal: {requests:?}"
+    );
+}
+
+fn cache_partial_blob(cache: &Path, bytes: &[u8], prefix_len: usize) {
+    let blobs = cache.join("models--owner--repo/blobs");
+    fs::create_dir_all(&blobs).unwrap();
+    let path = blobs.join(format!("{}.incomplete", sha256_hex(bytes)));
+    fs::write(path, &bytes[..prefix_len]).unwrap();
+}
+
+#[test]
+fn package_counts_the_remaining_bytes_of_a_shared_partial_file_once() {
+    let cache = tempfile::tempdir().unwrap();
+    let snapshot = cache
+        .path()
+        .join("models--owner--repo/snapshots")
+        .join(COMMIT);
+    let fixture = fixture_files();
+    let manifest = serde_json::from_slice(&fixture["model-package.json"]).unwrap();
+    cache_partial_blob(cache.path(), &fixture["shared/metadata.gguf"], 3);
+    let files = legacy_download_files(&manifest, 0, 0, true, true).unwrap();
+    let missing = files.iter().collect::<Vec<_>>();
+    assert_eq!(missing.len(), 3);
+    let api = (acquisition(cache.path(), "http://127.0.0.1").build_client)().unwrap();
+    let model = api.model("owner", "repo");
+    assert_eq!(
+        preflight::package_bytes_to_fetch(&model, &snapshot, &missing).unwrap(),
+        5
+    );
+}

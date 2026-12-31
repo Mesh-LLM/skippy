@@ -214,9 +214,16 @@ fn derive_attention_widths(meta: &mut GgufCompactMeta) {
         meta.key_length = meta.embedding_size / meta.head_count;
     }
     if meta.value_length == 0 {
+        // llama.cpp defaults both widths to n_embd / n_head. Grouped
+        // attention reduces the number of KV heads, not their width.
+        // Preserve the KV-only fallback for incomplete metadata.
         meta.value_length = meta
-            .effective_kv_head_count()
-            .and_then(|heads| meta.embedding_size.checked_div(heads))
+            .embedding_size
+            .checked_div(meta.head_count)
+            .or_else(|| {
+                meta.embedding_size
+                    .checked_div(meta.effective_kv_head_count()?)
+            })
             .unwrap_or_default();
     }
 }
@@ -428,9 +435,28 @@ mod tests {
                 assert_eq!(meta.kv_head_count, 2);
                 assert_eq!(meta.ssm_state_size, 16);
                 assert_eq!(meta.key_length, 32);
-                assert_eq!(meta.value_length, 64);
+                assert_eq!(meta.value_length, 32);
             }
         }
+    }
+
+    #[test]
+    fn grouped_attention_defaults_each_width_independently_of_the_kv_head_count() {
+        let mut fields = vec![
+            ("future.block_count", 24),
+            ("future.embedding_length", 4096),
+            ("future.attention.head_count", 32),
+            ("future.attention.head_count_kv", 8),
+        ];
+        let meta = metadata(&fields, Some(true)).unwrap();
+        assert_eq!((meta.key_length, meta.value_length), (128, 128));
+        assert_eq!(meta.v_cache_bytes_per_token_f16(), Some(24 * 8 * 128 * 2));
+        fields.push(("future.attention.key_length", 96));
+        let meta = metadata(&fields, Some(false)).unwrap();
+        assert_eq!((meta.key_length, meta.value_length), (96, 128));
+        fields.push(("future.attention.value_length", 64));
+        let meta = metadata(&fields, Some(false)).unwrap();
+        assert_eq!((meta.key_length, meta.value_length), (96, 64));
     }
 
     #[test]

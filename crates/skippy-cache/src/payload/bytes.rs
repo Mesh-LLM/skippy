@@ -96,7 +96,9 @@ impl CacheBytes {
                     .bytes
                     .read()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                (bytes.range.start == 0 && bytes.range.end == bytes.storage.len())
+                (bytes.range.start == 0
+                    && bytes.range.end == bytes.storage.len()
+                    && bytes.storage.len() as u64 == len)
                     .then(|| Arc::clone(&bytes.storage))
             }
             _ => None,
@@ -132,33 +134,61 @@ impl CacheBytes {
         self.len == 0
     }
 
-    pub fn as_cow(&self) -> Result<Cow<'_, [u8]>> {
-        match &self.repr {
-            CacheBytesRepr::Inline(bytes) => Ok(Cow::Borrowed(bytes.as_slice())),
-            CacheBytesRepr::Blocks { blocks, contiguous } => {
-                let capacity = usize::try_from(self.len)
-                    .map_err(|_| anyhow!("cache payload too large to reconstruct"))?;
-                if let Some(bytes) = contiguous {
-                    return Ok(Cow::Borrowed(bytes.as_slice()));
-                }
-                let mut out = Vec::with_capacity(capacity);
-                for block in blocks.iter() {
-                    let bytes = block
-                        .bytes
-                        .read()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    out.extend_from_slice(bytes.as_slice());
-                }
-                if out.len() as u64 != self.len {
-                    return Err(anyhow!(
-                        "cache payload reconstruction length mismatch: expected {} got {}",
-                        self.len,
-                        out.len()
-                    ));
-                }
-                Ok(Cow::Owned(out))
-            }
+    fn checked_contiguous(&self) -> Result<Option<&Arc<Vec<u8>>>> {
+        let bytes = match &self.repr {
+            CacheBytesRepr::Inline(bytes) => bytes,
+            CacheBytesRepr::Blocks {
+                contiguous: Some(bytes),
+                ..
+            } => bytes,
+            CacheBytesRepr::Blocks {
+                contiguous: None, ..
+            } => return Ok(None),
+        };
+        self.check_length(bytes.len())?;
+        Ok(Some(bytes))
+    }
+
+    fn check_length(&self, actual: usize) -> Result<()> {
+        if actual as u64 != self.len {
+            return Err(anyhow!(
+                "cache payload reconstruction length mismatch: expected {} got {actual}",
+                self.len,
+            ));
         }
+        Ok(())
+    }
+
+    pub fn as_cow(&self) -> Result<Cow<'_, [u8]>> {
+        if let Some(bytes) = self.checked_contiguous()? {
+            return Ok(Cow::Borrowed(bytes.as_slice()));
+        }
+        let CacheBytesRepr::Blocks { blocks, .. } = &self.repr else {
+            unreachable!("inline bytes are always contiguous")
+        };
+        let capacity = usize::try_from(self.len)
+            .map_err(|_| anyhow!("cache payload too large to reconstruct"))?;
+        let mut out = Vec::with_capacity(capacity);
+        for block in blocks.iter() {
+            let bytes = block
+                .bytes
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            out.extend_from_slice(bytes.as_slice());
+        }
+        self.check_length(out.len())?;
+        Ok(Cow::Owned(out))
+    }
+
+    /// Keep a contiguous view alive independently of the tier entry. Inline
+    /// and contiguous blocks share their backing allocation. Reconstruct a
+    /// fragmented view once, before it can enter a runtime work queue.
+    pub fn shared_bytes(&self) -> Result<(Arc<Vec<u8>>, CacheBytesReconstructStats)> {
+        if let Some(bytes) = self.checked_contiguous()? {
+            return Ok((Arc::clone(bytes), CacheBytesReconstructStats::default()));
+        }
+        let (bytes, stats) = self.as_cow_timed()?;
+        Ok((Arc::new(bytes.into_owned()), stats))
     }
 
     pub fn as_cow_timed(&self) -> Result<(Cow<'_, [u8]>, CacheBytesReconstructStats)> {
@@ -216,4 +246,16 @@ pub struct CacheBytesReconstructStats {
     pub reconstruct_ms: f64,
     pub reconstruct_bytes: u64,
     pub reconstruct_blocks: usize,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn inconsistent_contiguous_backing_is_rejected_by_both_readers() {
+        let bytes = CacheBytes::blocks(4, Vec::new(), Some(Arc::new(vec![1; 3])));
+        assert!(bytes.as_cow().is_err());
+        assert!(bytes.shared_bytes().is_err());
+    }
 }

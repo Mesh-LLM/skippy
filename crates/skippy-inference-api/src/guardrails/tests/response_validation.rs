@@ -365,6 +365,64 @@ async fn malformed_tool_arguments_retry_once_then_succeed() {
 }
 
 #[tokio::test]
+async fn a_retry_that_is_compacted_keeps_the_question() {
+    let backend = Arc::new(SequencedBackend::new(vec![
+        Ok(response_with_content(
+            "Qwen3-8B-Q4_K_M",
+            r#"{"name":"lookup","arguments":"bad-json"}"#,
+        )),
+        Ok(response_with_tool_calls_with_usage(
+            "Qwen3-8B-Q4_K_M",
+            json!([{"id":"call_ok","type":"function","function":{"name":"lookup","arguments":"{\"city\":\"Sydney\"}"}}]),
+            None,
+            Usage::new(7, 3),
+        )),
+    ]));
+    // The order that a server uses: each attempt goes through compaction.
+    let compacting = CompactingInferenceBackend::new(
+        backend.clone(),
+        CompactionConfig {
+            enabled: true,
+            context_limit_tokens: Some(1),
+            ..CompactionConfig::default()
+        },
+    );
+    let guarded = GuardedInferenceBackend::new(
+        Arc::new(compacting),
+        GuardrailPolicy {
+            mode: GuardrailMode::Enforce,
+            apply_to_all_models: true,
+            max_tool_retries: 1,
+            ..GuardrailPolicy::default()
+        },
+    );
+    let request: GenerationRequest = serde_json::from_value::<ChatCompletionRequest>(json!({
+        "model": "Qwen3-8B-Q4_K_M",
+        "messages": [{"role": "user", "content": "weather in Sydney"}],
+        "tools": [{"type": "function", "function": {"name": "lookup"}}],
+        "tool_choice": "auto"
+    }))
+    .unwrap()
+    .into();
+
+    guarded.chat_completion(request).await.unwrap();
+
+    let requests = backend.chat_requests.lock().unwrap();
+    assert_eq!(requests.len(), 2);
+    let retry = requests[1]
+        .messages
+        .last()
+        .expect("the retry has a message");
+    let text = crate::generation::message_content_to_text(
+        retry.content.as_ref().expect("the retry has a content"),
+    )
+    .expect("the retry has a text");
+    assert_eq!(retry.role, "user");
+    assert!(text.starts_with("Your previous reply"), "{text}");
+    assert!(text.ends_with("weather in Sydney"), "{text}");
+}
+
+#[tokio::test]
 async fn retry_exhaustion_returns_openai_error() {
     let backend = Arc::new(SequencedBackend::new(vec![
         Ok(response_with_content(
@@ -669,8 +727,8 @@ async fn structured_response_format_rewrites_to_synthetic_tool() {
     let seen = backend.seen_chat.lock().unwrap().clone().unwrap();
     assert!(seen.response_format.is_none());
     assert_eq!(
-        request.response_format,
-        Some(supported_json_schema_response_format())
+        request.response_format.as_deref(),
+        Some(&supported_json_schema_response_format())
     );
     let structured_tool = seen
         .tools

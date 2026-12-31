@@ -539,6 +539,105 @@ impl RuntimeState {
             .dflash_propose(anchor, max_tokens)
     }
 
+    pub(crate) fn dflash_execution_mode(
+        &self,
+        session_id: &str,
+    ) -> skippy_runtime::DraftExecutionMode {
+        self.sessions
+            .get(session_id)
+            .map_or(skippy_runtime::DraftExecutionMode::InBand, |lane| {
+                lane.session.dflash_execution_mode()
+            })
+    }
+
+    pub(crate) fn dflash_prepare_off_primary_propose(
+        &mut self,
+        session_id: &str,
+        anchor: i32,
+        max_drafts: usize,
+    ) -> Result<Option<skippy_runtime::OffPrimaryDraftJob>> {
+        self.active_session(session_id)?
+            .dflash_prepare_off_primary_propose(anchor, max_drafts)
+    }
+
+    pub(crate) fn dflash_prepare_off_primary_propose_at(
+        &mut self,
+        session_id: &str,
+        anchor: i32,
+        anchor_position: u64,
+        max_drafts: usize,
+    ) -> Result<Option<skippy_runtime::OffPrimaryDraftJob>> {
+        self.active_session(session_id)?
+            .dflash_prepare_off_primary_propose_at(anchor, anchor_position, max_drafts)
+    }
+
+    pub(crate) fn dflash_commit_off_primary_draft(
+        &mut self,
+        session_id: &str,
+        draft: skippy_runtime::UncommittedOffPrimaryDraft,
+    ) -> Result<(Option<skippy_runtime::OffPrimaryDraftOutput>, u64)> {
+        Ok(self
+            .active_session(session_id)?
+            .dflash_commit_off_primary_draft(draft))
+    }
+
+    pub(crate) fn dflash_abort_off_primary_draft(
+        &mut self,
+        session_id: &str,
+        draft: skippy_runtime::UncommittedOffPrimaryDraft,
+    ) {
+        if let Ok(session) = self.active_session(session_id) {
+            session.dflash_abort_off_primary_draft(draft);
+        }
+    }
+
+    pub(crate) fn dflash_reset_off_primary_state(
+        &mut self,
+        session_id: &str,
+        anchor_position: u64,
+    ) {
+        if let Ok(session) = self.active_session(session_id) {
+            session.dflash_reset_off_primary_state(anchor_position);
+        }
+    }
+
+    pub(crate) fn dflash_project_output_head_batch(
+        &self,
+        hidden: skippy_runtime::HiddenMatrixView<'_>,
+    ) -> Result<Vec<skippy_runtime::TokenId>> {
+        self.model.dflash_project_output_head_batch(hidden)
+    }
+
+    pub(crate) fn dflash_project_output_head_into(
+        &self,
+        hidden: skippy_runtime::HiddenMatrixView<'_>,
+        out_tokens: &mut [skippy_runtime::TokenId],
+    ) -> Result<()> {
+        self.model
+            .dflash_project_output_head_into(hidden, out_tokens)
+    }
+
+    pub(crate) fn dflash_off_primary_telemetry(
+        &self,
+    ) -> Option<skippy_runtime::OffPrimaryTelemetry> {
+        self.model.dflash_off_primary_telemetry()
+    }
+
+    pub(crate) fn dflash_off_primary_queue_eta(
+        &self,
+    ) -> Option<skippy_runtime::OffPrimaryQueueEta> {
+        self.dflash_off_primary_telemetry()
+            .and_then(|telemetry| telemetry.queue_eta())
+    }
+
+    /// Whether the attached DFlash draft reports its confidence in each
+    /// token it drafts. Only a DFlash2 selector scores its candidates.
+    pub(crate) fn dflash_reports_confidences(&self) -> bool {
+        self.model
+            .dflash_info()
+            .is_some_and(|info| info.variant == skippy_runtime::DFlashVariant::DFlash2)
+    }
+
     /// Whether this stage drafts DFlash blocks for a split target.
     pub(crate) fn dflash_drafts(&self) -> bool {
         #[cfg(test)]
@@ -671,6 +770,17 @@ impl RuntimeState {
     pub(crate) fn dflash_defer_next_ingest(&mut self, session_id: &str) {
         if let Ok(session) = self.session(session_id) {
             session.dflash_defer_next_ingest();
+        }
+    }
+
+    /// Sets the DFlash feature-capture mode for decode steps on an existing session.
+    pub(crate) fn dflash_set_capture_mode(
+        &mut self,
+        session_id: &str,
+        mode: skippy_runtime::DFlashCaptureMode<'_>,
+    ) {
+        if let Some(lane) = self.sessions.get_mut(session_id) {
+            lane.session.dflash_set_capture_mode(mode);
         }
     }
 
@@ -982,10 +1092,39 @@ pub(crate) fn slice_activation_frame(
     {
         bail!("activation token slice is outside the frame");
     }
-    let mut payload = Vec::new();
+    let source_parts = input.desc.parts()?;
+    let mut total_payload_bytes = 0usize;
+    for source in source_parts {
+        let rank = usize::try_from(source.rank).context("activation part rank exceeds usize")?;
+        let token_axis =
+            usize::try_from(source.token_axis).context("activation part token axis is negative")?;
+        if rank == 0 || rank > source.dimensions.len() || token_axis >= rank {
+            bail!("activation part has an invalid token axis");
+        }
+        let inner_bytes = usize::try_from(source.byte_strides[token_axis])
+            .context("activation part token stride exceeds usize")?;
+        let plane_bytes = inner_bytes
+            .checked_mul(source_tokens)
+            .context("activation part plane size overflow")?;
+        let source_bytes = usize::try_from(source.payload_bytes)
+            .context("activation part payload size exceeds usize")?;
+        if plane_bytes == 0 || !source_bytes.is_multiple_of(plane_bytes) {
+            bail!("activation part is not aligned to its token axis");
+        }
+        let slice_bytes = token_count
+            .checked_mul(inner_bytes)
+            .context("activation part slice size overflow")?;
+        let part_bytes = (source_bytes / plane_bytes)
+            .checked_mul(slice_bytes)
+            .context("activation part output size overflow")?;
+        total_payload_bytes = total_payload_bytes
+            .checked_add(part_bytes)
+            .context("activation payload size overflow")?;
+    }
+    let mut payload = Vec::with_capacity(total_payload_bytes);
     let mut parts =
         [skippy_runtime::ActivationPartDesc::default(); skippy_runtime::ACTIVATION_MAX_PARTS];
-    for (part_index, source) in input.desc.parts()?.iter().enumerate() {
+    for (part_index, source) in source_parts.iter().enumerate() {
         let rank = usize::try_from(source.rank).context("activation part rank exceeds usize")?;
         let token_axis =
             usize::try_from(source.token_axis).context("activation part token axis is negative")?;

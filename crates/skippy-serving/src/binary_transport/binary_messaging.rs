@@ -2,18 +2,21 @@ mod public_frontend;
 mod server_lifecycle;
 
 use crate::runtime_state::panic_recovery::lock_runtime;
-pub(crate) use server_lifecycle::serve_binary_stage_with_shutdown_and_boundary_observer;
-use server_lifecycle::{EmbeddedFrontendTask, wait_for_shutdown};
+use server_lifecycle::{EmbeddedFrontendTask, await_blocking_with_shutdown};
+pub(crate) use server_lifecycle::{
+    ShutdownWatch, StickyCancel, serve_binary_stage_with_shutdown_and_boundary_observer,
+};
 pub use server_lifecycle::{serve_binary_stage, serve_binary_stage_with_shutdown};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashMap},
+    future::Future,
     io::{self, Write},
     net::{TcpListener, TcpStream},
+    pin::Pin,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicUsize, Ordering},
     },
-    thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
 
@@ -21,7 +24,6 @@ use super::stage_execution::{
     binary_message_attrs, binary_message_session_id, consume_optional_client_ready_hello,
     prepare_binary_stage_connection, take_ready_downstream, warm_downstream_preconnect_enabled,
 };
-use super::wire::write_stage_message_conditioned;
 use super::{
     WireCondition,
     direct_return::{PredictionReturnHub, PredictionReturnSinks},
@@ -195,16 +197,18 @@ pub(crate) fn acquire_downstream_or_emit_connect_error(
 /// identity of the frame in flight, timed to the write window, before
 /// propagating the error. Success emits nothing here — the caller owns the
 /// success-path write span.
-pub(crate) fn write_forwarded_stage_or_emit_forward_error(
+pub(crate) fn write_forwarded_stage_view_or_emit_forward_error(
     downstream: &mut TcpStream,
-    message: &StageWireMessage,
+    message: &skippy_protocol::binary::StageMessageWriteView<'_>,
     condition: WireCondition,
     identity: BTreeMap<String, serde_json::Value>,
     downstream_config: Option<&PeerConfig>,
     telemetry: &Telemetry,
     write_start_unix_nanos: u64,
 ) -> Result<()> {
-    if let Err(error) = write_stage_message_conditioned(downstream, message, condition) {
+    if let Err(error) = crate::binary_transport::write_stage_message_view_conditioned(
+        downstream, message, condition,
+    ) {
         telemetry.emit_span(
             STAGE_BINARY_DOWNSTREAM_FORWARD_ERROR,
             downstream_forward_error_attrs(identity, downstream_config, &format!("{error:#}")),
@@ -358,45 +362,75 @@ impl ConnectionWorkerControl {
     }
 }
 
-struct ConnectionWorker {
-    control: Arc<ConnectionWorkerControl>,
-    task: JoinHandle<()>,
+#[derive(Default)]
+struct ConnectionWorkers {
+    controls: HashMap<tokio::task::Id, Arc<ConnectionWorkerControl>>,
+    tasks: tokio::task::JoinSet<()>,
 }
 
-#[derive(Default)]
-struct ConnectionWorkers(Vec<ConnectionWorker>);
-
 impl ConnectionWorkers {
-    fn push(&mut self, worker: ConnectionWorker) {
-        self.0.push(worker);
+    fn is_empty(&self) -> bool {
+        self.tasks.is_empty()
     }
 
-    fn reap_finished(&mut self) -> usize {
-        let mut panicked = 0;
-        let mut index = 0;
-        while index < self.0.len() {
-            if self.0[index].task.is_finished() {
-                let worker = self.0.swap_remove(index);
-                if worker.task.join().is_err() {
-                    // A panicked worker only fails its own connection; the
-                    // accept loop must keep serving other clients.
-                    panicked += 1;
-                }
-            } else {
-                index += 1;
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.tasks.len()
+    }
+
+    fn spawn(
+        &mut self,
+        control: Arc<ConnectionWorkerControl>,
+        task: impl FnOnce() + Send + 'static,
+    ) {
+        let id = self.tasks.spawn_blocking(task).id();
+        self.controls.insert(id, control);
+    }
+
+    async fn reap_next(&mut self) -> Option<bool> {
+        self.tasks
+            .join_next_with_id()
+            .await
+            .map(|outcome| self.finish_reaped(outcome))
+    }
+
+    fn try_reap_next(&mut self) -> Option<bool> {
+        self.tasks
+            .try_join_next_with_id()
+            .map(|outcome| self.finish_reaped(outcome))
+    }
+
+    fn finish_reaped(
+        &mut self,
+        outcome: std::result::Result<(tokio::task::Id, ()), tokio::task::JoinError>,
+    ) -> bool {
+        match outcome {
+            Ok((id, ())) => {
+                self.controls.remove(&id);
+                false
+            }
+            Err(error) => {
+                self.controls.remove(&error.id());
+                // A panicked worker only fails its own connection; the
+                // accept loop must keep serving other clients.
+                true
             }
         }
-        panicked
     }
 
-    fn shutdown(mut self) -> Result<()> {
-        for worker in &self.0 {
-            worker.control.shutdown();
+    fn request_shutdown(&self) {
+        for control in self.controls.values() {
+            control.shutdown();
         }
+    }
+
+    async fn shutdown(mut self) -> Result<()> {
+        self.request_shutdown();
         let mut panicked = false;
-        for worker in self.0.drain(..) {
-            panicked |= worker.task.join().is_err();
+        while let Some(outcome) = self.tasks.join_next_with_id().await {
+            panicked |= self.finish_reaped(outcome);
         }
+        self.controls.clear();
         if panicked {
             bail!("binary stage connection worker panicked during shutdown");
         }
@@ -404,11 +438,17 @@ impl ConnectionWorkers {
     }
 }
 
-fn finish_connection_workers(
+impl Drop for ConnectionWorkers {
+    fn drop(&mut self) {
+        self.request_shutdown();
+    }
+}
+
+async fn finish_connection_workers(
     accept_result: Result<()>,
     connection_workers: ConnectionWorkers,
 ) -> Result<()> {
-    let shutdown_result = connection_workers.shutdown();
+    let shutdown_result = connection_workers.shutdown().await;
     match (accept_result, shutdown_result) {
         (Ok(()), result) => result,
         (Err(error), Ok(())) => Err(error),
@@ -418,17 +458,113 @@ fn finish_connection_workers(
     }
 }
 
-fn run_binary_stage(
+struct PreparedBinaryStage {
+    listener: TcpListener,
+    handler: Arc<BinaryConnectionHandler>,
+    frontend_launch: public_frontend::PublicFrontendLaunch,
+    downstream_preconnector: Option<DownstreamPreconnector>,
+}
+
+struct StageShutdownGuard {
+    handler: Arc<BinaryConnectionHandler>,
+}
+
+impl Drop for StageShutdownGuard {
+    fn drop(&mut self) {
+        self.handler.prediction_return_role.shutdown();
+    }
+}
+
+async fn run_binary_stage(
     options: BinaryStageOptions,
     sessions: Option<Arc<dyn crate::stage_session::StageSessions>>,
-    shutdown: Arc<AtomicBool>,
+    shutdown: impl Future<Output = ()> + Send + 'static,
     boundary_observer: impl FnOnce(
         Option<ActivationBoundaryDesc>,
         Option<ActivationBoundaryDesc>,
         Option<crate::split_dflash::SplitDFlashAttached>,
         Option<String>,
+        crate::local_execution::LocalExecutionClock,
+    ) + Send
+    + 'static,
+) -> Result<()> {
+    tokio::pin!(shutdown);
+    let stage_shutdown_cancel = StickyCancel::new();
+    let stage_shutdown = stage_shutdown_cancel.subscribe();
+    let frontend_shutdown_cancel = StickyCancel::new();
+    let frontend_shutdown = frontend_shutdown_cancel.subscribe();
+    let prepare_handle = tokio::task::spawn_blocking(move || {
+        prepare_binary_stage(
+            options,
+            sessions,
+            stage_shutdown,
+            frontend_shutdown,
+            boundary_observer,
+        )
+    });
+    let (prepared, shutdown_fired) =
+        await_blocking_with_shutdown(prepare_handle, shutdown.as_mut(), &stage_shutdown_cancel)
+            .await
+            .context("binary stage initialization task failed")?;
+    let PreparedBinaryStage {
+        listener,
+        handler,
+        frontend_launch,
+        mut downstream_preconnector,
+    } = prepared?;
+    let _stage_guard = StageShutdownGuard {
+        handler: Arc::clone(&handler),
+    };
+    if shutdown_fired {
+        frontend_shutdown_cancel.cancel();
+        handler.prediction_return_role.shutdown();
+        if let Some(preconnector) = downstream_preconnector.take() {
+            preconnector.shutdown().await;
+        }
+        return Ok(());
+    }
+    let listener = tokio::net::TcpListener::from_std(listener)
+        .context("adopt binary stage listener into Tokio")?;
+    let mut frontend_task = public_frontend::start(frontend_launch)?;
+    let mut frontend_exit = None;
+    let stage_result = handler
+        .accept(
+            listener,
+            shutdown.as_mut(),
+            &stage_shutdown_cancel,
+            &frontend_shutdown_cancel,
+            &mut frontend_task,
+            &mut frontend_exit,
+        )
+        .await;
+    stage_shutdown_cancel.cancel();
+    frontend_shutdown_cancel.cancel();
+    handler.prediction_return_role.shutdown();
+    if let Some(preconnector) = downstream_preconnector.take() {
+        preconnector.shutdown().await;
+    }
+    stage_result?;
+    if let Some(frontend_result) = frontend_exit {
+        frontend_result?;
+    } else if let Some(frontend) = frontend_task {
+        frontend.finish().await?;
+    }
+    Ok(())
+}
+
+fn prepare_binary_stage(
+    options: BinaryStageOptions,
+    sessions: Option<Arc<dyn crate::stage_session::StageSessions>>,
+    shutdown: ShutdownWatch,
+    frontend_shutdown: ShutdownWatch,
+    boundary_observer: impl FnOnce(
+        Option<ActivationBoundaryDesc>,
+        Option<ActivationBoundaryDesc>,
+        Option<crate::split_dflash::SplitDFlashAttached>,
+        Option<String>,
+        crate::local_execution::LocalExecutionClock,
     ),
-) -> Result<Option<EmbeddedFrontendTask>> {
+) -> Result<PreparedBinaryStage> {
     options.tuning.validate()?;
     let mtp_source = options.resolved_mtp_source();
     let recurrent_rollback_tokens = options.recurrent_rollback_tokens();
@@ -455,14 +591,6 @@ fn run_binary_stage(
         split_dflash,
         receipts,
     } = options;
-    // With an OpenAI frontend, a stop request closes HTTP admission first.
-    // Keep worker connections and prediction returns alive until Axum drains.
-    let shutdown_requested = shutdown;
-    let shutdown = if openai.is_some() {
-        Arc::new(AtomicBool::new(false))
-    } else {
-        shutdown_requested.clone()
-    };
     let native_mtp_enabled = native_mtp_enabled && config.native_mtp_enabled;
     // The final stage's split DFlash draft needs the target tensors it
     // borrows loaded; the stage keeps its plain config to fall back on.
@@ -547,8 +675,7 @@ fn run_binary_stage(
     )
     .map_err(|error| anyhow!("create binary iteration scheduler: {error}"))?;
     let kv = select_binary_stage_kv(&config, &runtime, l3_manager.clone(), &telemetry)?;
-    let prediction_returns = Arc::new(PredictionReturnHub::default());
-    let prediction_return_sinks = Arc::new(PredictionReturnSinks::default());
+    let prediction_return_role = PredictionReturnRole::for_stage(&config);
     // Connections may outnumber native lanes. Reserve each logical session
     // globally before its first runtime operation, without holding the runtime
     // lock while another connection finishes and releases its lane.
@@ -562,14 +689,16 @@ fn run_binary_stage(
         output_boundary,
         split_dflash_attached,
         receipts_backend,
+        iteration_scheduler.local_execution(),
     );
-    let frontend_task = public_frontend::start(public_frontend::PublicFrontendLaunch {
+    let frontend_launch = public_frontend::PublicFrontendLaunch {
         config: config.clone(),
+        topology: topology.clone(),
         runtime: runtime.clone(),
         iteration_scheduler: iteration_scheduler.clone(),
         telemetry: telemetry.clone(),
-        prediction_returns: prediction_returns.clone(),
-        shutdown_requested: shutdown_requested.clone(),
+        prediction_returns: prediction_return_role.driver_hub(),
+        shutdown_requested: frontend_shutdown,
         openai,
         continuous_batching,
         native_mtp_enabled,
@@ -579,13 +708,20 @@ fn run_binary_stage(
         downstream_wire_condition,
         l3_manager: l3_manager.clone(),
         tuning,
-    })?;
-    let _downstream_preconnector = warm_downstream_preconnect_enabled()
+    };
+    let downstream_preconnector = match warm_downstream_preconnect_enabled()
         .then(|| {
             DownstreamPreconnector::spawn(config.clone(), warm_downstream.clone(), shutdown.clone())
         })
         .transpose()
-        .context("spawn downstream preconnector")?;
+        .context("spawn downstream preconnector")
+    {
+        Ok(preconnector) => preconnector,
+        Err(error) => {
+            prediction_return_role.shutdown();
+            return Err(error);
+        }
+    };
     tracing::info!(
         "skippy-serving listening: binary={} stage_id={} layer_range={}..{} input_activation_width={} output_activation_width={}",
         bind_addr,
@@ -596,7 +732,7 @@ fn run_binary_stage(
         output_activation_width,
     );
 
-    let handler = BinaryConnectionHandler {
+    let handler = Arc::new(BinaryConnectionHandler {
         config,
         topology,
         iteration_scheduler,
@@ -604,8 +740,7 @@ fn run_binary_stage(
         telemetry,
         warm_downstream,
         shutdown,
-        prediction_returns,
-        prediction_return_sinks,
+        prediction_return_role,
         runtime,
         session_ownership,
         sessions,
@@ -618,12 +753,13 @@ fn run_binary_stage(
         downstream_connect_timeout_secs,
         native_mtp_enabled,
         last_stage_decode_batch,
-    };
-    let mut connection_workers = ConnectionWorkers::default();
-    let accept_result = handler.accept(&listener, frontend_task.as_ref(), &mut connection_workers);
-    handler.shutdown.store(true, Ordering::SeqCst);
-    finish_connection_workers(accept_result, connection_workers)?;
-    Ok(frontend_task)
+    });
+    Ok(PreparedBinaryStage {
+        listener,
+        handler,
+        frontend_launch,
+        downstream_preconnector,
+    })
 }
 
 fn prepare_split_dflash_config(
@@ -724,7 +860,62 @@ fn prewarm_binary_stage(
     Ok(())
 }
 
-#[derive(Clone)]
+pub(crate) enum PredictionReturnRole {
+    Driver(Arc<PredictionReturnHub>),
+    Intermediate,
+    FinalStage(PredictionReturnSinks),
+}
+
+impl PredictionReturnRole {
+    #[must_use]
+    pub(crate) fn for_stage(config: &StageConfig) -> Self {
+        if config.stage_index == 0 {
+            Self::Driver(Arc::new(PredictionReturnHub::default()))
+        } else if config.downstream.is_some() {
+            Self::Intermediate
+        } else {
+            Self::FinalStage(PredictionReturnSinks::default())
+        }
+    }
+
+    #[must_use]
+    pub(crate) fn driver_hub(&self) -> Option<Arc<PredictionReturnHub>> {
+        match self {
+            Self::Driver(hub) => Some(hub.clone()),
+            Self::Intermediate | Self::FinalStage(_) => None,
+        }
+    }
+
+    #[must_use]
+    pub(crate) fn final_stage_sinks(&self) -> Option<&PredictionReturnSinks> {
+        match self {
+            Self::FinalStage(sinks) => Some(sinks),
+            Self::Driver(_) | Self::Intermediate => None,
+        }
+    }
+
+    pub(crate) fn shutdown(&self) {
+        if let Self::Driver(hub) = self {
+            hub.shutdown();
+        }
+    }
+
+    pub(crate) fn handle_prediction_return_open(
+        &self,
+        first_message: StageWireMessage,
+        upstream: TcpStream,
+    ) -> Result<()> {
+        match self {
+            Self::Driver(hub) => hub.handle_return_connection(first_message, upstream),
+            Self::Intermediate => {
+                let _ = upstream.shutdown(std::net::Shutdown::Both);
+                Ok(())
+            }
+            Self::FinalStage(sinks) => sinks.insert_opened_sink(first_message, upstream),
+        }
+    }
+}
+
 struct BinaryConnectionHandler {
     config: StageConfig,
     topology: Option<skippy_protocol::StageTopology>,
@@ -732,9 +923,8 @@ struct BinaryConnectionHandler {
     kv: Option<Arc<KvStageIntegration>>,
     telemetry: Telemetry,
     warm_downstream: Arc<Mutex<Option<TcpStream>>>,
-    shutdown: Arc<AtomicBool>,
-    prediction_returns: Arc<PredictionReturnHub>,
-    prediction_return_sinks: Arc<PredictionReturnSinks>,
+    shutdown: ShutdownWatch,
+    prediction_return_role: PredictionReturnRole,
     runtime: Arc<Mutex<crate::runtime_state::RuntimeState>>,
     session_ownership: Arc<ConnectionSessionOwnership>,
     sessions: Option<Arc<dyn crate::stage_session::StageSessions>>,
@@ -749,47 +939,112 @@ struct BinaryConnectionHandler {
     last_stage_decode_batch: Option<bool>,
 }
 
+async fn wait_embedded_frontend(frontend_task: &mut Option<EmbeddedFrontendTask>) -> Result<()> {
+    match frontend_task.as_mut() {
+        Some(frontend) => frontend.wait().await,
+        None => std::future::pending().await,
+    }
+}
+
 impl BinaryConnectionHandler {
-    fn accept(
-        &self,
-        listener: &TcpListener,
-        frontend_task: Option<&EmbeddedFrontendTask>,
+    async fn accept<F>(
+        self: &Arc<Self>,
+        listener: tokio::net::TcpListener,
+        shutdown: Pin<&mut F>,
+        stage_shutdown: &StickyCancel,
+        frontend_shutdown: &StickyCancel,
+        frontend_task: &mut Option<EmbeddedFrontendTask>,
+        frontend_exit: &mut Option<Result<()>>,
+    ) -> Result<()>
+    where
+        F: Future<Output = ()>,
+    {
+        let mut connection_workers = ConnectionWorkers::default();
+        let accept_result = self
+            .accept_loop(
+                &listener,
+                shutdown,
+                frontend_shutdown,
+                frontend_task,
+                frontend_exit,
+                &mut connection_workers,
+            )
+            .await;
+        stage_shutdown.cancel();
+        self.prediction_return_role.shutdown();
+        finish_connection_workers(accept_result, connection_workers).await
+    }
+
+    async fn accept_loop<F>(
+        self: &Arc<Self>,
+        listener: &tokio::net::TcpListener,
+        mut shutdown: Pin<&mut F>,
+        frontend_shutdown: &StickyCancel,
+        frontend_task: &mut Option<EmbeddedFrontendTask>,
+        frontend_exit: &mut Option<Result<()>>,
         connection_workers: &mut ConnectionWorkers,
-    ) -> Result<()> {
-        // Each accepted connection gets a dedicated worker thread plus a reader
+    ) -> Result<()>
+    where
+        F: Future<Output = ()>,
+    {
+        // Each accepted connection gets a dedicated worker task plus a reader
         // thread; admit them against a bounded permit so one peer cannot
         // exhaust the process. Covers the main and the prediction-return
         // connections of every in-flight request, plus headroom.
         let connection_limit = 2 * self.max_inflight.max(1) + 8;
         let mut connection_admission = ConnectionAdmission::new(connection_limit);
-        while !self.shutdown.load(Ordering::SeqCst) {
-            if frontend_task.is_some_and(EmbeddedFrontendTask::is_finished) {
-                break;
-            }
-            let live_before = connection_workers.0.len();
-            let panicked_workers = connection_workers.reap_finished();
-            connection_admission.release(live_before.saturating_sub(connection_workers.0.len()));
-            if panicked_workers > 0 {
-                self.telemetry.emit(
-                    "stage.connection_worker_panic",
-                    BTreeMap::from([
-                        ("llama_stage.failure_contained".to_string(), json!(true)),
-                        (
-                            "llama_stage.panicked_workers".to_string(),
-                            json!(panicked_workers),
-                        ),
-                    ]),
-                );
-            }
-            let (upstream, _) = match listener.accept() {
-                Ok(conn) => conn,
-                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                    thread::sleep(Duration::from_millis(50));
-                    continue;
+        let mut shutdown_forwarded = false;
+        loop {
+            tokio::select! {
+                biased;
+                () = shutdown.as_mut(), if !shutdown_forwarded => {
+                    frontend_shutdown.cancel();
+                    if frontend_task.is_some() {
+                        // With an OpenAI frontend, a stop request closes HTTP
+                        // admission first. Keep worker connections and
+                        // prediction returns alive until Axum drains.
+                        shutdown_forwarded = true;
+                    } else {
+                        return Ok(());
+                    }
                 }
-                Err(error) => return Err(error).context("accept binary stage connection"),
-            };
-            prepare_binary_stage_connection(&upstream)?;
+                result = wait_embedded_frontend(frontend_task), if frontend_task.is_some() => {
+                    *frontend_exit = Some(result);
+                    return Ok(());
+                }
+                reaped = connection_workers.reap_next(), if !connection_workers.is_empty() => {
+                    if let Some(panicked) = reaped {
+                        self.record_reaped_worker(&mut connection_admission, panicked);
+                    }
+                }
+                accepted = listener.accept() => {
+                    let (stream, _) = accepted.context("accept binary stage connection")?;
+                    self.admit_connection(
+                        stream,
+                        connection_limit,
+                        &mut connection_admission,
+                        connection_workers,
+                    )?;
+                }
+            }
+        }
+    }
+
+    fn admit_connection(
+        self: &Arc<Self>,
+        stream: tokio::net::TcpStream,
+        connection_limit: usize,
+        connection_admission: &mut ConnectionAdmission,
+        connection_workers: &mut ConnectionWorkers,
+    ) -> Result<()> {
+        let upstream = stream
+            .into_std()
+            .context("convert accepted binary stage connection to std socket")?;
+        prepare_binary_stage_connection(&upstream)?;
+        if !connection_admission.try_acquire() {
+            while let Some(panicked) = connection_workers.try_reap_next() {
+                self.record_reaped_worker(connection_admission, panicked);
+            }
             if !connection_admission.try_acquire() {
                 self.telemetry.emit(
                     "stage.connection_admission_rejected",
@@ -805,14 +1060,34 @@ impl BinaryConnectionHandler {
                     ]),
                 );
                 let _ = upstream.shutdown(std::net::Shutdown::Both);
-                continue;
+                return Ok(());
             }
-            connection_workers.push(self.spawn_connection(upstream)?);
+        }
+        if let Err(error) = self.spawn_connection(upstream, connection_workers) {
+            connection_admission.release(1);
+            return Err(error);
         }
         Ok(())
     }
 
-    fn spawn_connection(&self, upstream: TcpStream) -> Result<ConnectionWorker> {
+    fn record_reaped_worker(&self, connection_admission: &mut ConnectionAdmission, panicked: bool) {
+        connection_admission.release(1);
+        if panicked {
+            self.telemetry.emit(
+                "stage.connection_worker_panic",
+                BTreeMap::from([
+                    ("llama_stage.failure_contained".to_string(), json!(true)),
+                    ("llama_stage.panicked_workers".to_string(), json!(1)),
+                ]),
+            );
+        }
+    }
+
+    fn spawn_connection(
+        self: &Arc<Self>,
+        upstream: TcpStream,
+        connection_workers: &mut ConnectionWorkers,
+    ) -> Result<()> {
         let peer_addr = upstream.peer_addr().ok();
         tracing::debug!(
             "binary accepted connection: stage_id={} peer={peer_addr:?}",
@@ -823,8 +1098,8 @@ impl BinaryConnectionHandler {
             .track(&upstream)
             .context("track upstream binary stage connection")?;
         let task_control = worker_control.clone();
-        let handler = self.clone();
-        let task = thread::spawn(move || {
+        let handler = Arc::clone(self);
+        connection_workers.spawn(worker_control, move || {
             let result = handler
                 .run_connection(upstream, peer_addr, task_control.clone())
                 .context("binary stage connection failed");
@@ -833,10 +1108,7 @@ impl BinaryConnectionHandler {
             }
             task_control.clear();
         });
-        Ok(ConnectionWorker {
-            control: worker_control,
-            task,
-        })
+        Ok(())
     }
 
     fn run_connection(
@@ -853,8 +1125,7 @@ impl BinaryConnectionHandler {
             telemetry,
             warm_downstream,
             shutdown,
-            prediction_returns,
-            prediction_return_sinks,
+            prediction_return_role,
             runtime,
             session_ownership,
             sessions,
@@ -892,10 +1163,7 @@ impl BinaryConnectionHandler {
             return Ok(());
         };
         if first_message.kind == WireMessageKind::PredictionReturnOpen {
-            if config.stage_index == 0 {
-                return prediction_returns.handle_return_connection(first_message, upstream);
-            }
-            return prediction_return_sinks.insert_opened_sink(first_message, upstream);
+            return prediction_return_role.handle_prediction_return_open(first_message, upstream);
         }
         if first_message.kind == WireMessageKind::Receipts {
             return crate::receipts::serve_stage_connection(runtime, upstream, first_message);
@@ -939,7 +1207,7 @@ impl BinaryConnectionHandler {
             *downstream_connect_timeout_secs,
             *native_mtp_enabled,
             *last_stage_decode_batch,
-            prediction_return_sinks,
+            prediction_return_role.final_stage_sinks(),
             session_ownership.clone(),
             task_control.clone(),
             first_message,
@@ -988,7 +1256,7 @@ fn activation_width_from_graph(
 #[cfg(test)]
 mod shutdown_tests {
     use super::{
-        ConnectionAdmission, ConnectionWorker, ConnectionWorkerControl, ConnectionWorkers,
+        ConnectionAdmission, ConnectionWorkerControl, ConnectionWorkers,
         activation_width_from_graph, finish_connection_workers, wait_for_first_message,
     };
     use crate::test_activation::boundary_f32;
@@ -1120,37 +1388,31 @@ mod shutdown_tests {
         );
     }
 
-    #[test]
-    fn shutdown_closes_and_joins_an_active_connection_worker() {
+    #[tokio::test]
+    async fn shutdown_closes_and_joins_an_active_connection_worker() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
         let (mut server, _) = listener.accept().unwrap();
         let control = Arc::new(ConnectionWorkerControl::default());
         control.track(&server).unwrap();
         let task_control = control.clone();
-        let task = thread::spawn(move || {
+        let mut workers = ConnectionWorkers::default();
+        workers.spawn(control, move || {
             if let Ok(true) = task_control.wait_for_readable(&server, None) {
                 let mut byte = [0u8; 1];
                 let _ = server.read(&mut byte);
             }
             task_control.clear();
         });
-        let mut workers = ConnectionWorkers::default();
-        workers.push(ConnectionWorker { control, task });
-
-        let (cleanup_tx, cleanup_rx) = mpsc::sync_channel(1);
-        thread::spawn(move || {
-            let _ = cleanup_tx.send(workers.shutdown());
-        });
-        cleanup_rx
-            .recv_timeout(Duration::from_secs(1))
+        tokio::time::timeout(Duration::from_secs(1), workers.shutdown())
+            .await
             .expect("active worker cleanup must complete within one second")
             .unwrap();
         drop(client);
     }
 
-    #[test]
-    fn accept_error_still_closes_and_joins_active_connection_worker() {
+    #[tokio::test]
+    async fn accept_error_still_closes_and_joins_active_connection_worker() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
         let (mut server, _) = listener.accept().unwrap();
@@ -1159,7 +1421,8 @@ mod shutdown_tests {
         let task_control = control.clone();
         let finished = Arc::new(AtomicBool::new(false));
         let task_finished = finished.clone();
-        let task = thread::spawn(move || {
+        let mut workers = ConnectionWorkers::default();
+        workers.spawn(control, move || {
             if let Ok(true) = task_control.wait_for_readable(&server, None) {
                 let mut byte = [0u8; 1];
                 let _ = server.read(&mut byte);
@@ -1167,65 +1430,236 @@ mod shutdown_tests {
             task_control.clear();
             task_finished.store(true, Ordering::Release);
         });
-        let mut workers = ConnectionWorkers::default();
-        workers.push(ConnectionWorker { control, task });
 
-        let (cleanup_tx, cleanup_rx) = mpsc::sync_channel(1);
-        thread::spawn(move || {
-            let result = finish_connection_workers(Err(anyhow!("accept failed")), workers);
-            let _ = cleanup_tx.send(result);
-        });
-
-        let result = cleanup_rx
-            .recv_timeout(Duration::from_secs(1))
-            .expect("active worker cleanup must complete within one second");
+        let result = tokio::time::timeout(
+            Duration::from_secs(1),
+            finish_connection_workers(Err(anyhow!("accept failed")), workers),
+        )
+        .await
+        .expect("active worker cleanup must complete within one second");
         assert!(finished.load(Ordering::Acquire));
         let error = result.expect_err("accept failure must be returned after worker cleanup");
         assert!(format!("{error:#}").contains("accept failed"));
         drop(client);
     }
 
-    #[test]
-    fn reap_finished_contains_a_panicked_worker_and_keeps_reaping() {
+    #[tokio::test]
+    async fn dropping_connection_workers_signals_active_controls_to_exit() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (mut server, _) = listener.accept().unwrap();
         let control = Arc::new(ConnectionWorkerControl::default());
-        let task = thread::spawn(|| panic!("connection worker exploded"));
-        let deadline = Instant::now() + Duration::from_secs(1);
-        while !task.is_finished() {
-            assert!(
-                Instant::now() < deadline,
-                "panicking worker thread must finish within one second"
-            );
-            thread::sleep(Duration::from_millis(5));
-        }
+        control.track(&server).unwrap();
+        let task_control = control.clone();
+        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+        let (exited_tx, exited_rx) = tokio::sync::oneshot::channel();
         let mut workers = ConnectionWorkers::default();
-        workers.push(ConnectionWorker { control, task });
+        workers.spawn(control, move || {
+            started_tx.send(()).unwrap();
+            if let Ok(true) = task_control.wait_for_readable(&server, None) {
+                let mut byte = [0u8; 1];
+                let _ = server.read(&mut byte);
+            }
+            task_control.clear();
+            let _ = exited_tx.send(());
+        });
 
+        tokio::time::timeout(Duration::from_secs(5), started_rx)
+            .await
+            .expect("connection worker must start before dropping its pool")
+            .unwrap();
+        drop(workers);
+        tokio::time::timeout(Duration::from_secs(1), exited_rx)
+            .await
+            .expect("dropped worker pool must signal active control to exit")
+            .unwrap();
+        drop(client);
+    }
+
+    #[tokio::test]
+    async fn reap_next_contains_a_panicked_worker_and_keeps_reaping() {
+        let control = Arc::new(ConnectionWorkerControl::default());
+        let mut workers = ConnectionWorkers::default();
+        workers.spawn(control, || panic!("connection worker exploded"));
+
+        let panicked = tokio::time::timeout(Duration::from_secs(1), workers.reap_next())
+            .await
+            .expect("panicking worker must finish within one second");
         assert_eq!(
-            workers.reap_finished(),
-            1,
-            "the panicked worker must be counted, not turned into an error"
+            panicked,
+            Some(true),
+            "the panicked worker must be reported as panicked, not turned into an error"
         );
         assert!(
-            workers.0.is_empty(),
-            "the panicked worker must still be reaped"
+            workers.is_empty() && workers.controls.is_empty(),
+            "the panicked worker and its control entry must be reaped"
         );
-        assert_eq!(workers.reap_finished(), 0);
+        assert_eq!(workers.reap_next().await, None);
+    }
+
+    #[tokio::test]
+    async fn try_reap_next_leaves_running_workers_alone() {
+        let (stop_tx, stop_rx) = mpsc::sync_channel::<()>(1);
+        let control = Arc::new(ConnectionWorkerControl::default());
+        let mut workers = ConnectionWorkers::default();
+        workers.spawn(control, move || {
+            let _ = stop_rx.recv();
+        });
+
+        assert_eq!(workers.try_reap_next(), None);
+        assert_eq!(workers.len(), 1, "a running worker must not be reaped");
+        stop_tx.send(()).unwrap();
+        workers.shutdown().await.unwrap();
     }
 
     #[test]
-    fn reap_finished_leaves_running_workers_alone() {
-        let (stop_tx, stop_rx) = mpsc::sync_channel::<()>(1);
-        let control = Arc::new(ConnectionWorkerControl::default());
-        let task = thread::spawn(move || {
-            let _ = stop_rx.recv();
-        });
-        let mut workers = ConnectionWorkers::default();
-        workers.push(ConnectionWorker { control, task });
+    fn intermediate_stage_rejects_prediction_return_open_without_storing() {
+        let config = skippy_protocol::StageConfig {
+            stage_index: 1,
+            downstream: Some(skippy_protocol::PeerConfig {
+                stage_id: "stage-2".to_string(),
+                stage_index: 2,
+                endpoint: "127.0.0.1:9002".to_string(),
+                persistent_lane_marker: false,
+            }),
+            ..skippy_protocol::StageConfig::default()
+        };
+        let role = super::PredictionReturnRole::for_stage(&config);
+        assert!(role.driver_hub().is_none());
+        assert!(role.final_stage_sinks().is_none());
 
-        assert_eq!(workers.reap_finished(), 0);
-        assert_eq!(workers.0.len(), 1, "a running worker must not be reaped");
-        stop_tx.send(()).unwrap();
-        workers.shutdown().unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(1)))
+            .unwrap();
+        let (server, _) = listener.accept().unwrap();
+
+        let mut open = skippy_protocol::binary::StageWireMessage::stop_with_identity(11, 13);
+        open.kind = skippy_protocol::binary::WireMessageKind::PredictionReturnOpen;
+        open.state = skippy_protocol::binary::StageStateHeader::new(open.kind);
+
+        role.handle_prediction_return_open(open, server).unwrap();
+        assert_eq!(client.read(&mut [0_u8; 1]).unwrap(), 0);
+    }
+
+    #[test]
+    fn three_stage_return_roles_survive_over_cap_failed_requests_and_deliver_via_reverse_fallback()
+    {
+        let stage0_config = skippy_protocol::StageConfig {
+            stage_index: 0,
+            downstream: Some(skippy_protocol::PeerConfig {
+                stage_id: "stage-1".to_string(),
+                stage_index: 1,
+                endpoint: "127.0.0.1:9001".to_string(),
+                persistent_lane_marker: false,
+            }),
+            ..skippy_protocol::StageConfig::default()
+        };
+        let stage1_config = skippy_protocol::StageConfig {
+            stage_index: 1,
+            downstream: Some(skippy_protocol::PeerConfig {
+                stage_id: "stage-2".to_string(),
+                stage_index: 2,
+                endpoint: "127.0.0.1:9002".to_string(),
+                persistent_lane_marker: false,
+            }),
+            ..skippy_protocol::StageConfig::default()
+        };
+        let stage2_config = skippy_protocol::StageConfig {
+            stage_index: 2,
+            downstream: None,
+            ..skippy_protocol::StageConfig::default()
+        };
+
+        let stage0_role = super::PredictionReturnRole::for_stage(&stage0_config);
+        let stage1_role = super::PredictionReturnRole::for_stage(&stage1_config);
+        let stage2_role = super::PredictionReturnRole::for_stage(&stage2_config);
+        let hub = stage0_role.driver_hub().expect("stage 0 owns hub");
+        assert!(stage1_role.final_stage_sinks().is_none());
+        let stage2_sinks = stage2_role
+            .final_stage_sinks()
+            .expect("stage 2 owns final-stage sinks");
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let make_open = |request_id: u64, session_id: u64| {
+            let mut open = skippy_protocol::binary::StageWireMessage::stop_with_identity(
+                request_id, session_id,
+            );
+            open.kind = skippy_protocol::binary::WireMessageKind::PredictionReturnOpen;
+            open.state = skippy_protocol::binary::StageStateHeader::new(open.kind);
+            open
+        };
+
+        // 65 failed/disconnected requests speculatively targeting stage 1 must
+        // neither fill a sink table on stage 1 nor leak into stage 2.
+        for i in 1_u64..=65 {
+            let receiver = hub.register(i, i).unwrap();
+            let spec_client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+            let (spec_server, _) = listener.accept().unwrap();
+            receiver.attach_opened_stream(spec_client);
+            stage1_role
+                .handle_prediction_return_open(make_open(i, i), spec_server)
+                .unwrap();
+            drop(receiver);
+        }
+
+        // Subsequent requests on the same 3-stage pipeline still succeed via
+        // stage 2's reverse-connected return stream without stage-1 poisoning.
+        for i in 66_u64..=70 {
+            let receiver = hub.register(i, i).unwrap();
+            let spec_client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+            let (spec_server, _) = listener.accept().unwrap();
+            receiver.attach_opened_stream(spec_client);
+            stage1_role
+                .handle_prediction_return_open(make_open(i, i), spec_server)
+                .unwrap();
+
+            assert!(
+                stage2_sinks
+                    .take_wait(i, i, Duration::from_millis(1))
+                    .unwrap()
+                    .is_none()
+            );
+
+            let mut reverse_client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+            let (reverse_server, _) = listener.accept().unwrap();
+            let stage0_hub = hub.clone();
+            let reverse_open = make_open(i, i);
+            let reader = thread::spawn(move || {
+                stage0_hub
+                    .handle_return_connection(reverse_open, reverse_server)
+                    .unwrap();
+            });
+
+            let expected_token = i as i32;
+            crate::binary_transport::direct_return::send_direct_prediction_return(
+                &mut reverse_client,
+                skippy_protocol::binary::StageReply {
+                    kind: skippy_protocol::binary::WireReplyKind::PredictedToken,
+                    predicted: expected_token,
+                    predicted_tokens: vec![expected_token],
+                    log_probabilities: Vec::new(),
+                    native_mtp_draft: None,
+                    window: Default::default(),
+                    stats: Default::default(),
+                },
+            )
+            .unwrap();
+
+            let reply = receiver
+                .recv_expected_timeout(
+                    skippy_protocol::binary::WireReplyKind::PredictedToken,
+                    Duration::from_secs(1),
+                )
+                .unwrap()
+                .expect("subsequent 3-stage request must receive reply cleanly");
+            assert_eq!(reply.predicted, expected_token);
+
+            drop(receiver);
+            drop(reverse_client);
+            reader.join().unwrap();
+        }
     }
 
     /// A silent peer must not hold the first-message wait past the handshake
@@ -1331,6 +1765,8 @@ mod downstream_error_telemetry_tests {
     #[cfg(feature = "trace")]
     use crate::telemetry::{Telemetry, TelemetryLevel};
     use skippy_protocol::binary::{StageStateHeader, WireMessageKind};
+    #[cfg(feature = "trace")]
+    use std::thread;
 
     /// Create the opening stage request for binary-connection tests.
     fn first_message() -> StageWireMessage {
@@ -1514,9 +1950,9 @@ mod downstream_error_telemetry_tests {
         let (telemetry, rx) =
             Telemetry::captured(prefix_cache_test_config(), TelemetryLevel::Summary);
 
-        let result = write_forwarded_stage_or_emit_forward_error(
+        let result = write_forwarded_stage_view_or_emit_forward_error(
             &mut client,
-            &frame,
+            &frame.as_write_view(),
             WireCondition::new(0.0, None).unwrap(),
             identity,
             Some(&downstream_peer()),
@@ -1569,9 +2005,9 @@ mod downstream_error_telemetry_tests {
         let (telemetry, rx) =
             Telemetry::captured(prefix_cache_test_config(), TelemetryLevel::Summary);
 
-        let result = write_forwarded_stage_or_emit_forward_error(
+        let result = write_forwarded_stage_view_or_emit_forward_error(
             &mut client,
-            &frame,
+            &frame.as_write_view(),
             WireCondition::new(0.0, None).unwrap(),
             identity,
             Some(&downstream_peer()),

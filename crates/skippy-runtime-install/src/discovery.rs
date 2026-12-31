@@ -88,23 +88,27 @@ fn collect_local_native_runtimes(
     cache: &NativeRuntimeCache,
     include: impl Fn(&InstalledNativeRuntime) -> bool,
 ) -> Result<Vec<InstalledNativeRuntime>> {
-    let mut runtimes = Vec::new();
-    let mut seen = BTreeSet::new();
+    let mut runtimes: Vec<InstalledNativeRuntime> = Vec::new();
+    // A bundle and a cache entry can share an ID but require different CPUs.
+    // Only collapse copies that startup can use interchangeably.
+    let mut add = |runtime: InstalledNativeRuntime| {
+        if include(&runtime)
+            && !runtimes.iter().any(|other| {
+                other
+                    .manifest
+                    .runtime
+                    .same_runtime_contract(&runtime.manifest.runtime)
+            })
+        {
+            runtimes.push(runtime);
+        }
+    };
     for path in bundle_dirs {
         if let Some(runtime) = read_installed_runtime_lenient(&path) {
-            if !include(&runtime) {
-                continue;
-            }
-            let identity = (
-                runtime.release_version.clone(),
-                runtime.native_runtime_id.clone(),
-            );
-            if seen.insert(identity) {
-                runtimes.push(runtime);
-            }
+            add(runtime);
         }
     }
-    append_cache_runtimes_lenient(cache, &mut runtimes, &mut seen, &include)?;
+    append_cache_runtimes_lenient(cache, add)?;
     Ok(runtimes)
 }
 
@@ -124,9 +128,7 @@ fn discover_native_runtime_bundle_dirs_lenient(
 
 fn append_cache_runtimes_lenient(
     cache: &NativeRuntimeCache,
-    runtimes: &mut Vec<InstalledNativeRuntime>,
-    seen: &mut BTreeSet<(String, String)>,
-    include: &impl Fn(&InstalledNativeRuntime) -> bool,
+    mut add: impl FnMut(InstalledNativeRuntime),
 ) -> Result<()> {
     if !cache.root().exists() {
         return Ok(());
@@ -147,18 +149,8 @@ fn append_cache_runtimes_lenient(
             if !runtime_dir.join(NATIVE_RUNTIME_MANIFEST_FILE).exists() {
                 continue;
             }
-            let Some(runtime) = read_installed_runtime_lenient(&runtime_dir) else {
-                continue;
-            };
-            if !include(&runtime) {
-                continue;
-            }
-            let identity = (
-                runtime.release_version.clone(),
-                runtime.native_runtime_id.clone(),
-            );
-            if seen.insert(identity) {
-                runtimes.push(runtime);
+            if let Some(runtime) = read_installed_runtime_lenient(&runtime_dir) {
+                add(runtime);
             }
         }
     }
@@ -377,6 +369,7 @@ mod tests {
                     arch: "x86_64".to_string(),
                     target: None,
                     min_glibc: None,
+                    cpu_variants: Vec::new(),
                 },
                 backend: NativeRuntimeBackend::cpu(),
                 rank: 0,

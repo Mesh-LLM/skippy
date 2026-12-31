@@ -39,6 +39,14 @@ pub(in crate::frontend) struct ExactStateCheckpoint {
     pub(in crate::frontend) turn_end: bool,
 }
 
+#[derive(Clone, Copy)]
+struct ExactStateRecordRequest<'a> {
+    session_id: &'a str,
+    ids: &'a InferenceGenerationIds,
+    checkpoint_tokens: &'a [i32],
+    checkpoint: ExactStateCheckpoint,
+}
+
 /// Result of trying to record a resident checkpoint for one token boundary.
 enum ResidentCheckpointOutcome {
     Recorded(ResidentPrefixRecord),
@@ -114,7 +122,7 @@ impl StageOpenAiBackend {
             ids,
             checkpoint.decision_prefix,
             checkpoint_token_count,
-            record,
+            move |runtime| record(runtime.runtime_mut()),
         )
     }
 
@@ -180,11 +188,13 @@ impl StageOpenAiBackend {
         ids: &InferenceGenerationIds,
         decision_prefix: &'static str,
         checkpoint_token_count: u64,
-        operation: impl FnOnce(&mut RuntimeState) + Send + 'static,
+        operation: impl FnOnce(&mut crate::frontend::iteration_scheduler::GlobalRuntimeMutation<'_>)
+        + Send
+        + 'static,
     ) -> bool {
         let enqueue = self
             .iteration_scheduler
-            .execute_runtime_detached("feature-exact-state-checkpoint", operation);
+            .execute_global_mutation_detached("feature-exact-state-checkpoint", operation);
         if let Err(error) = enqueue {
             #[cfg(test)]
             super::capture_trace::log_capture_decision(
@@ -217,7 +227,6 @@ impl StageOpenAiBackend {
     /// The caller must hold the runtime lock. This check is intentionally
     /// canonical-position based: token text or a caller-supplied count cannot
     /// authorize exporting a state at a different native position.
-    #[allow(clippy::too_many_arguments)]
     pub(in crate::frontend) fn record_exact_state_at_tokens(
         &self,
         runtime: &mut RuntimeState,
@@ -226,6 +235,30 @@ impl StageOpenAiBackend {
         checkpoint_tokens: &[i32],
         checkpoint: ExactStateCheckpoint,
     ) -> bool {
+        self.record_exact_state_at_position(
+            runtime,
+            ExactStateRecordRequest {
+                session_id,
+                ids,
+                checkpoint_tokens,
+                checkpoint,
+            },
+            |runtime, session_id| runtime.canonical_session_position(session_id),
+        )
+    }
+
+    fn record_exact_state_at_position(
+        &self,
+        runtime: &mut RuntimeState,
+        request: ExactStateRecordRequest<'_>,
+        session_position: impl FnOnce(&RuntimeState, &str) -> anyhow::Result<u64>,
+    ) -> bool {
+        let ExactStateRecordRequest {
+            session_id,
+            ids,
+            checkpoint_tokens,
+            checkpoint,
+        } = request;
         let ExactStateCheckpoint {
             decision_prefix,
             write_through_l3,
@@ -241,48 +274,24 @@ impl StageOpenAiBackend {
         let Ok(checkpoint_token_count) = u64::try_from(checkpoint_tokens.len()) else {
             return false;
         };
-        if !self.checkpoint_position_matches(
+        if !self.checkpoint_position_matches_with(
             runtime,
-            session_id,
-            ids,
+            request,
             checkpoint_token_count,
-            decision_prefix,
+            session_position,
         ) {
             return false;
         }
         let base = self.local_kv_message_base(session_id, ids);
         let identity = kv.prefill_identity(&self.config, &base, 0, checkpoint_tokens);
         if kv.records_resident_prefixes() {
-            let outcome = self.record_resident_checkpoint(
+            return self.record_resident_exact_state(
+                kv,
                 runtime,
-                session_id,
-                ids,
-                &identity,
-                checkpoint_tokens,
-                decision_prefix,
-            );
-            let recorded = matches!(outcome, ResidentCheckpointOutcome::Recorded(_));
-            #[cfg(test)]
-            trace_resident_checkpoint(
-                decision_prefix,
+                request,
+                identity,
                 checkpoint_token_count,
-                &identity.namespace,
-                recorded,
             );
-            match outcome {
-                ResidentCheckpointOutcome::Recorded(record) => {
-                    offer_resident_checkpoint(
-                        kv, runtime, session_id, identity, &record, checkpoint,
-                    );
-                }
-                ResidentCheckpointOutcome::Skipped(ResidentRecordSkip::BelowMinTokens {
-                    ..
-                }) if checkpoint.turn_end => {
-                    kv.record_turn_end_below_min_tokens(checkpoint_token_count);
-                }
-                ResidentCheckpointOutcome::Skipped(_) | ResidentCheckpointOutcome::Unavailable => {}
-            }
-            return recorded;
         }
         #[cfg(test)]
         let decision_namespace = identity.namespace.clone();
@@ -426,15 +435,65 @@ impl StageOpenAiBackend {
         }
     }
 
-    fn checkpoint_position_matches(
+    fn record_resident_exact_state(
+        &self,
+        kv: &std::sync::Arc<crate::kv_integration::KvStageIntegration>,
+        runtime: &mut RuntimeState,
+        request: ExactStateRecordRequest<'_>,
+        identity: PrefillKvIdentity,
+        checkpoint_token_count: u64,
+    ) -> bool {
+        let ExactStateRecordRequest {
+            session_id,
+            ids,
+            checkpoint_tokens,
+            checkpoint,
+        } = request;
+        let outcome = self.record_resident_checkpoint(
+            runtime,
+            session_id,
+            ids,
+            &identity,
+            checkpoint_tokens,
+            checkpoint.decision_prefix,
+        );
+        let recorded = matches!(outcome, ResidentCheckpointOutcome::Recorded(_));
+        #[cfg(test)]
+        trace_resident_checkpoint(
+            checkpoint.decision_prefix,
+            checkpoint_token_count,
+            &identity.namespace,
+            recorded,
+        );
+        match outcome {
+            ResidentCheckpointOutcome::Recorded(record) => {
+                offer_resident_checkpoint(kv, runtime, session_id, identity, &record, checkpoint);
+            }
+            ResidentCheckpointOutcome::Skipped(ResidentRecordSkip::BelowMinTokens { .. })
+                if checkpoint.turn_end =>
+            {
+                kv.record_turn_end_below_min_tokens(checkpoint_token_count);
+            }
+            ResidentCheckpointOutcome::Skipped(_) | ResidentCheckpointOutcome::Unavailable => {}
+        }
+        recorded
+    }
+
+    fn checkpoint_position_matches_with(
         &self,
         runtime: &RuntimeState,
-        session_id: &str,
-        ids: &InferenceGenerationIds,
+        request: ExactStateRecordRequest<'_>,
         checkpoint_token_count: u64,
-        decision_prefix: &str,
+        session_position: impl FnOnce(&RuntimeState, &str) -> anyhow::Result<u64>,
     ) -> bool {
-        let runtime_token_count = match runtime.canonical_session_position(session_id) {
+        let ExactStateRecordRequest {
+            session_id,
+            ids,
+            checkpoint,
+            ..
+        } = request;
+        let decision_prefix = checkpoint.decision_prefix;
+        let runtime_token_count = match session_position(runtime, session_id) {
             Ok(position) => position,
             Err(error) => {
                 #[cfg(test)]
@@ -767,5 +826,201 @@ mod capture_guard_tests {
         let (_, grid_urgency) =
             write_through_l3_offer(make_identity(), &record, "post_decode_checkpoint", true);
         assert_eq!(grid_urgency, CacheCaptureUrgency::Background);
+    }
+
+    #[test]
+    fn record_exact_state_at_tokens_reports_below_min_tokens_only_on_turn_end() {
+        use super::{ExactStateCheckpoint, ExactStateKvExport, ExactStateRecordRequest};
+        use crate::frontend::iteration_scheduler::IterationScheduler;
+        use crate::frontend::tests::GenerationTokenBudget;
+        use crate::frontend::{
+            EmbeddedOpenAiRequestDefaults, GenerationConcurrencyController,
+            GenerationServiceEstimator, InferenceBackendMode, InferenceCacheHints,
+            InferenceGenerationIds, LoadedModel, StageOpenAiBackend,
+        };
+        use crate::kv_integration::{
+            KvLifecycleEvent, KvLifecycleObserver, KvStageIntegration, TurnPersistSkipReason,
+        };
+        use crate::runtime_state::RuntimeState;
+        use crate::telemetry::{Telemetry, TelemetryLevel};
+        use crate::{SpeculativeDecodeConfig, StageConfig};
+        use skippy_cache::{L3CacheManager, StoreLimits};
+        use skippy_protocol::{
+            CachePersistencePolicy, StageKvCacheCodec, StageKvCacheConfig, StageKvCacheMode,
+            TurnPersistenceTrigger,
+        };
+        use skippy_runtime::{MemoryCacheCapabilities, ModelStateKind};
+        use std::sync::Mutex;
+
+        #[derive(Default)]
+        struct RecordingObserver(Mutex<Vec<KvLifecycleEvent>>);
+
+        impl KvLifecycleObserver for RecordingObserver {
+            fn observe(&self, event: KvLifecycleEvent) {
+                self.0.lock().unwrap().push(event);
+            }
+        }
+
+        impl RecordingObserver {
+            fn turn_events(&self) -> Vec<KvLifecycleEvent> {
+                self.0
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .filter(|event| {
+                        matches!(
+                            event,
+                            KvLifecycleEvent::TurnPersistOffered { .. }
+                                | KvLifecycleEvent::TurnPersistSkipped { .. }
+                        )
+                    })
+                    .copied()
+                    .collect()
+            }
+        }
+
+        let root = tempfile::tempdir().unwrap();
+        let observer = Arc::new(RecordingObserver::default());
+        let config = StageConfig {
+            run_id: "below-min-tokens-test".to_owned(),
+            topology_id: "below-min-tokens-test".to_owned(),
+            model_id: "below-min-tokens-test".to_owned(),
+            source_model_sha256: Some("ab".repeat(32)),
+            kv_cache: Some(StageKvCacheConfig {
+                exact_max_bytes: None,
+                mode: StageKvCacheMode::LookupRecord,
+                max_entries: 512,
+                max_bytes: 0,
+                l2_max_bytes: 0,
+                l1_checkpoint_max_bytes: None,
+                codec: StageKvCacheCodec::Native,
+                min_tokens: 4,
+                shared_prefix_stride_tokens: 1,
+                shared_prefix_record_limit: 1,
+                prefill_admission: Default::default(),
+                retention: Default::default(),
+                persistence: Some(CachePersistencePolicy {
+                    turn_persistence: TurnPersistenceTrigger::TurnEnd,
+                    ..Default::default()
+                }),
+            }),
+            ..StageConfig::default()
+        };
+        let manager =
+            L3CacheManager::acquire(root.path().join("cache"), StoreLimits::new(64 << 20, 0))
+                .unwrap();
+        let kv = KvStageIntegration::from_loaded_model_with_l3_manager(
+            &config,
+            Some(ModelStateKind::Dense),
+            Some(MemoryCacheCapabilities {
+                resident: true,
+                resident_attention: true,
+                resident_checkpoint: false,
+                kv_recurrent: true,
+                full_state: true,
+            }),
+            Some(manager),
+            Some(observer.clone()),
+        )
+        .unwrap()
+        .map(Arc::new);
+
+        let runtime = Arc::new(Mutex::new(RuntimeState::new_modelless_for_test(1)));
+        let telemetry = Telemetry::new(None, 1, config.clone(), TelemetryLevel::Off);
+        let iteration_scheduler =
+            IterationScheduler::new(runtime.clone(), &config, 1, true, None, telemetry.clone())
+                .unwrap();
+        let runtime_lane_admission = runtime.lock().unwrap().lane_admission();
+        let model = LoadedModel::from_runtime(&runtime);
+        let model_id = config.model_id.clone();
+        let backend = StageOpenAiBackend {
+            runtime: runtime.clone(),
+            model,
+            runtime_lane_admission,
+            workload: Default::default(),
+            config,
+            telemetry,
+            model_id,
+            default_max_tokens: 1,
+            request_defaults: EmbeddedOpenAiRequestDefaults::default().into(),
+            thinking: None,
+            ctx_size: 4096,
+            mode: InferenceBackendMode::LocalRuntime,
+            draft: None,
+            speculative_window: 0,
+            adaptive_speculative_window: false,
+            ngram_max: 0,
+            speculative: SpeculativeDecodeConfig::default(),
+            speculation_governor: None,
+            runahead_governor: None,
+            generation_limit: Arc::new(GenerationConcurrencyController::fixed(1)),
+            generation_queue_depth: Arc::new(AtomicUsize::new(0)),
+            generation_queue_limit: 1,
+            generation_admission_timeout: std::time::Duration::from_secs(10),
+            generation_service_estimator: Arc::new(GenerationServiceEstimator::new(1)),
+            generation_session_locks: Arc::new(Mutex::new(std::collections::BTreeMap::new())),
+            generation_token_budget: Arc::new(GenerationTokenBudget::new(4096)),
+            hook_policy: None,
+            generation_receipt: None,
+            generation_lifecycle: None,
+            linear_proposal_ingress: None,
+            kv,
+            iteration_scheduler,
+            speculative_block_policy: Arc::new(Mutex::new(
+                skippy_scheduler::SpeculativeBlockPolicy::new(),
+            )),
+            decision_calibration: None,
+        };
+
+        let short_tokens = [1, 2, 3];
+        let ids = InferenceGenerationIds::new_with_trust(
+            InferenceCacheHints::default(),
+            Some("short-session"),
+            true,
+            None,
+        );
+        let mut rt = runtime.lock().unwrap();
+        let matched_position = |_: &RuntimeState, _: &str| Ok(short_tokens.len() as u64);
+
+        let recorded_non_turn_end = backend.record_exact_state_at_position(
+            &mut rt,
+            ExactStateRecordRequest {
+                session_id: "short-session",
+                ids: &ids,
+                checkpoint_tokens: &short_tokens,
+                checkpoint: ExactStateCheckpoint {
+                    decision_prefix: "chat_prefix_checkpoint",
+                    write_through_l3: true,
+                    kv_export: ExactStateKvExport::Now,
+                    turn_end: false,
+                },
+            },
+            matched_position,
+        );
+        assert!(!recorded_non_turn_end);
+        assert!(observer.turn_events().is_empty());
+
+        let recorded_turn_end = backend.record_exact_state_at_position(
+            &mut rt,
+            ExactStateRecordRequest {
+                session_id: "short-session",
+                ids: &ids,
+                checkpoint_tokens: &short_tokens,
+                checkpoint: ExactStateCheckpoint {
+                    decision_prefix: "chat_prefix_checkpoint",
+                    write_through_l3: true,
+                    kv_export: ExactStateKvExport::Now,
+                    turn_end: true,
+                },
+            },
+            matched_position,
+        );
+        assert!(!recorded_turn_end);
+        assert_eq!(
+            observer.turn_events(),
+            vec![KvLifecycleEvent::TurnPersistSkipped {
+                reason: TurnPersistSkipReason::BelowMinTokens,
+            }]
+        );
     }
 }

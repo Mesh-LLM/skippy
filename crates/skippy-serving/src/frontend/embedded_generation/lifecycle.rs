@@ -224,61 +224,47 @@ pub(super) enum DirectPredictionReturnPath {
     ReverseFallback,
 }
 
+#[must_use]
 pub(super) fn should_open_upstream_prediction_return(
+    target: crate::binary_transport::direct_return::UpstreamReturnTarget,
     native_mtp_enabled: bool,
     standalone_ngram_pipelining: bool,
 ) -> bool {
-    native_mtp_enabled || standalone_ngram_pipelining
+    target == crate::binary_transport::direct_return::UpstreamReturnTarget::DirectToFinal
+        && (native_mtp_enabled || standalone_ngram_pipelining)
 }
 
-pub(super) fn open_upstream_prediction_return(request: &EmbeddedStageZeroGeneration<'_>) -> bool {
+#[must_use]
+pub(super) fn prepare_direct_prediction_return(
+    request: &EmbeddedStageZeroGeneration<'_>,
+) -> Option<DirectPredictionReturnPath> {
+    let prediction_return = request.prediction_return.as_ref()?;
     let standalone_ngram_pipelining = !request.native_mtp_enabled
         && request.speculative.ngram.is_some()
         && request.draft.is_none()
         && request.speculative.verify_window.pipeline_depth > 1;
     if !should_open_upstream_prediction_return(
+        request.upstream_return_target,
         request.native_mtp_enabled,
         standalone_ngram_pipelining,
     ) {
-        return false;
+        return Some(DirectPredictionReturnPath::ReverseFallback);
     }
-    let Some(prediction_return) = request.prediction_return.as_ref() else {
-        return false;
-    };
     match crate::binary_transport::direct_return::open_downstream_prediction_return_stream(
         request.config,
         request.ids.request_id,
         request.ids.session_id,
     ) {
-        Ok(stream) => {
-            prediction_return.attach_opened_stream(stream);
-            true
-        }
+        Ok(stream) => Some(if prediction_return.attach_opened_stream(stream) {
+            DirectPredictionReturnPath::UpstreamOpened
+        } else {
+            DirectPredictionReturnPath::ReverseFallback
+        }),
         Err(error) => {
             tracing::warn!("direct prediction return upstream-opened sink unavailable: {error:#}");
-            false
+            Some(DirectPredictionReturnPath::ReverseFallback)
         }
     }
-}
-
-pub(super) fn direct_prediction_return_path(
-    verify_windows_enabled: bool,
-    receiver_registered: bool,
-    upstream_opened: bool,
-) -> InferenceResult<Option<DirectPredictionReturnPath>> {
-    if !verify_windows_enabled {
-        return Ok(None);
-    }
-    if !receiver_registered {
-        return Err(InferenceError::backend(
-            "native MTP verify windows require direct prediction return",
-        ));
-    }
-    Ok(Some(if upstream_opened {
-        DirectPredictionReturnPath::UpstreamOpened
-    } else {
-        DirectPredictionReturnPath::ReverseFallback
-    }))
 }
 
 pub(super) fn queued_active_tokens(windows: &VecDeque<PipelinedCompositeWindow>) -> usize {
@@ -430,6 +416,7 @@ impl StageOpenAiBackend {
                 hook_runtime: request.hook_runtime,
                 cancellation: request.cancellation,
                 ids: request.ids,
+                stop_contract: request.stop_contract,
             },
             on_token,
         )
@@ -532,9 +519,10 @@ impl StageOpenAiBackend {
         lane_pool: &Arc<PersistentStageLanePool>,
         mut lane: PersistentStageLane,
         result: &InferenceResult<()>,
+        progress: super::GenerationProgress,
         session_key: &str,
     ) -> InferenceResult<()> {
-        if result.is_err() {
+        if result.is_err() || progress.cancelled {
             // The generation error may be the downstream peer disappearing.
             // A graceful Stop/ACK exchange would then turn the bounded decode
             // failure into an unbounded teardown wait. Retire the suspect lane
@@ -543,7 +531,11 @@ impl StageOpenAiBackend {
             // connection handler can reclaim the request's execution session
             // before the replacement admits another request on a one-lane
             // stage.
-            self.drop_embedded_runtime_session(request, session_key, SessionEnd::Failed);
+            self.drop_embedded_runtime_session(
+                request,
+                session_key,
+                SessionEnd::for_retired_lane(progress, result),
+            );
             let lane_id = lane.id;
             drop(lane);
             // The request's error is returned once this does: replace the
@@ -570,28 +562,33 @@ impl StageOpenAiBackend {
             return Ok(());
         }
 
-        let stop_result = stop_lane_session(
-            &mut lane.stream,
-            &stop_message(
-                request.ids.request_id,
-                request.ids.session_id,
-                request.ids.request_class(),
-            ),
-            false,
+        let stop_msg = stop_message(
+            request.ids.request_id,
+            request.ids.session_id,
+            request.ids.request_class(),
         );
+        let stop_result = write_stage_message(&mut lane.stream, &stop_msg)
+            .map_err(openai_io_error)
+            .and_then(|()| {
+                crate::frontend::embedded_execution::receive_embedded_stage_reply(
+                    &mut lane.stream,
+                    None,
+                    WireReplyKind::Ack,
+                    request.cancellation,
+                )
+                .map(|_| ())
+            });
         self.drop_embedded_runtime_session(request, session_key, SessionEnd::Completed);
 
         let lane_id = lane.id;
-        let stop_result = stop_result.map_err(openai_io_error);
         match &stop_result {
-            Ok(_) => lane_pool.return_lane(lane),
+            Ok(()) => lane_pool.return_lane(lane),
             Err(_) => {
                 drop(lane);
-                lane_pool.replace_lane(lane_id);
+                lane_pool.replace_lane_in_background(lane_id);
             }
         }
-        stop_result?;
-        Ok(())
+        stop_result
     }
 
     fn drop_embedded_runtime_session(
@@ -658,6 +655,54 @@ enum SessionEnd {
     Completed,
     /// The request or its downstream failed; the session is suspect.
     Failed,
+}
+
+impl SessionEnd {
+    fn for_retired_lane(progress: super::GenerationProgress, result: &InferenceResult<()>) -> Self {
+        // The peer's stream may contain an unread reply. A completed local
+        // prompt is still exportable if the client alone ended the decode.
+        if progress.prefill_completed
+            && ((progress.cancelled && result.is_ok()) || super::is_cancelled_error(result))
+        {
+            Self::Completed
+        } else {
+            Self::Failed
+        }
+    }
+}
+
+#[test]
+fn only_client_cancellation_after_prefill_preserves_the_local_export() {
+    use super::GenerationProgress;
+    for prefill_completed in [false, true] {
+        let progress = |cancelled| GenerationProgress {
+            prefill_completed,
+            cancelled,
+        };
+        let expected = if prefill_completed {
+            SessionEnd::Completed
+        } else {
+            SessionEnd::Failed
+        };
+        assert_eq!(
+            SessionEnd::for_retired_lane(progress(true), &Ok(())),
+            expected
+        );
+        assert_eq!(
+            SessionEnd::for_retired_lane(
+                progress(false),
+                &Err(InferenceError::cancelled("client left"))
+            ),
+            expected
+        );
+        assert_eq!(
+            SessionEnd::for_retired_lane(
+                progress(true),
+                &Err(InferenceError::backend("stage failed"))
+            ),
+            SessionEnd::Failed
+        );
+    }
 }
 
 pub(super) fn decode_uses_context_sideband(
@@ -772,23 +817,29 @@ mod tests {
     }
 
     #[test]
-    fn direct_return_falls_back_only_with_a_registered_receiver() {
-        assert_eq!(
-            direct_prediction_return_path(true, true, false).unwrap(),
-            Some(DirectPredictionReturnPath::ReverseFallback)
-        );
-        assert!(direct_prediction_return_path(true, false, false).is_err());
-        assert_eq!(
-            direct_prediction_return_path(false, false, false).unwrap(),
-            None
-        );
-    }
+    fn direct_return_opens_for_native_mtp_or_pipelined_ngram_only_when_targeting_final_stage() {
+        use crate::binary_transport::direct_return::UpstreamReturnTarget;
 
-    #[test]
-    fn direct_return_opens_for_native_mtp_or_pipelined_ngram() {
-        assert!(!should_open_upstream_prediction_return(false, false));
-        assert!(should_open_upstream_prediction_return(true, false));
-        assert!(should_open_upstream_prediction_return(false, true));
+        assert!(!should_open_upstream_prediction_return(
+            UpstreamReturnTarget::DirectToFinal,
+            false,
+            false
+        ));
+        assert!(should_open_upstream_prediction_return(
+            UpstreamReturnTarget::DirectToFinal,
+            true,
+            false
+        ));
+        assert!(should_open_upstream_prediction_return(
+            UpstreamReturnTarget::DirectToFinal,
+            false,
+            true
+        ));
+        assert!(!should_open_upstream_prediction_return(
+            UpstreamReturnTarget::ReverseOnly,
+            true,
+            true
+        ));
     }
 
     #[test]

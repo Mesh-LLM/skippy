@@ -370,7 +370,7 @@ fn render_head(out: &mut dyn Write, head: Option<&Check<HeadOutput>>) -> std::io
     for p in h
         .positions
         .iter()
-        .filter(|p| p.forced.is_none() && (!p.pass || p.within_band))
+        .filter(|p| p.forced.is_none() && !p.masked && (!p.pass || p.within_band))
     {
         writeln!(
             out,
@@ -383,8 +383,8 @@ fn render_head(out: &mut dyn Write, head: Option<&Check<HeadOutput>>) -> std::io
 }
 
 /// The reasoning budget of the turn as the node states it, how many of
-/// the checked tokens its sampler forced, and each forced position that
-/// holds another token.
+/// the checked tokens its sampler forced, each forced position that holds
+/// another token, and each position that holds a token it took out.
 fn render_reasoning(out: &mut dyn Write, h: &HeadOutput) -> std::io::Result<()> {
     let Some(reasoning) = &h.reasoning else {
         return Ok(());
@@ -405,6 +405,13 @@ fn render_reasoning(out: &mut dyn Write, h: &HeadOutput) -> std::io::Result<()> 
         writeln!(
             out,
             "  position {}: the reasoning budget forces token {forced}; the turn sampled {}",
+            p.position, p.sampled
+        )?;
+    }
+    for p in h.positions.iter().filter(|p| p.masked) {
+        writeln!(
+            out,
+            "  position {}: the turn sampled token {}, which the reasoning budget rules out here",
             p.position, p.sampled
         )?;
     }

@@ -138,7 +138,7 @@ pub(crate) async fn load_release_manifest_with_bundle_dirs(
 ///    loaded; bundle values only describe the release when no manifest was
 ///    available at all.
 ///
-/// Candidates with the same identity coming from several sources are
+/// Candidates with the same runtime contract coming from several sources are
 /// deduplicated downstream by the resolver, which also prefers a bundled copy
 /// over a download for the same artifact.
 pub async fn load_release_manifest_with_sources(
@@ -391,7 +391,7 @@ pub(crate) fn append_bundle_artifacts(
         // source for that identity.
         match artifacts
             .iter()
-            .position(|existing| same_artifact_identity(existing, &manifest.runtime))
+            .position(|existing| existing.same_runtime_contract(&manifest.runtime))
         {
             Some(index) if index < catalog_len => counts.duplicates_of_catalog += 1,
             Some(_) => counts.duplicates_of_bundles += 1,
@@ -413,14 +413,6 @@ pub(crate) struct BundleMergeCounts {
     pub(crate) duplicates_of_catalog: usize,
     /// Bundled runtimes an earlier bundle directory had already contributed.
     pub(crate) duplicates_of_bundles: usize,
-}
-
-/// Two catalog entries describe the same runtime when their id and release
-/// identity (`release_version`, `skippy_abi`) match, whichever source listed them.
-fn same_artifact_identity(left: &NativeRuntimeArtifact, right: &NativeRuntimeArtifact) -> bool {
-    left.id == right.id
-        && left.release_version == right.release_version
-        && left.skippy_abi == right.skippy_abi
 }
 
 pub(crate) fn normalize_sha256(value: &str) -> Result<String> {

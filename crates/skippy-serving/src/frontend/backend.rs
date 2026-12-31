@@ -36,11 +36,13 @@ use crate::frontend::generation::StageOpenAiBackend;
 use crate::frontend::generation::apply_reasoning_visibility;
 use crate::frontend::generation::chat_output_parser_required;
 use crate::frontend::generation::completion_response_from_generated_text;
+use crate::frontend::generation::count_content_deltas;
 use crate::frontend::generation::ensure_requested_model;
 use crate::frontend::generation::generation_event_to_completion_chunk;
 use crate::frontend::generation::generation_event_to_inference_event;
 use crate::frontend::generation::generation_queue_timeout_error;
 use crate::frontend::generation::generation_response_from_generated_text;
+use crate::frontend::generation::stream_delta_prompt_tokens;
 use crate::frontend::generation::template_exposes_reasoning;
 use crate::frontend::generation::{generation_ids, run_blocking_generation_worker};
 use crate::frontend::request::{
@@ -49,6 +51,7 @@ use crate::frontend::request::{
     ensure_completion_runtime_features_supported, resolve_chat_request_defaults,
     resolve_completion_request_defaults, sampling_config,
 };
+use crate::frontend::util::saturating_u32;
 use crate::runtime_state::RuntimeSessionStats;
 use crate::runtime_state::panic_recovery::lock_runtime;
 use crate::telemetry::Telemetry;
@@ -86,6 +89,7 @@ use skippy_inference_api::SystemOneRequest;
 use skippy_inference_api::SystemOneResponse;
 use skippy_inference_api::TerminalGuard;
 use skippy_inference_api::TerminalGuardedChatStream;
+use skippy_inference_api::Usage;
 use skippy_inference_api::apply_chat_hook_outcome;
 use skippy_inference_api::capsule_id_is_valid;
 use skippy_inference_api::chat_skippy_hooks_enabled;
@@ -227,7 +231,7 @@ impl StreamEventSender {
             Err(TrySendError::Closed(_)) => {
                 self.emit_lane_freed("receiver_dropped", "in_flight");
                 self.mark_receiver_unreachable(context);
-                return Err(InferenceError::backend("stream receiver dropped"));
+                return Err(InferenceError::cancelled("stream receiver dropped"));
             }
         };
         let cancellation = context.cancellation_token();
@@ -245,7 +249,7 @@ impl StreamEventSender {
                     Err(_) => {
                         self.emit_lane_freed("receiver_dropped", "in_flight");
                         self.mark_receiver_unreachable(context);
-                        Err(InferenceError::backend("stream receiver dropped"))
+                        Err(InferenceError::cancelled("stream receiver dropped"))
                     }
                 },
                 () = sleep => {
@@ -570,7 +574,9 @@ impl GenerationAdmissionController {
         match claim {
             GenerationAdmissionClaim::Acquired(resources) => Ok(GenerationAdmissionPermit {
                 _runtime_lane: None,
-                _lane: self.generation_limit.wrap_permit(resources.lane),
+                _lane: self
+                    .generation_limit
+                    .wrap_permit_with_reservation(resources.lane, resources.promoted_reservation),
                 token_budget: resources.token_budget,
                 _active_work: self.generation_service_estimator.start_active(work),
                 predicted_wait_ms: Some(0.0),
@@ -596,7 +602,10 @@ impl GenerationAdmissionController {
                     .await?;
                 Ok(GenerationAdmissionPermit {
                     _runtime_lane: None,
-                    _lane: self.generation_limit.wrap_permit(resources.lane),
+                    _lane: self.generation_limit.wrap_permit_with_reservation(
+                        resources.lane,
+                        resources.promoted_reservation,
+                    ),
                     token_budget: resources.token_budget,
                     _active_work: queued_work.promote(),
                     predicted_wait_ms,
@@ -1115,7 +1124,7 @@ impl StageOpenAiBackend {
                     hook_runtime,
                     Some(&token),
                     ids,
-                    |_| Ok(()),
+                    |_, _| Ok(()),
                 );
                 if worker_context.is_cancelled() {
                     Err(request_cancelled_error())
@@ -1197,6 +1206,13 @@ impl StageOpenAiBackend {
         let token_budget_stats = permit.token_budget_stats();
         let backend = self.clone();
         let chat_parse_metadata = prompt.chat_parse_metadata.clone();
+        let counted_prompt_tokens = stream_delta_prompt_tokens(&context, prepared_text.as_ref());
+        let count_deltas = move |events, completion_tokens| match counted_prompt_tokens {
+            Some(prompt_tokens) => {
+                count_content_deltas(events, &Usage::new(prompt_tokens, completion_tokens))
+            }
+            None => events,
+        };
         let (tx, rx) = mpsc::channel(16);
         let hook_runtime = Some(tokio::runtime::Handle::current());
         let sender = StreamEventSender::new(
@@ -1234,6 +1250,7 @@ impl StageOpenAiBackend {
         task::spawn_blocking(crate::telemetry::trace_context::propagate(move || {
             let _session_permit = session_permit;
             let _permit = permit;
+            let mut counted_tokens = 0;
             let result = backend.generate_text(
                 prompt,
                 max_tokens,
@@ -1245,16 +1262,17 @@ impl StageOpenAiBackend {
                 hook_runtime,
                 Some(&context.cancellation_token()),
                 ids,
-                |chunk| {
+                |chunk, streamed_tokens| {
                     if context.is_cancelled() {
-                        return Err(InferenceError::backend("stream receiver cancelled"));
+                        return Err(request_cancelled_error());
                     }
                     let events = if let Some(parser) = chat_stream_parser.as_mut() {
                         parser.push_delta(chunk)?
                     } else {
                         vec![GenerationStreamEvent::Delta(chunk.to_string())]
                     };
-                    for event in events {
+                    counted_tokens = saturating_u32(streamed_tokens);
+                    for event in count_deltas(events, counted_tokens) {
                         sender.send(Ok(event), &context)?;
                     }
                     Ok(())
@@ -1271,7 +1289,10 @@ impl StageOpenAiBackend {
                     let finish_reason = if let Some(parser) = chat_stream_parser.as_mut() {
                         match parser.finish(&output.text, output.finish_reason) {
                             Ok((events, reason)) => {
-                                for event in events {
+                                // The final parse can release text that the
+                                // partial parses held back. Its tokens are
+                                // already in the last count.
+                                for event in count_deltas(events, counted_tokens) {
                                     if sender.send_terminal(Ok(event)).is_err() {
                                         return;
                                     }

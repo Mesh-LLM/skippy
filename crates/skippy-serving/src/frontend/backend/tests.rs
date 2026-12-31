@@ -390,12 +390,39 @@ pub(super) fn hooks_test_backend(
         linear_proposal_ingress: None,
         kv: None,
         iteration_scheduler,
+        speculative_block_policy: Arc::new(Mutex::new(
+            skippy_scheduler::SpeculativeBlockPolicy::new(),
+        )),
         decision_calibration: None,
+    }
+}
+
+#[test]
+fn text_with_a_nul_character_is_the_clients_error() {
+    let backend = hooks_test_backend(None);
+    let error = backend.tokenize("a\0b").unwrap_err();
+    assert_eq!(
+        error.status(),
+        axum::http::StatusCode::BAD_REQUEST,
+        "{error}"
+    );
+
+    for (input, param) in [(json!("a\0b"), "input"), (json!(["a\0b"]), "input[0]")] {
+        let request = serde_json::from_value(json!({"model": "m", "input": input})).unwrap();
+        let error = backend.prepare_embedding_inputs(request).unwrap_err();
+        assert_eq!(
+            error.status(),
+            axum::http::StatusCode::BAD_REQUEST,
+            "{error}"
+        );
+        assert_eq!(error.body().error.param.as_deref(), Some(param));
     }
 }
 
 /// Construct a stage-zero embedded topology for non-chat admission tests.
 fn embedded_non_chat_test_mode(config: skippy_protocol::StageConfig) -> InferenceBackendMode {
+    let upstream_return_target =
+        crate::binary_transport::direct_return::UpstreamReturnTarget::resolve(&config, None);
     InferenceBackendMode::EmbeddedStageZero {
         stage_coordinator: None,
         config,
@@ -406,6 +433,7 @@ fn embedded_non_chat_test_mode(config: skippy_protocol::StageConfig) -> Inferenc
         prefill_reply_credit_limit: 0,
         lane_pool: None,
         prediction_returns: None,
+        upstream_return_target,
     }
 }
 
@@ -567,9 +595,10 @@ async fn stage_backend_success_fires_terminal_exactly_once() {
     let policy = Arc::new(RecordingHookPolicy::default());
     let backend = hooks_test_backend(Some(policy.clone()));
     let request = mesh_hooks_request("hooks-test-model");
+    let context = InferenceRequestContext::new();
 
     let response = backend
-        .chat_completion_with_hooks(request, |request| async move {
+        .chat_completion_with_hooks(request, &context, |request| async move {
             Ok(GenerationResponse::new(
                 request.model,
                 "ok",
@@ -598,9 +627,10 @@ async fn stage_backend_success_attaches_the_same_exchange_id_the_terminal_hook_o
     let policy = Arc::new(RecordingHookPolicy::default());
     let backend = hooks_test_backend(Some(policy.clone()));
     let request = mesh_hooks_request("hooks-test-model");
+    let context = InferenceRequestContext::new();
 
     let response = backend
-        .chat_completion_with_hooks(request, |request| async move {
+        .chat_completion_with_hooks(request, &context, |request| async move {
             Ok(GenerationResponse::new(
                 request.model,
                 "ok",
@@ -618,6 +648,10 @@ async fn stage_backend_success_attaches_the_same_exchange_id_the_terminal_hook_o
         response.exchange_id.as_deref(),
         Some(observed_exchange_id.as_str())
     );
+    assert_eq!(
+        context.exchange_id().as_deref(),
+        Some(observed_exchange_id.as_str())
+    );
 }
 
 /// A chat completion whose request never enables mesh hooks never arms a
@@ -633,9 +667,10 @@ async fn stage_backend_success_without_mesh_hooks_carries_no_exchange_id() {
     }))
     .expect("minimal chat completion request")
     .into();
+    let context = InferenceRequestContext::new();
 
     let response = backend
-        .chat_completion_with_hooks(request, |request| async move {
+        .chat_completion_with_hooks(request, &context, |request| async move {
             Ok(GenerationResponse::new(
                 request.model,
                 "ok",
@@ -647,6 +682,7 @@ async fn stage_backend_success_without_mesh_hooks_carries_no_exchange_id() {
 
     assert!(policy.terminal_exchange_ids.lock().unwrap().is_empty());
     assert_eq!(response.exchange_id, None);
+    assert_eq!(context.exchange_id(), None);
 }
 
 #[tokio::test]
@@ -654,9 +690,10 @@ async fn stage_backend_dispatch_error_fires_terminal_exactly_once() {
     let policy = Arc::new(RecordingHookPolicy::default());
     let backend = hooks_test_backend(Some(policy.clone()));
     let request = mesh_hooks_request("hooks-test-model");
+    let context = InferenceRequestContext::new();
 
     let error = backend
-        .chat_completion_with_hooks(request, |_request| async move {
+        .chat_completion_with_hooks(request, &context, |_request| async move {
             Err(InferenceError::backend("upstream exploded"))
         })
         .await
@@ -670,6 +707,12 @@ async fn stage_backend_dispatch_error_fires_terminal_exactly_once() {
         HookTerminalRecord::Error { status: 502, message }
             if message.contains("upstream exploded")
     ));
+    let terminal_exchange_ids = policy.terminal_exchange_ids.lock().unwrap();
+    assert_eq!(terminal_exchange_ids.len(), 1);
+    assert_eq!(
+        context.exchange_id().as_deref(),
+        Some(terminal_exchange_ids[0].as_str())
+    );
 }
 
 #[tokio::test]
@@ -680,11 +723,12 @@ async fn stage_backend_denied_request_never_dispatches_and_fires_terminal_exactl
     });
     let backend = hooks_test_backend(Some(policy.clone()));
     let request = mesh_hooks_request("hooks-test-model");
+    let context = InferenceRequestContext::new();
     let dispatched = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let dispatched_flag = dispatched.clone();
 
     let error = backend
-        .chat_completion_with_hooks(request, move |request| {
+        .chat_completion_with_hooks(request, &context, move |request| {
             dispatched_flag.store(true, Ordering::Release);
             async move {
                 Ok(GenerationResponse::new(
@@ -709,6 +753,12 @@ async fn stage_backend_denied_request_never_dispatches_and_fires_terminal_exactl
         HookTerminalRecord::Denied { status: 400, reason }
             if reason.contains("denied by policy")
     ));
+    let terminal_exchange_ids = policy.terminal_exchange_ids.lock().unwrap();
+    assert_eq!(terminal_exchange_ids.len(), 1);
+    assert_eq!(
+        context.exchange_id().as_deref(),
+        Some(terminal_exchange_ids[0].as_str())
+    );
 }
 
 #[tokio::test]
@@ -719,10 +769,11 @@ async fn stage_backend_dropped_during_admission_hook_fires_exactly_one_cancelled
     });
     let backend = hooks_test_backend(Some(policy.clone()));
     let request = mesh_hooks_request("hooks-test-model");
+    let context = InferenceRequestContext::new();
 
     let handle = tokio::spawn(async move {
         backend
-            .chat_completion_with_hooks(request, |request| async move {
+            .chat_completion_with_hooks(request, &context, |request| async move {
                 Ok(GenerationResponse::new(
                     request.model,
                     "ok",

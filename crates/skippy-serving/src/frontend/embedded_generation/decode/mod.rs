@@ -17,7 +17,7 @@ pub(super) struct EmbeddedDecodeInput<'a, 'request> {
     pub(super) prefill_token_count: usize,
     pub(super) prefill_chain_cache_restored: bool,
     pub(super) fused_first_decode: &'a mut Option<EmbeddedFusedFirstDecode>,
-    pub(super) direct_prediction_return_opened: bool,
+    pub(super) direct_prediction_return: Option<DirectPredictionReturnPath>,
     pub(super) lifecycle_cancelled: &'a mut bool,
     pub(super) cache_stats: &'a mut GenerationCacheStats,
 }
@@ -35,7 +35,7 @@ pub(super) fn run_embedded_decode(
         prefill_token_count,
         prefill_chain_cache_restored,
         fused_first_decode,
-        direct_prediction_return_opened,
+        direct_prediction_return,
         lifecycle_cancelled,
         cache_stats,
     } = input;
@@ -51,7 +51,6 @@ pub(super) fn run_embedded_decode(
             .expect("checked non-empty prompt"),
         context: request.prompt_token_ids.to_vec(),
         decoded: 0,
-        exact_replay: Vec::new(),
     };
     let mut message = ReusableDecodeMessage::new(ReusableDecodeMessageArgs {
         request_id: request.ids.request_id,
@@ -88,7 +87,6 @@ pub(super) fn run_embedded_decode(
             native_mtp: &mut native_mtp,
             current: &mut tokens.current,
             decoded_tokens: &mut tokens.decoded,
-            exact_replay_tokens: &mut tokens.exact_replay,
             context_tokens: &mut tokens.context,
             decode_stage0_compute_ms: &mut metrics.stage0_compute_ms,
             decode_runtime_lock_wait_ms: &mut metrics.runtime_lock_wait_ms,
@@ -110,13 +108,17 @@ pub(super) fn run_embedded_decode(
         draft.speculative.as_ref(),
         native_mtp_options,
         draft.runner.is_some(),
-        direct_prediction_return_opened,
+        direct_prediction_return,
     )?;
     // A split DFlash target sizes each block from the measured window and
     // serial-step costs. A chosen length can wait for the reply's next draft.
-    let split_dflash_blocks = request
-        .split_dflash_draft
-        .and_then(AdaptiveBlocks::for_split);
+    let split_dflash_blocks = request.split_dflash_draft.and_then(|path| {
+        AdaptiveBlocks::for_split(
+            path,
+            std::sync::Arc::clone(&backend.speculative_block_policy),
+            backend.iteration_scheduler.adaptive_block_mode(),
+        )
+    });
     let native = NativeDecode {
         verifier: native_mtp,
         options: native_mtp_options,
@@ -166,8 +168,8 @@ struct DecodeLoop<'a, 'request> {
 struct DecodeTokens {
     current: i32,
     decoded: usize,
+    /// The prompt, then every committed token.
     context: Vec<i32>,
-    exact_replay: Vec<i32>,
 }
 
 #[derive(Default)]
@@ -246,7 +248,7 @@ struct NativeDecode {
     adaptive_window: AdaptiveVerifyWindow,
     proposal_buffer: Option<BufferedCompositeProposal>,
     split_dflash_blocks: Option<AdaptiveBlocks>,
-    split_dflash_owed_drafts: Option<usize>,
+    split_dflash_owed_drafts: Option<std::num::NonZeroUsize>,
 }
 
 struct DraftDecode<'a> {
@@ -344,7 +346,7 @@ impl VerifyPipeline {
         speculative: &SpeculativeDecodeConfig,
         native_mtp_options: NativeMtpDecodeOptions,
         has_draft: bool,
-        direct_prediction_return_opened: bool,
+        direct_prediction_return: Option<DirectPredictionReturnPath>,
     ) -> InferenceResult<Self> {
         let mut verify_window_scheduler =
             VerifyWindowScheduler::new(if speculative.verify_window.runahead_max_tokens > 0 {
@@ -375,11 +377,12 @@ impl VerifyPipeline {
             (request.native_mtp_enabled || composite_sidecar_enabled) && !draft_blocks_pipeline;
         let pipelined_decode_enabled = (composite_sidecar_enabled || standalone_ngram_pipelining)
             && verify_window_scheduler.depth() > 1;
-        if let Some(direct_return_path) = direct_prediction_return_path(
-            native_mtp_verify_windows_enabled || pipelined_decode_enabled,
-            request.prediction_return.is_some(),
-            direct_prediction_return_opened,
-        )? {
+        if native_mtp_verify_windows_enabled || pipelined_decode_enabled {
+            let direct_return_path = direct_prediction_return.ok_or_else(|| {
+                InferenceError::backend(
+                    "native MTP verify windows require direct prediction return",
+                )
+            })?;
             // The final stage first consumes the upstream-opened sink, then
             // falls back to opening the v11 direct-return stream back to the
             // registered stage-0 receiver. A transient failure opening the

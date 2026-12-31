@@ -295,6 +295,85 @@ fn longer_durable_checkpoint_restores_despite_a_short_native_prefix() -> Result<
     Ok(())
 }
 
+#[test]
+#[ignore = "requires SKIPPY_RECURRENT_CACHE_TEST_MODEL and _LAYERS; run explicitly with --ignored"]
+fn failed_staged_import_reacquires_the_shorter_radix_checkpoint_after_rollback() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let backend = backend_with_disk(root.path(), 1 << 30)?;
+    let kv = backend.kv.as_ref().unwrap();
+    let tokens = [1, 2, 3, 4, 5, 6, 7, 8].repeat(8);
+    let short = identity(&backend, &tokens[..16]);
+    let long = identity(&backend, &tokens);
+    let (short_page, short_recurrent, long_page) = {
+        let mut rt = backend.runtime.lock().unwrap();
+        rt.prefill("source", &short.token_ids)?;
+        let short_page = rt.export_kv_page("source", 0, 16)?;
+        let recurrent = rt.export_recurrent_state("source")?;
+        rt.prefill("source", &tokens[16..])?;
+        let long_page = rt.export_kv_page("source", 0, tokens.len() as u64)?;
+        rt.drop_session_timed("source")?;
+        (short_page, recurrent, long_page)
+    };
+    let record = skippy_cache::ExactStatePayload::kv_recurrent(
+        short_page.payload.clone(),
+        short_recurrent.clone(),
+    );
+    kv.radix.lock().unwrap().insert_recurrent(
+        short.namespace.clone(),
+        &short.token_ids,
+        record.byte_len(),
+        crate::kv_integration::RadixExactEntry::new(
+            short.page_id.clone(),
+            record,
+            crate::kv_integration::ExactStateExtra {
+                kv_desc: Some(short_page.desc),
+            },
+            false,
+        ),
+    )?;
+    let l3 = kv.l3.as_ref().unwrap();
+    // A valid page reaches the native importer before the bad recurrent tail fails.
+    l3.spill(
+        &long.namespace,
+        &long.token_ids,
+        &skippy_cache::ExactStatePayload::kv_recurrent(long_page.payload, vec![0]),
+        Some(serde_json::to_string(&long_page.desc)?),
+        None,
+    )?;
+    let control = crate::frontend::iteration_scheduler::CacheRuntimeContext::new(
+        "staged-rollback".into(),
+        Instant::now() + Duration::from_secs(30),
+        None,
+    );
+    let mut prepared = kv.prepare_local_restore_for_request(&[long], &control)?;
+    assert_eq!(prepared.staged_tokens(), Some(tokens.len()));
+    let before = l3.activity().bytes_read;
+    let mut rt = backend.runtime.lock().unwrap();
+    let restored = kv
+        .restore_prepared_exact_state(&mut rt, "target", &mut prepared, None)?
+        .unwrap();
+    assert_eq!(restored.source, "radix");
+    assert_eq!(restored.token_count, short.token_ids.len());
+    assert_eq!(rt.canonical_session_position("target")?, 16);
+    assert_eq!(rt.export_recurrent_state("target")?, short_recurrent);
+    assert_eq!(
+        rt.export_kv_page("target", 0, 16)?.payload,
+        short_page.payload
+    );
+    assert_eq!(l3.activity().bytes_read, before);
+    assert!(kv.inflight_fills.lock().unwrap().is_empty());
+    assert!(
+        !kv.radix
+            .lock()
+            .unwrap()
+            .release_recurrent(&short.namespace, &short.token_ids)
+    );
+    drop(rt);
+    drop(backend);
+    root.close()?;
+    Ok(())
+}
+
 struct CheckpointPreferenceCase {
     backend: StageOpenAiBackend,
     tokens: Vec<i32>,
@@ -364,6 +443,9 @@ fn failed_long_l3_import_rolls_back_then_reuses_the_short_native_owner() -> Resu
             hook_runtime: None,
             cancellation: None,
             ids: &ids,
+            stop_contract: crate::frontend::linear_proposal::VerifyStopContract::conservative_for(
+                &sampling,
+            ),
         },
         |_| Ok(TokenControl::Continue),
     )?;
@@ -403,8 +485,12 @@ fn checkpoint_preference_case(root: &Path) -> Result<CheckpointPreferenceCase> {
         assert!(kv.capture_resident_prefix_for_l3(&mut rt, &long)?);
         rt.ensure_session_active("eviction")?;
         assert_eq!(
-            kv.evict_resident_prefix_for_tokens(&mut rt, "eviction", u64::MAX)?
-                .evicted_entries,
+            kv.evict_resident_prefix_for_tokens(
+                &mut crate::frontend::iteration_scheduler::GlobalRuntimeMutation::for_test(&mut rt),
+                "eviction",
+                u64::MAX
+            )?
+            .evicted_entries,
             1
         );
         rt.drop_session_timed("eviction")?;
@@ -514,8 +600,13 @@ fn capture_and_commit(root: &Path) -> Result<PrefixReference> {
         {
             let mut runtime = backend.runtime.lock().unwrap();
             runtime.ensure_session_active("eviction")?;
-            let evicted =
-                kv.evict_resident_prefix_for_tokens(&mut runtime, "eviction", u64::MAX)?;
+            let evicted = kv.evict_resident_prefix_for_tokens(
+                &mut crate::frontend::iteration_scheduler::GlobalRuntimeMutation::for_test(
+                    &mut runtime,
+                ),
+                "eviction",
+                u64::MAX,
+            )?;
             assert_eq!(evicted.evicted_entries, 1);
             assert_eq!(runtime.memory_used_cells("eviction")?, 0);
         }
@@ -657,8 +748,14 @@ fn capture_extension(
         runtime.ensure_session_active("eviction")?;
         // The ancestor's record and the longer prefix's are both resident.
         assert_eq!(
-            kv.evict_resident_prefix_for_tokens(&mut runtime, "eviction", u64::MAX)?
-                .evicted_entries,
+            kv.evict_resident_prefix_for_tokens(
+                &mut crate::frontend::iteration_scheduler::GlobalRuntimeMutation::for_test(
+                    &mut runtime,
+                ),
+                "eviction",
+                u64::MAX
+            )?
+            .evicted_entries,
             2
         );
         // The fixture has one lane; the restored session takes it.
@@ -865,8 +962,14 @@ fn native_cold_offload_refusal_keeps_inference_usable() -> Result<()> {
         runtime.ensure_session_active("reuse")?;
         assert!(!kv.capture_resident_prefix_for_l3(&mut runtime, &stored)?);
         assert_eq!(
-            kv.evict_resident_prefix_for_tokens(&mut runtime, "reuse", u64::MAX)?
-                .evicted_entries,
+            kv.evict_resident_prefix_for_tokens(
+                &mut crate::frontend::iteration_scheduler::GlobalRuntimeMutation::for_test(
+                    &mut runtime,
+                ),
+                "reuse",
+                u64::MAX
+            )?
+            .evicted_entries,
             1
         );
         assert_eq!(
@@ -1079,6 +1182,9 @@ fn generate_turn(
             hook_runtime: None,
             cancellation: cancel_after.map(|_| &cancellation),
             ids: &ids,
+            stop_contract: crate::frontend::linear_proposal::VerifyStopContract::conservative_for(
+                &sampling,
+            ),
         },
         |token| {
             generated.push(token);

@@ -50,6 +50,7 @@ use self::{
 };
 
 pub use self::admission::DECODE_BATCH_HEADROOM_TOKENS;
+pub(crate) use self::generation::MAX_EXACT_REPLAY_TOKENS;
 pub use self::generation::StageShutdown;
 pub(crate) use self::generation::openai_http_telemetry;
 pub(crate) use self::generation::serve_embedded_openai_with_scheduler;
@@ -87,9 +88,9 @@ pub use self::linear_proposal::{
 pub(crate) use self::request::thinking_probe_options;
 pub use self::speculation_gate::SpeculationGateSettings;
 pub use self::speculative::{
-    DFLASH_STRATEGY, DFlashDraftAttachFailed, DFlashProposalConfig, NativeMtpProposalConfig,
-    NgramExtensionConfig, NgramProposalConfig, NgramProposerKind, SpeculativeDecodeConfig,
-    VerifyWindowConfig,
+    DFLASH_STRATEGY, DFlashDraftAttachFailed, DFlashProposalConfig, NativeMtpDraftAttachFailed,
+    NativeMtpProposalConfig, NgramExtensionConfig, NgramProposalConfig, NgramProposerKind,
+    SpeculativeDecodeConfig, VerifyWindowConfig,
 };
 pub use self::speech_recognition::{
     LiveSpeechBackend, SpeechRecognitionBackend, SpeechTranscriber,

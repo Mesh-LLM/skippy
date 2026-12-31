@@ -82,7 +82,8 @@ class VulkanDevices(unittest.TestCase):
             host = {"os": "linux", "arch": "x86_64"}
             runtime = {"backend": "vulkan", "toolkit": version}
             (root / "manifest.json").write_text(json.dumps({"runtime": {
-                "platform": host, "backend": {"kind": "vulkan"}}}))
+                "platform": {**host, "cpu_variants": [{"features": ["avx", "sse4.2"]}]},
+                "backend": {"kind": "vulkan"}}}))
             (root / "vulkan-toolchain.json").write_text(json.dumps(identity))
             validate_native_identity(root, host, runtime)
             with self.assertRaisesRegex(ValueError, "toolkit mismatch"):

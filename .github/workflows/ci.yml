@@ -521,6 +521,14 @@ jobs:
             exit 0
           fi
           just native-checkpoint-tests
+      - name: Run compose-mtp native runtime load test
+        if: ${{ needs.changes.outputs.native_tests == 'true' }}
+        run: |
+          if [[ ! -f crates/skippy-quantize/tests/compose_mtp_native_load.rs ]]; then
+            echo "::notice::compose_mtp_native_load test not present at this head; skipping"
+            exit 0
+          fi
+          just test-compose-mtp-native
       - name: Report sccache statistics after tests
         if: ${{ !cancelled() && (steps.test.outcome == 'success' || steps.test.outcome == 'failure') }}
         uses: ./.github/actions/report-sccache
@@ -599,6 +607,13 @@ jobs:
           scope: native-contracts-${{ runner.os }}-${{ runner.arch }}-${{ env.SKIPPY_TOOLCHAIN_CACHE_KEY }}
       - uses: ./.github/actions/native-source
       - run: just llama-check
+      - name: Run compose-mtp native runtime load test
+        run: |
+          if [[ ! -f crates/skippy-quantize/tests/compose_mtp_native_load.rs ]]; then
+            echo "::notice::compose_mtp_native_load test not present at this head; skipping"
+            exit 0
+          fi
+          just test-compose-mtp-native
       - uses: ./.github/actions/report-sccache
         if: ${{ !cancelled() && env.SCCACHE != '' }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -617,6 +632,57 @@ jobs:
             .deps/llama-build/**/Testing/**
           include-hidden-files: true
           if-no-files-found: ignore
+          retention-days: 7
+  engine_products:
+    name: Build and test engine packages · Linux x64 CPU
+    needs: [changes, plan, automation]
+    # An upgrade candidate may change only the paths in
+    # scripts/lib/upgrade_source.py, and no engine is built from those. The
+    # upgrade's pull request and every release still build the engines.
+    if: >-
+      !cancelled() && inputs.candidate_artifact == '' &&
+      needs.changes.result == 'success' && needs.plan.result == 'success' &&
+      (needs.plan.outputs.profile == 'full' || needs.changes.outputs.code == 'true') &&
+      (needs.automation.result == 'success' ||
+       (needs.changes.outputs.automation == 'false' && needs.automation.result == 'skipped'))
+    runs-on: ${{ vars.SKIPPY_DEPOT_RUNNERS_ENABLED == 'true' && 'depot-ubuntu-24.04-4' || 'ubuntu-24.04' }}
+    timeout-minutes: 180
+    # A release publishes the executables this job compiles, and other runs of
+    # this workflow execute pull request and upgrade candidate code. No cache may
+    # carry anything between them. GitHub enforces the mode for its own cache.
+    # It does not cover a Depot runner's compiler cache, so no step uses sccache.
+    cache-mode: none
+    permissions:
+      contents: read
+    env:
+      RUSTC_WRAPPER: ''
+      CARGO_BUILD_JOBS: '4'
+      SKIPPY_PYTHON: python3
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.SKIPPY_CI_SOURCE_REF }}
+          allow-unsafe-pr-checkout: ${{ inputs.approved_fork_pr != '' }}
+          persist-credentials: false
+      # The shared setup action also restores caches, so this job installs the
+      # same pinned Just without it.
+      - name: Install the pinned command runner
+        uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4
+        with:
+          just-version: '1.59.0'
+      - name: Install the workspace and PTX toolchains
+        run: just engine-toolchains
+      - name: Fetch locked engine dependencies
+        run: just engine-prepare
+      - name: Build, test and stage engine packages
+        run: just engine-products dist/release-engines
+      - name: Upload the exact release engine inputs
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ env.SKIPPY_ARTIFACT_SCOPE }}-engines
+          path: dist/release-engines
+          if-no-files-found: error
+          compression-level: 0
           retention-days: 7
   package_darwin_aarch64_cpu:
     name: Build, package, and smoke · macOS ARM64 CPU
@@ -706,6 +772,24 @@ jobs:
     env:
       SKIPPY_CI_PROFILE: ${{ needs.plan.outputs.profile }}
     steps:
+      # Prepare tools before checking out the candidate. Ubuntu 24.04's QEMU
+      # 8.2 can crash on the CLI, so extract only the static 26.04 emulator.
+      - name: Prepare the Sandy Bridge emulator
+        shell: bash
+        env:
+          QEMU_PACKAGE: qemu-user_10.2.1+ds-1ubuntu3_amd64.deb
+          QEMU_SHA256: e6bdaac070232a44b8657cad84ac0853d84b7167b55af82370af040291f55bd8
+        run: |
+          set -euo pipefail
+          directory="$(mktemp -d "${RUNNER_TEMP:?}/skippy-qemu.XXXXXXXX")"
+          archive="$directory/qemu-user.deb"
+          trap 'rm -f "$archive"' EXIT
+          curl --fail --location --proto '=https' --silent --show-error --retry 3 --max-time 180 \
+            --output "$archive" "https://archive.ubuntu.com/ubuntu/pool/universe/q/qemu/$QEMU_PACKAGE"
+          printf '%s  %s\n' "$QEMU_SHA256" "$archive" | sha256sum --check --quiet
+          dpkg-deb --fsys-tarfile "$archive" | tar -x -C "$directory" --strip-components=3 ./usr/bin/qemu-x86_64
+          "$directory/qemu-x86_64" --version
+          printf '%s\n' "$directory" >> "$GITHUB_PATH"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ env.SKIPPY_CI_SOURCE_REF }}
@@ -717,6 +801,7 @@ jobs:
           host-id: linux-x86_64
           build-cli: 'true'
           setup-host: 'true'
+          old-cpu-smoke: 'true'
           candidate-artifact: ${{ inputs.candidate_artifact }}
           candidate-sha: ${{ inputs.candidate_sha }}
   package_linux_x86_64_cuda12:
@@ -1017,6 +1102,7 @@ jobs:
           build-cli: 'true'
           setup-host: 'true'
           smoke: artifact
+          old-cpu-smoke: 'true'
           candidate-artifact: ${{ inputs.candidate_artifact }}
           candidate-sha: ${{ inputs.candidate_sha }}
   package_windows_x86_64_cuda12:
@@ -1281,7 +1367,7 @@ jobs:
   gate:
     name: ${{ needs.plan.outputs.profile == 'full' && 'Full CI gate' || (github.event_name == 'pull_request_target' && 'Same-repository CI' || 'CI') }}
     needs: [
-      changes, automation, plan, quality, native_contracts,
+      changes, automation, plan, quality, native_contracts, engine_products,
       package_darwin_aarch64_cpu, package_darwin_aarch64_metal,
       package_linux_x86_64_cpu, package_linux_x86_64_cuda12, package_linux_x86_64_cuda13, package_linux_x86_64_rocm, package_linux_x86_64_vulkan,
       package_linux_aarch64_cpu, package_linux_aarch64_cuda12, package_linux_aarch64_cuda13,
@@ -1299,6 +1385,7 @@ jobs:
         env:
           CHECK_RESULTS: ${{ toJSON(needs) }}
           RELEASE_SMOKE: ${{ inputs.artifact_scope == 'release' }}
+          UPGRADE_CANDIDATE: ${{ inputs.candidate_artifact != '' }}
         with:
           script: |
             const needs = JSON.parse(process.env.CHECK_RESULTS);
@@ -1319,6 +1406,8 @@ jobs:
             const full = selected && profile === 'full';
             const release = process.env.RELEASE_SMOKE === 'true';
             if (release && !full) throw new Error('Release validation requires full CI');
+            const candidate = process.env.UPGRADE_CANDIDATE === 'true';
+            if (release && candidate) throw new Error('A release cannot use an upgrade candidate');
 
             const prPackages = ['package_darwin_aarch64_metal', 'package_linux_aarch64_cuda13'];
             const nativePackages = ['package_windows_x86_64_cpu'];
@@ -1346,6 +1435,7 @@ jobs:
             requireResult('plan', selected);
             requireResult('quality', code);
             requireResult('native_contracts', full || native);
+            requireResult('engine_products', !candidate && (full || code));
             requireResult('smoke_linux_x86_64_vulkan_nvidia', full);
             requireResult('smoke_linux_x86_64_vulkan_amd', full);
             for (const job of [...prPackages, ...nativePackages]) if (!packageJobs.includes(job)) throw new Error(`Missing package job ${job}`);

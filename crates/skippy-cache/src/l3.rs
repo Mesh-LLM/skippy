@@ -36,11 +36,18 @@ use serde::{Deserialize, Serialize};
 use crate::fsinfo;
 
 mod chain;
+mod codec;
 mod model_budget;
 mod packed;
 mod pressure;
 pub use chain::{CHAIN_DIGEST_DOMAIN, HandoffChain, chained_payload_digest};
 use chain::{evict_chains_from_their_tips, load_chain_parent};
+pub use codec::{
+    CODEC_CACHEGEN_KV_ENVELOPE, CODEC_CACHEGEN_KV_ENVELOPE_VERSION, CODEC_NATIVE_KV_PAGE,
+    CODEC_NATIVE_KV_PAGE_VERSION, CODEC_RAW, CODEC_RAW_VERSION, CODEC_TURBOQUANT_KV_ENVELOPE,
+    CODEC_TURBOQUANT_KV_ENVELOPE_VERSION, CodecClass, KvArchiveCodec, PayloadCodec,
+    SegmentCodecIdentity,
+};
 use model_budget::{ModelBudgetState, ObjectRef};
 pub use model_budget::{ModelCharge, ModelLimits};
 use packed::{PACK_DIR, PACK_INDEX_DIR, PackedReadRequest, PackedSegmentStore};
@@ -92,210 +99,6 @@ pub const LEGACY_MANIFEST_VERSION: u32 = 2;
 /// compatibility, never written. New manifests stamp identity per segment.
 pub const LEGACY_PAYLOAD_CODEC_MANIFEST_VERSION: u32 = 3;
 
-/// Identity of the payload envelope: raw, uncompressed exact state. Its bytes
-/// are the segments verbatim, including segments whose representation is the
-/// runtime's native KV page layout.
-pub const CODEC_RAW: &str = "raw";
-/// Version of the raw codec's on-disk representation. Bumped only if the raw
-/// byte layout itself changes; an unknown version is rejected, never migrated.
-pub const CODEC_RAW_VERSION: u32 = 1;
-
-/// Exact KV bytes exported by the active native runtime and restored directly
-/// into that runtime without a storage transcode.
-pub const CODEC_NATIVE_KV_PAGE: &str = "native-kv-page";
-/// Version of the native KV segment contract. The concrete runtime ABI,
-/// tensor types, geometry, and platform are bound by the exact-state identity
-/// and the serialized runtime page descriptor carried by the manifest.
-pub const CODEC_NATIVE_KV_PAGE_VERSION: u32 = 1;
-/// CacheGen archive followed by an exact recurrent-state tail.
-pub const CODEC_CACHEGEN_KV_ENVELOPE: &str = "cachegen-kv-envelope";
-pub const CODEC_CACHEGEN_KV_ENVELOPE_VERSION: u32 = 1;
-
-/// The codec used to encode a payload's segment bytes, stamped into the
-/// manifest so representations are explicit and negotiable.
-///
-/// Only [`CODEC_RAW`] is implemented today. The identity is recorded so future
-/// lossless or compressed codecs are namespaced rather than guessed, and so an
-/// older build refuses a payload it cannot decode instead of returning corrupt
-/// state. Backward compatibility is handled by the manifest version, not a
-/// serde default: a current-version manifest must stamp its codec explicitly
-/// (so the field cannot be stripped to force a raw reinterpretation), while a
-/// [`LEGACY_MANIFEST_VERSION`] manifest predates codec identity and is
-/// normalized to raw on decode.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PayloadCodec {
-    /// Codec name, e.g. `raw`.
-    pub name: String,
-    /// On-disk representation version within `name`.
-    pub version: u32,
-}
-
-impl PayloadCodec {
-    /// The raw, uncompressed codec every current payload uses.
-    pub fn raw() -> Self {
-        Self {
-            name: CODEC_RAW.to_string(),
-            version: CODEC_RAW_VERSION,
-        }
-    }
-
-    pub fn cachegen_kv_envelope() -> Self {
-        Self {
-            name: CODEC_CACHEGEN_KV_ENVELOPE.to_string(),
-            version: CODEC_CACHEGEN_KV_ENVELOPE_VERSION,
-        }
-    }
-
-    /// Whether this build can assemble a payload encoded with this codec.
-    /// Only the exact raw name and version are supported; any other name or a
-    /// future raw version is unknown and must be refused before assembly.
-    pub fn is_supported(&self) -> bool {
-        (self.name == CODEC_RAW && self.version == CODEC_RAW_VERSION)
-            || (self.name == CODEC_CACHEGEN_KV_ENVELOPE
-                && self.version == CODEC_CACHEGEN_KV_ENVELOPE_VERSION)
-    }
-}
-
-impl Default for PayloadCodec {
-    fn default() -> Self {
-        Self::raw()
-    }
-}
-
-/// What a codec's output promises at assembly time. The class is contract,
-/// not documentation: an exact entry can satisfy an exact lookup; a lossy
-/// entry can only satisfy a lookup that accepts its codec family and
-/// calibration.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum CodecClass {
-    /// Decodes to the exact segment bytes the writer held. Payload digest
-    /// verification applies at assembly.
-    Exact,
-    /// Decodes to a calibrated approximation of the segment bytes. Never
-    /// verified against a payload digest; must never satisfy an exact
-    /// lookup.
-    Lossy,
-}
-
-impl CodecClass {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Exact => "exact",
-            Self::Lossy => "lossy",
-        }
-    }
-}
-
-/// Per-segment codec identity: which codec, which representation version,
-/// what it promises, and (for lossy codecs) which calibration produced it.
-/// Required on every segment of a current-version manifest.
-///
-/// The identity is namespaced per segment rather than per payload so one
-/// payload can mix raw and compressed segments (e.g. a grown prefix whose
-/// leading windows are compressed and whose new tail is raw), and so a current
-/// manifest with the identity stripped from a segment is detectable and
-/// rejected instead of silently inheriting the payload codec or raw.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SegmentCodecIdentity {
-    /// Segment codec name, e.g. `raw`. Distinct namespace from the payload
-    /// codec so entry formats version independently.
-    pub name: String,
-    /// On-disk representation version within `name`.
-    pub version: u32,
-    /// What decoding promises: [`CodecClass::Exact`] entries verify against
-    /// the payload digest; [`CodecClass::Lossy`] entries never do.
-    pub class: CodecClass,
-    /// Byte length the codec decodes to. Must equal the assembled payload
-    /// region this segment covers; a mismatch is corruption, not a hint.
-    pub decoded_len: u64,
-    /// Calibration namespace for lossy codecs (e.g. the CacheGen CDF
-    /// calibration digest). Must be empty for exact codecs; lossy lookups
-    /// only ever match a payload calibrated with the same digest.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub calibration_digest: Option<String>,
-}
-
-impl SegmentCodecIdentity {
-    /// Identity for a segment stored verbatim: the exact raw codec at the
-    /// store's raw version, decoding to `segment.bytes`.
-    pub fn raw(encoded_len: u64) -> Self {
-        Self {
-            name: CODEC_RAW.to_string(),
-            version: CODEC_RAW_VERSION,
-            class: CodecClass::Exact,
-            decoded_len: encoded_len,
-            calibration_digest: None,
-        }
-    }
-
-    /// Identity for a runtime-native KV page segment stored verbatim. The
-    /// store performs no encode/decode step; restore imports these same bytes
-    /// through the runtime page descriptor associated with the manifest.
-    pub fn native_kv_page(encoded_len: u64) -> Self {
-        Self {
-            name: CODEC_NATIVE_KV_PAGE.to_string(),
-            version: CODEC_NATIVE_KV_PAGE_VERSION,
-            class: CodecClass::Exact,
-            decoded_len: encoded_len,
-            calibration_digest: None,
-        }
-    }
-
-    pub fn cachegen_archive(decoded_len: u64, calibration_digest: String) -> Self {
-        crate::cachegen::lmcache::segment_identity(decoded_len, calibration_digest)
-    }
-
-    /// Whether this identity names the supported native KV passthrough
-    /// representation. This is stricter than a name check: an identity with
-    /// the wrong version, class, or calibration is not native passthrough.
-    pub fn is_native_kv_page(&self) -> bool {
-        self.name == CODEC_NATIVE_KV_PAGE
-            && self.version == CODEC_NATIVE_KV_PAGE_VERSION
-            && self.class == CodecClass::Exact
-            && self.calibration_digest.is_none()
-    }
-
-    pub fn is_cachegen_archive(&self) -> bool {
-        self.name == crate::cachegen::lmcache::CACHEGEN_CODEC_NAME
-            && self.version == crate::cachegen::lmcache::CACHEGEN_CODEC_VERSION
-            && self.class == CodecClass::Lossy
-            && self
-                .calibration_digest
-                .as_deref()
-                .is_some_and(|digest| !digest.is_empty())
-    }
-
-    /// Whether this build can assemble a segment encoded with this identity.
-    /// Exact raw and native KV passthrough are implemented. Both assemble
-    /// verbatim; anything else is unknown and must be refused before assembly.
-    pub fn is_supported(&self) -> bool {
-        let supported_representation = (self.name == CODEC_RAW
-            && self.version == CODEC_RAW_VERSION)
-            || self.is_native_kv_page()
-            || self.is_cachegen_archive();
-        supported_representation
-            && (self.is_cachegen_archive()
-                || (self.class == CodecClass::Exact && self.calibration_digest.is_none()))
-    }
-
-    /// Internal consistency the capability negotiation relies on: an exact
-    /// identity must be raw-shaped (decoded length equals the stored bytes,
-    /// no calibration), and every identity must agree that decoding yields
-    /// what the manifest says it yields.
-    pub fn is_self_consistent(&self, encoded_len: u64) -> bool {
-        match self.class {
-            CodecClass::Exact => {
-                self.decoded_len == encoded_len && self.calibration_digest.is_none()
-            }
-            // A lossy identity must declare a calibration to decode against;
-            // its decoded length is checked against the payload layout at
-            // negotiation, not against the stored bytes.
-            CodecClass::Lossy => self.calibration_digest.is_some(),
-        }
-    }
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct HandoffSegmentRef {
     pub index: u32,
@@ -346,7 +149,7 @@ pub struct HandoffManifest {
     pub chain: Option<HandoffChain>,
     pub kv_bytes: u64,
     /// Decoded native KV length. Equal to `kv_bytes` for native pages; for a
-    /// CacheGen envelope `kv_bytes` is the archive boundary.
+    /// lossy KV archive envelope `kv_bytes` is the archive boundary.
     #[serde(default)]
     pub kv_decoded_bytes: u64,
     pub recurrent_bytes: u64,
@@ -407,12 +210,25 @@ impl HandoffManifest {
     }
 
     pub fn uses_cachegen_kv(&self) -> bool {
-        self.segments.iter().any(|segment| {
-            segment
-                .codec_identity
-                .as_ref()
-                .is_some_and(SegmentCodecIdentity::is_cachegen_archive)
-        })
+        self.kv_archive_codec() == Some(KvArchiveCodec::CacheGen)
+    }
+
+    pub fn uses_turboquant_kv(&self) -> bool {
+        self.kv_archive_codec() == Some(KvArchiveCodec::TurboQuant)
+    }
+
+    /// The one archive codec this manifest's lossy KV archive segments use,
+    /// or `None` when it holds none. A manifest that mixed two archive
+    /// codecs would describe no decodable envelope, so that is reported as
+    /// `None` and rejected by the manifest codec checks.
+    pub fn kv_archive_codec(&self) -> Option<KvArchiveCodec> {
+        let mut codecs = self
+            .segments
+            .iter()
+            .filter_map(|segment| segment.codec_identity.as_ref())
+            .filter_map(SegmentCodecIdentity::kv_archive_codec);
+        let first = codecs.next()?;
+        codecs.all(|codec| codec == first).then_some(first)
     }
 }
 
@@ -817,6 +633,39 @@ pub struct HandoffSegmentStore {
 
 pub fn segment_digest(bytes: &[u8]) -> String {
     blake3::hash(bytes).to_hex().to_string()
+}
+
+/// A durable read proved that a host mirror can no longer be trusted.
+/// Other failures, including unavailable storage and bounded-read refusals,
+/// leave an independently validated host copy usable.
+#[derive(Debug)]
+pub enum L3RestoreInvalidation {
+    MissingManifest(anyhow::Error),
+    Corrupt(anyhow::Error),
+}
+
+impl L3RestoreInvalidation {
+    pub(crate) fn corrupt(error: anyhow::Error) -> anyhow::Error {
+        Self::Corrupt(error).into()
+    }
+
+    fn detail(&self) -> &anyhow::Error {
+        match self {
+            Self::MissingManifest(error) | Self::Corrupt(error) => error,
+        }
+    }
+}
+
+impl std::fmt::Display for L3RestoreInvalidation {
+    fn fmt(&self, output: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Display::fmt(self.detail(), output)
+    }
+}
+
+impl std::error::Error for L3RestoreInvalidation {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        self.detail().source()
+    }
 }
 
 /// Another process has the exclusive lock for this cache directory.
@@ -1414,7 +1263,9 @@ impl HandoffSegmentStore {
         let bytes = fs::read(&path).with_context(|| format!("failed to read segment {digest}"))?;
         if segment_digest(&bytes) != digest {
             self.quarantine(&path)?;
-            bail!("segment {digest} failed digest verification on read and was quarantined");
+            return Err(L3RestoreInvalidation::corrupt(anyhow::anyhow!(
+                "segment {digest} failed digest verification on read and was quarantined"
+            )));
         }
         Ok(bytes)
     }
@@ -1747,21 +1598,22 @@ impl HandoffSegmentStore {
         let mut expected_offset = 0u64;
         for segment in &manifest.segments {
             if segment.offset != expected_offset {
-                bail!(
+                return Err(L3RestoreInvalidation::corrupt(anyhow::anyhow!(
                     "segment {} offset {} does not match assembled length {expected_offset}",
                     segment.index,
                     segment.offset,
-                );
+                )));
             }
             expected_offset = expected_offset
                 .checked_add(segment.bytes)
-                .context("assembled payload size overflows")?;
+                .context("assembled payload size overflows")
+                .map_err(L3RestoreInvalidation::corrupt)?;
         }
         if expected_offset != manifest.total_bytes {
-            bail!(
+            return Err(L3RestoreInvalidation::corrupt(anyhow::anyhow!(
                 "assembled {expected_offset} bytes but manifest records {}",
                 manifest.total_bytes
-            );
+            )));
         }
         let mut packed_requests = Vec::new();
         for (segment, location) in manifest.segments.iter().zip(&locations) {
@@ -1784,18 +1636,22 @@ impl HandoffSegmentStore {
         }
         self.append_packed(&packed_requests, &mut payload, payload_hasher.as_mut())?;
         if payload.len() != total {
-            bail!(
+            return Err(L3RestoreInvalidation::corrupt(anyhow::anyhow!(
                 "assembled {} bytes but manifest records {total}",
                 payload.len()
-            );
+            )));
         }
         match payload_hasher {
             Some(hasher) => {
                 if hasher.finalize().to_hex().as_str() != manifest.payload_digest {
-                    bail!("assembled payload failed manifest digest verification");
+                    return Err(L3RestoreInvalidation::corrupt(anyhow::anyhow!(
+                        "assembled payload failed manifest digest verification"
+                    )));
                 }
             }
-            None => manifest.validate_chain()?,
+            None => manifest
+                .validate_chain()
+                .map_err(L3RestoreInvalidation::corrupt)?,
         }
         Ok(payload)
     }
@@ -2426,6 +2282,14 @@ fn per_segment_identity_version(version: u32) -> bool {
     version == MANIFEST_VERSION || version == LEGACY_PER_SEGMENT_IDENTITY_MANIFEST_VERSION
 }
 
+/// Human name of the KV representation a lossy archive codec stores.
+fn archive_kv_label(codec: KvArchiveCodec) -> &'static str {
+    match codec {
+        KvArchiveCodec::CacheGen => "CacheGen KV",
+        KvArchiveCodec::TurboQuant => "TurboQuant KV",
+    }
+}
+
 /// Reject a manifest whose segment codec identities this build cannot decode,
 /// before any segment is read or reassembled. Also enforces the per-segment
 /// negotiation contract: every identity must be internally consistent with
@@ -2434,23 +2298,43 @@ fn per_segment_identity_version(version: u32) -> bool {
 /// segment index so the offending ref is identifiable in the message.
 fn reject_unsupported_segment_codecs(manifest: &HandoffManifest) -> Result<()> {
     let has_native_kv = manifest.uses_native_kv_passthrough();
-    let has_cachegen_kv = manifest.uses_cachegen_kv();
-    let kv_representation = if has_cachegen_kv {
-        "CacheGen KV"
-    } else {
-        "native KV"
-    };
-    if has_native_kv && has_cachegen_kv {
+    let archive = manifest.kv_archive_codec();
+    let mixes_archives = archive.is_none()
+        && manifest
+            .segments
+            .iter()
+            .filter_map(|segment| segment.codec_identity.as_ref())
+            .any(|identity| identity.kv_archive_codec().is_some());
+    if mixes_archives {
         bail!(
-            "manifest {} mixes native and CacheGen KV representations",
+            "manifest {} mixes lossy KV archive codecs",
             manifest.payload_digest
         );
     }
-    let envelope_is_cachegen =
-        manifest.codec.as_ref() == Some(&PayloadCodec::cachegen_kv_envelope());
-    if envelope_is_cachegen != has_cachegen_kv {
+    let has_archive = archive.is_some();
+    let archive_label = archive.map_or("", archive_kv_label);
+    let kv_representation = if has_archive {
+        archive_label
+    } else {
+        "native KV"
+    };
+    if has_native_kv && has_archive {
         bail!(
-            "manifest {} payload codec disagrees with its CacheGen segments",
+            "manifest {} mixes native and {archive_label} representations",
+            manifest.payload_digest
+        );
+    }
+    let envelope_archive = manifest
+        .codec
+        .as_ref()
+        .and_then(KvArchiveCodec::from_envelope);
+    if envelope_archive != archive {
+        let side = match (archive, envelope_archive) {
+            (Some(named), _) | (None, Some(named)) => archive_kv_label(named).to_string(),
+            (None, None) => "KV".to_string(),
+        };
+        bail!(
+            "manifest {} payload codec disagrees with its {side} segments",
             manifest.payload_digest
         );
     }
@@ -2471,7 +2355,7 @@ fn reject_unsupported_segment_codecs(manifest: &HandoffManifest) -> Result<()> {
             manifest.payload_digest
         );
     }
-    if has_cachegen_kv
+    if has_archive
         && (!per_segment_identity_version(manifest.version)
             || manifest.payload_kind != "kv-recurrent"
             || manifest.kv_bytes == 0
@@ -2479,34 +2363,35 @@ fn reject_unsupported_segment_codecs(manifest: &HandoffManifest) -> Result<()> {
             || !has_runtime_descriptor
             || manifest.kv_bytes.checked_add(manifest.recurrent_bytes)
                 != Some(manifest.total_bytes)
-            || manifest.codec.as_ref() != Some(&PayloadCodec::cachegen_kv_envelope()))
+            || manifest.codec.as_ref() != archive.map(KvArchiveCodec::envelope).as_ref())
     {
         bail!(
-            "manifest {} names CacheGen KV without a current, complete kv-recurrent envelope and runtime page descriptor",
+            "manifest {} names {archive_label} without a current, complete kv-recurrent envelope and runtime page descriptor",
             manifest.payload_digest
         );
     }
-    if has_cachegen_kv {
-        let mut cachegen_segments = manifest.segments.iter().filter(|segment| {
+    if let Some(archive) = archive {
+        let mut archive_segments = manifest.segments.iter().filter(|segment| {
             segment
                 .codec_identity
                 .as_ref()
-                .is_some_and(SegmentCodecIdentity::is_cachegen_archive)
+                .is_some_and(|identity| identity.kv_archive_codec().is_some())
         });
-        let cachegen_segment = cachegen_segments
+        let archive_segment = archive_segments
             .next()
-            .context("CacheGen manifest has no archive segment")?;
-        let cachegen_identity = cachegen_segment
+            .with_context(|| format!("{archive_label} manifest has no archive segment"))?;
+        let identity = archive_segment
             .codec_identity
             .as_ref()
-            .context("CacheGen archive segment has no codec identity")?;
-        if cachegen_segments.next().is_some()
-            || cachegen_segment.offset != 0
-            || cachegen_segment.bytes != manifest.kv_bytes
-            || cachegen_identity.decoded_len != manifest.kv_decoded_bytes
+            .with_context(|| format!("{archive_label} archive segment has no codec identity"))?;
+        if archive_segments.next().is_some()
+            || archive_segment.offset != 0
+            || archive_segment.bytes != manifest.kv_bytes
+            || identity.kv_archive_codec() != Some(archive)
+            || identity.decoded_len != manifest.kv_decoded_bytes
         {
             bail!(
-                "manifest {} CacheGen archive must be one complete KV segment with matching encoded and decoded lengths",
+                "manifest {} {archive_label} archive must be one complete KV segment with matching encoded and decoded lengths",
                 manifest.payload_digest
             );
         }
@@ -2537,7 +2422,7 @@ fn reject_unsupported_segment_codecs(manifest: &HandoffManifest) -> Result<()> {
                 segment.bytes
             );
         }
-        if has_native_kv || has_cachegen_kv {
+        if has_native_kv || has_archive {
             let end = segment
                 .offset
                 .checked_add(segment.bytes)
@@ -2551,8 +2436,8 @@ fn reject_unsupported_segment_codecs(manifest: &HandoffManifest) -> Result<()> {
                     manifest.kv_bytes
                 );
             }
-            let expected_kv = if has_cachegen_kv {
-                identity.is_cachegen_archive()
+            let expected_kv = if has_archive {
+                identity.kv_archive_codec() == archive
             } else {
                 identity.is_native_kv_page()
             };
@@ -2566,9 +2451,9 @@ fn reject_unsupported_segment_codecs(manifest: &HandoffManifest) -> Result<()> {
             }
         }
         // The payload codec describes the assembled envelope. Exact native KV
-        // segments remain byte-for-byte members of the raw envelope; a future
-        // codec that transforms stored bytes must upgrade that envelope rather
-        // than leave it claiming raw.
+        // segments remain byte-for-byte members of the raw envelope; an
+        // archive codec that transforms stored bytes upgrades that envelope to
+        // its own rather than leave it claiming raw.
     }
     Ok(())
 }
@@ -2608,9 +2493,11 @@ fn validate_manifest_compatibility(manifest: &HandoffManifest) -> Result<()> {
         );
     }
     if per_segment_identity_version(manifest.version) {
-        require_per_segment_identities(manifest)?;
+        require_per_segment_identities(manifest).map_err(L3RestoreInvalidation::corrupt)?;
     }
-    manifest.validate_chain()?;
+    manifest
+        .validate_chain()
+        .map_err(L3RestoreInvalidation::corrupt)?;
     reject_unsupported_codec(manifest)?;
     reject_unsupported_segment_codecs(manifest)
 }
@@ -2626,11 +2513,11 @@ fn decode_manifest(payload_digest: &str, bytes: &[u8]) -> Result<HandoffManifest
             // may not decode — reject, never default to raw or to the payload
             // codec.
             if manifest.codec.is_none() {
-                bail!(
+                return Err(L3RestoreInvalidation::corrupt(anyhow::anyhow!(
                     "manifest {payload_digest} at version {MANIFEST_VERSION} is missing its required codec identity"
-                );
+                )));
             }
-            require_per_segment_identities(&manifest)?;
+            require_per_segment_identities(&manifest).map_err(L3RestoreInvalidation::corrupt)?;
         }
         LEGACY_PER_SEGMENT_IDENTITY_MANIFEST_VERSION => {
             // The per-segment format without chains is read-only. It carries
@@ -2638,11 +2525,11 @@ fn decode_manifest(payload_digest: &str, bytes: &[u8]) -> Result<HandoffManifest
             // stripped payload codec or segment identity is rejected the same
             // way rather than reinterpreted.
             if manifest.codec.is_none() {
-                bail!(
+                return Err(L3RestoreInvalidation::corrupt(anyhow::anyhow!(
                     "manifest {payload_digest} at version {LEGACY_PER_SEGMENT_IDENTITY_MANIFEST_VERSION} is missing its required codec identity"
-                );
+                )));
             }
-            require_per_segment_identities(&manifest)?;
+            require_per_segment_identities(&manifest).map_err(L3RestoreInvalidation::corrupt)?;
         }
         LEGACY_PAYLOAD_CODEC_MANIFEST_VERSION => {
             // Payload-level codec format: codec identity is carried once at the payload
@@ -2651,9 +2538,9 @@ fn decode_manifest(payload_digest: &str, bytes: &[u8]) -> Result<HandoffManifest
             // current), and no per-segment identity exists to normalize —
             // the payload gate below covers what the segments decode as.
             if manifest.codec.is_none() {
-                bail!(
+                return Err(L3RestoreInvalidation::corrupt(anyhow::anyhow!(
                     "manifest {payload_digest} at version {LEGACY_PAYLOAD_CODEC_MANIFEST_VERSION} is missing its required codec identity"
-                );
+                )));
             }
         }
         LEGACY_MANIFEST_VERSION => {
@@ -2676,7 +2563,9 @@ fn decode_manifest(payload_digest: &str, bytes: &[u8]) -> Result<HandoffManifest
     }
     // Only the current version may carry a chain; a chain on a legacy
     // version is a record this format never wrote.
-    manifest.validate_chain()?;
+    manifest
+        .validate_chain()
+        .map_err(L3RestoreInvalidation::corrupt)?;
     // Central capability gate: no load entry point returns a manifest whose
     // codecs this build cannot decode. Startup reconciliation quarantines it,
     // manifest_for_prefix prunes the link and falls back to a shorter prefix,
@@ -2684,10 +2573,10 @@ fn decode_manifest(payload_digest: &str, bytes: &[u8]) -> Result<HandoffManifest
     reject_unsupported_codec(&manifest)?;
     reject_unsupported_segment_codecs(&manifest)?;
     if manifest.payload_digest != payload_digest {
-        bail!(
+        return Err(L3RestoreInvalidation::corrupt(anyhow::anyhow!(
             "manifest key {payload_digest} disagrees with payload digest {}",
             manifest.payload_digest
-        );
+        )));
     }
     Ok(manifest)
 }

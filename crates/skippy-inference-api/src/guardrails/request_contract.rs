@@ -13,7 +13,7 @@ pub fn from_request(request: &GenerationRequest) -> GuardrailRequestContract {
         request.tools.as_ref(),
         request.tool_choice.as_ref(),
         request.parallel_tool_calls,
-        request.response_format.as_ref(),
+        request.response_format.as_deref(),
         request.extra.get(MESH_GUARDRAILS_FIELD),
     )
 }

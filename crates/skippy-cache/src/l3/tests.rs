@@ -923,6 +923,7 @@ fn future_version_raw_manifest_is_refused_at_commit_and_leaves_no_manifest() {
     let error = store
         .commit(&manifest)
         .expect_err("a future manifest version must not commit");
+    assert!(!error.is::<L3RestoreInvalidation>());
     assert!(
         error.to_string().contains("version"),
         "commit error should name the version: {error}"
@@ -1070,6 +1071,10 @@ fn stripping_identity_from_a_v5_segment_rejects_everywhere() {
     let error = store
         .load_manifest(&manifest.payload_digest)
         .expect_err("a stripped v5 segment identity must not load");
+    assert!(matches!(
+        error.downcast_ref::<L3RestoreInvalidation>(),
+        Some(L3RestoreInvalidation::Corrupt(_))
+    ));
     assert!(
         error.to_string().contains("per-segment codec identity"),
         "load error should name the missing per-segment identity: {error}"
@@ -1725,6 +1730,16 @@ fn tampered_new_segment_fails_chain_or_digest_verification() {
     drop(held);
     let child_path = store.manifest_path(&child.payload_digest);
     let child_bytes = fs::read(&child_path).expect("read chained manifest");
+    let mut wrong_key = child.clone();
+    wrong_key.payload_digest = parent.payload_digest.clone();
+    let error = store
+        .assemble(&wrong_key)
+        .expect_err("a different chain key must fail");
+    assert!(matches!(
+        error.downcast_ref::<L3RestoreInvalidation>(),
+        Some(L3RestoreInvalidation::Corrupt(_))
+    ));
+    assert!(error.to_string().contains("chains to"), "{error}");
 
     // Bytes that no longer match their ref fail the per-segment digest. A
     // failed verification quarantines the corrupt bytes, so the restore
@@ -1759,6 +1774,10 @@ fn tampered_new_segment_fails_chain_or_digest_verification() {
     let error = store
         .load_manifest(&child.payload_digest)
         .expect_err("a swapped new segment must not load");
+    assert!(matches!(
+        error.downcast_ref::<L3RestoreInvalidation>(),
+        Some(L3RestoreInvalidation::Corrupt(_))
+    ));
     assert!(error.to_string().contains("chains to"), "{error}");
 
     // An inherited ref swapped for another stored segment breaks the key the
@@ -1770,6 +1789,10 @@ fn tampered_new_segment_fails_chain_or_digest_verification() {
     let error = store
         .load_manifest(&child.payload_digest)
         .expect_err("a swapped inherited ref must not load");
+    assert!(matches!(
+        error.downcast_ref::<L3RestoreInvalidation>(),
+        Some(L3RestoreInvalidation::Corrupt(_))
+    ));
     assert!(error.to_string().contains("chains to"), "{error}");
 }
 
@@ -2773,5 +2796,79 @@ fn concurrent_clear_and_evict_manifest_keys_keep_model_ledger_consistent() {
     assert!(
         committed_digests(&store).contains(&b_manifest.payload_digest),
         "other model's record was affected"
+    );
+}
+
+#[test]
+fn v5_kv_archive_envelope_names_one_codec_for_payload_and_segments() {
+    let root = temp_root("codec-v5-kv-archive");
+    let store = store(&root, 0);
+    let payload = vec![17u8; 8192];
+    let manifest = commit_payload(&store, &payload, 4096);
+
+    let mut turboquant = manifest.clone();
+    turboquant.payload_kind = "kv-recurrent".to_string();
+    turboquant.kv_bytes = 4096;
+    turboquant.kv_decoded_bytes = 16_384;
+    turboquant.recurrent_bytes = 4096;
+    turboquant.kv_desc_json = Some("{\"runtime\":\"native\"}".to_string());
+    turboquant.codec = Some(PayloadCodec::turboquant_kv_envelope());
+    turboquant.segments[0].codec_identity = Some(SegmentCodecIdentity::turboquant_archive(
+        16_384,
+        "blake3:turboquant-calibration".to_string(),
+    ));
+    assert_eq!(
+        turboquant.kv_archive_codec(),
+        Some(KvArchiveCodec::TurboQuant)
+    );
+    assert!(turboquant.uses_turboquant_kv());
+    assert!(!turboquant.uses_cachegen_kv());
+    assert_eq!(
+        store.assemble(&turboquant).expect("TurboQuant envelope"),
+        payload
+    );
+
+    // The envelope codec, the archive segment, and the calibration must all
+    // agree before any segment is read.
+    let mut raw_envelope = turboquant.clone();
+    raw_envelope.codec = Some(PayloadCodec::raw());
+    let error = store
+        .assemble(&raw_envelope)
+        .expect_err("a raw envelope cannot hold an archive segment");
+    assert!(error.to_string().contains("disagrees"), "{error}");
+
+    let mut cachegen_envelope = turboquant.clone();
+    cachegen_envelope.codec = Some(PayloadCodec::cachegen_kv_envelope());
+    assert!(
+        store.assemble(&cachegen_envelope).is_err(),
+        "a CacheGen envelope cannot hold a TurboQuant archive"
+    );
+
+    let mut uncalibrated = turboquant.clone();
+    uncalibrated.segments[0]
+        .codec_identity
+        .as_mut()
+        .expect("identity")
+        .calibration_digest = None;
+    assert!(
+        store.assemble(&uncalibrated).is_err(),
+        "a lossy archive without a calibration must not assemble"
+    );
+
+    // A newer archive format keeps its envelope and segment in step, so only
+    // the per-segment gate can refuse it.
+    let mut future = turboquant.clone();
+    future.codec.as_mut().expect("envelope codec").version += 1;
+    future.segments[0]
+        .codec_identity
+        .as_mut()
+        .expect("identity")
+        .version += 1;
+    let error = store
+        .assemble(&future)
+        .expect_err("a future TurboQuant representation must not assemble");
+    assert!(
+        error.to_string().contains("unsupported codec"),
+        "error should name the unsupported archive codec: {error}"
     );
 }

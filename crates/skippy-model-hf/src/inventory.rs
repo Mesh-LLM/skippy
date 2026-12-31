@@ -312,7 +312,7 @@ fn inventory_scan_entries(full_scan: bool) -> Vec<InventoryScanEntry> {
     let mut metadata_seen = HashSet::new();
     for path in local_gguf_paths(full_scan) {
         let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
-        if size < 500_000_000 {
+        if size < 500_000_000 || crate::store::local::is_cached_mtp_companion(&path) {
             continue;
         }
         let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {

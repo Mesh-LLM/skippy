@@ -30,6 +30,8 @@ mod cache_affinity;
 mod cache_payload;
 mod config;
 mod exact_state;
+#[cfg(test)]
+pub(crate) use exact_state::resident_preference::tests as restore_fixture;
 pub(crate) mod scheduling;
 pub use scheduling::{PREFILL_ADMISSION_ENV, prefill_admission_override};
 mod snapshot_validation;
@@ -283,7 +285,7 @@ pub struct KvStageIntegration {
     pub(crate) l3: Option<Arc<skippy_cache::L3Tier>>,
     /// Whether this stage passed the backend and dtype gate for serving-path
     /// CacheGen writes. Exposed in status so an opt-in fallback is visible.
-    pub(crate) cachegen_serving_enabled: bool,
+    pub(crate) disk_archive: Option<skippy_cache::KvArchiveCodec>,
     /// Manifest keys with an L3 fill in flight. Concurrent misses on one
     /// stored prefix must not each read it from disk: the loser prefills
     /// normally while the winner re-warms the radix for everyone.
@@ -1213,8 +1215,8 @@ impl KvStageIntegration {
             ),
             ("skippy.kv.l2.refused_bytes", json!(l2.refused_bytes)),
             (
-                "skippy.kv.l3.cachegen_enabled",
-                json!(self.cachegen_serving_enabled),
+                "skippy.kv.l3.archive_codec",
+                json!(self.disk_archive.map(skippy_cache::KvArchiveCodec::as_str)),
             ),
             (
                 "skippy.kv.output_token_entries",
