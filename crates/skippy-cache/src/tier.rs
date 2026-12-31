@@ -183,10 +183,13 @@ impl std::error::Error for L3LoadBoundExceeded {}
 /// it saves, without reading a segment.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct L3RestoreShape {
-    /// Bytes the restore brings into memory: the assembled payload, or for
-    /// a lossy KV archive envelope the greater of wire bytes and decoded KV
+    /// Bytes the restore brings into device memory: the assembled payload, or
+    /// for a lossy KV archive envelope the greater of wire bytes and decoded KV
     /// plus recurrent state so incompressible archives never under-report.
     pub bytes: u64,
+    /// Compressed/wire bytes read from disk and held in host staging before
+    /// decode (`manifest.total_bytes`). Equal to `bytes` for unarchived payloads.
+    pub wire_bytes: u64,
     /// How many records precede this one in its delta chain; zero for a
     /// complete write.
     pub chain_depth: u16,
@@ -204,6 +207,7 @@ impl L3RestoreShape {
         };
         Self {
             bytes,
+            wire_bytes: manifest.total_bytes,
             chain_depth: manifest.chain_depth(),
         }
     }
@@ -1020,6 +1024,20 @@ impl L3Tier {
         result
     }
 
+    /// Evict a single manifest key (for example after deterministic corruption
+    /// is detected during restore) without blocking lifecycle maintenance.
+    /// Returns `Ok(true)` if the manifest was removed, `Ok(false)` if it was
+    /// missing, pinned, or lifecycle maintenance was in progress.
+    pub fn invalidate_manifest(&self, manifest_key: &str) -> Result<bool> {
+        let Some(_operation) = self.manager.try_operation_guard() else {
+            return Ok(false);
+        };
+        let removed = self
+            .store()
+            .evict_manifest_keys(&[manifest_key.to_string()])?;
+        Ok(!removed.is_empty())
+    }
+
     /// The shape of the record at `location`, from its manifest alone: no
     /// segment is read, so a caller can price the restore before paying for
     /// it. As for [`Self::load`], the manifest must belong to this model and
@@ -1406,12 +1424,26 @@ mod tests {
             tier.restore_shape(&location).expect("shape"),
             L3RestoreShape {
                 bytes,
+                wire_bytes: bytes,
                 chain_depth: 0
             }
         );
         // A manifest written for another state is refused as a load would be.
         let other = L3Tier::open(root, 0, "blake3:other".to_string(), 4096).expect("open tier");
         assert!(other.restore_shape(&location).is_err());
+
+        // Invalidation removes the manifest so corrupt entries do not loop.
+        assert!(tier.invalidate_manifest(&digest).expect("invalidate"));
+        assert!(
+            !tier
+                .invalidate_manifest(&digest)
+                .expect("repeat invalidate")
+        );
+        assert!(
+            tier.locate_longest("ns", &tokens(4), 8)
+                .expect("locate after invalidate")
+                .is_none()
+        );
     }
 
     /// A KV page and the lossy archive `codec` makes of it: small enough to
@@ -1538,11 +1570,13 @@ mod tests {
                     10_257
                 }
             };
+            let expected_wire_bytes = archive_bytes.len() as u64 + recurrent.len() as u64;
             assert_eq!(
                 tier.restore_shape(&location)
                     .expect("shape from the manifest alone"),
                 L3RestoreShape {
                     bytes: expected_shape_bytes,
+                    wire_bytes: expected_wire_bytes,
                     chain_depth: 0
                 },
                 "an archive envelope counts the larger of its wire bytes and decoded KV plus recurrent state"

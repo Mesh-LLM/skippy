@@ -80,7 +80,7 @@ pub use gguf_writer::{
 };
 pub use kv_pages::{
     CheckpointParts, decode_cachegen_kv_page, decode_turboquant_kv_page, encode_cachegen_kv_page,
-    encode_turboquant_kv_page,
+    encode_turboquant_kv_page, validate_turboquant_kv_page,
 };
 pub use laya::{LayaMemory, LayaModel, LayaModelInfo};
 pub use logging::{

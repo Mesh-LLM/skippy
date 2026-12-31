@@ -226,10 +226,20 @@ pub fn encode_turboquant_kv_page(
     skippy_cache::turboquant::encode_page(&turboquant_page_layout(desc)?, raw)
 }
 
+/// Validate a TurboQuant archive against the runtime page descriptor (both
+/// framing and per-component geometry, dtypes, and transpose flags).
+pub fn validate_turboquant_kv_page(desc: &RuntimeKvPageDesc, archive: &[u8]) -> Result<()> {
+    let layout = turboquant_page_layout(desc)
+        .map_err(|err| kv_archive_decode_err(KvArchiveCodecKind::TurboQuant, err))?;
+    skippy_cache::turboquant::validate_archive_layout(archive, &layout)
+        .map_err(|err| kv_archive_decode_err(KvArchiveCodecKind::TurboQuant, err))
+}
+
 /// Restores the page bytes a TurboQuant archive approximates. Serving
 /// imports the result through the ordinary native page importer.
 pub fn decode_turboquant_kv_page(desc: &RuntimeKvPageDesc, archive: &[u8]) -> Result<Vec<u8>> {
     let raw_len = validate_archive_payload_len(desc, KvArchiveCodecKind::TurboQuant)?;
+    validate_turboquant_kv_page(desc, archive)?;
     decode_turboquant_composite_page(archive, raw_len)
 }
 
@@ -311,11 +321,17 @@ fn kv_component_layout(
     payload_bytes: u64,
     flags: u64,
 ) -> Result<ComponentLayout> {
+    let k_type = value_type(k_type)?;
+    let v_type = if v_row_bytes == 0 && flags & KV_PAGE_FLAG_V_TRANSPOSED == 0 {
+        k_type
+    } else {
+        value_type(v_type)?
+    };
     Ok(ComponentLayout {
         token_count,
         layer_count,
-        k_type: value_type(k_type)?,
-        v_type: value_type(v_type)?,
+        k_type,
+        v_type,
         k_row_bytes,
         v_row_bytes,
         v_element_bytes,
@@ -779,8 +795,14 @@ impl StageSession {
         desc: &RuntimeKvPageDesc,
         archive: &[u8],
     ) -> Result<()> {
+        validate_turboquant_kv_page(desc, archive)?;
         match prepare_turboquant_import_plan(desc)? {
             TurboQuantImportPlan::Composite { raw_len } => {
+                if desc.codec == skippy_ffi::KV_PAGE_CODEC_ISWA_COMPOSITE_V1
+                    && self.token_count != 0
+                {
+                    anyhow::bail!("composite ISWA KV page import requires a fresh session");
+                }
                 let page = decode_turboquant_composite_page(archive, raw_len)?;
                 self.import_kv_page(desc, page.as_slice())
             }
@@ -1419,5 +1441,53 @@ mod tests {
             .map(|err| err.codec),
             Some(KvArchiveCodecKind::TurboQuant)
         );
+    }
+
+    #[test]
+    fn turboquant_validation_rejects_descriptor_mismatch_with_matching_raw_len() {
+        use super::{
+            GGML_TYPE_F32, KV_PAGE_FLAG_V_TRANSPOSED, KvArchiveCodecKind, KvArchiveDecodeError,
+            validate_turboquant_kv_page,
+        };
+        let (desc, raw) = turboquant_page();
+        let archive = encode_turboquant_kv_page(&desc, &raw).expect("encode turboquant page");
+        validate_turboquant_kv_page(&desc, &archive.bytes).expect("matching descriptor validates");
+
+        let mut wrong_dtype = desc.clone();
+        wrong_dtype.k_type = GGML_TYPE_F32;
+        wrong_dtype.v_type = GGML_TYPE_F32;
+        assert_eq!(
+            KvArchiveDecodeError::find(
+                &validate_turboquant_kv_page(&wrong_dtype, &archive.bytes)
+                    .expect_err("dtype mismatch must fail even when raw_len matches")
+            )
+            .map(|err| err.codec),
+            Some(KvArchiveCodecKind::TurboQuant)
+        );
+
+        let mut transposed = desc;
+        transposed.flags |= KV_PAGE_FLAG_V_TRANSPOSED;
+        assert_eq!(
+            KvArchiveDecodeError::find(
+                &validate_turboquant_kv_page(&transposed, &archive.bytes)
+                    .expect_err("transpose mismatch must fail")
+            )
+            .map(|err| err.codec),
+            Some(KvArchiveCodecKind::TurboQuant)
+        );
+    }
+
+    #[test]
+    fn mla_key_only_page_ignores_unused_value_dtype() {
+        use super::validate_turboquant_kv_page;
+        let (mut desc, _) = turboquant_page();
+        desc.v_row_bytes = 0;
+        desc.v_element_bytes = 0;
+        desc.v_type = 999;
+        let k_bytes = desc.layer_count as u64 * desc.token_count * desc.k_row_bytes as u64;
+        desc.payload_bytes = k_bytes;
+        let raw = vec![0u8; k_bytes as usize];
+        let archive = encode_turboquant_kv_page(&desc, &raw).expect("encode MLA K-only page");
+        validate_turboquant_kv_page(&desc, &archive.bytes).expect("validate MLA K-only page");
     }
 }
