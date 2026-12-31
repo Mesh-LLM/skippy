@@ -199,6 +199,7 @@ fn direct_iteration_rechecks_deadline_after_worker_reply() {
             owner_count: AtomicUsize::new(1),
             worker: Mutex::new(None),
             step_cost: None,
+            active_transfers: None,
             shutdown_flush: Arc::default(),
             shutdown_deadline: Arc::default(),
             drop_shutdown_timeout: DROP_SHUTDOWN_JOIN_TIMEOUT,
@@ -521,6 +522,7 @@ fn tokens_queued_after_a_stop_are_not_delivered() {
             owner_count: AtomicUsize::new(1),
             worker: Mutex::new(None),
             step_cost: None,
+            active_transfers: None,
             shutdown_flush: Arc::default(),
             shutdown_deadline: Arc::default(),
             drop_shutdown_timeout: DROP_SHUTDOWN_JOIN_TIMEOUT,
@@ -705,6 +707,7 @@ fn feature_runtime_operations_execute_on_the_scheduler_worker() {
             shutdown_deadline,
             drop_shutdown_timeout: DROP_SHUTDOWN_JOIN_TIMEOUT,
             step_cost: None,
+            active_transfers: None,
         }),
     };
 
@@ -781,6 +784,7 @@ fn detached_runtime_operation_returns_before_work_completes() {
             shutdown_deadline,
             drop_shutdown_timeout: DROP_SHUTDOWN_JOIN_TIMEOUT,
             step_cost: None,
+            active_transfers: None,
         }),
     };
     let (started_tx, started_rx) = std_mpsc::sync_channel(1);
@@ -1065,6 +1069,7 @@ fn scheduler_with_full_queue() -> (IterationScheduler, std_mpsc::Receiver<Schedu
             owner_count: AtomicUsize::new(1),
             worker: Mutex::new(None),
             step_cost: None,
+            active_transfers: None,
             shutdown_flush: Arc::default(),
             shutdown_deadline: Arc::default(),
             drop_shutdown_timeout: DROP_SHUTDOWN_JOIN_TIMEOUT,
@@ -1599,6 +1604,7 @@ fn execute_decode_stream_preserves_stop_completion_when_cancelled_during_drain()
             owner_count: AtomicUsize::new(1),
             worker: Mutex::new(None),
             step_cost: None,
+            active_transfers: None,
             shutdown_flush: Arc::default(),
             shutdown_deadline: Arc::default(),
             drop_shutdown_timeout: DROP_SHUTDOWN_JOIN_TIMEOUT,
@@ -1749,6 +1755,7 @@ fn execute_decode_stream_preserves_stop_on_lookahead_error_and_propagates_earlie
             shutdown_deadline: Arc::default(),
             drop_shutdown_timeout: DROP_SHUTDOWN_JOIN_TIMEOUT,
             step_cost: None,
+            active_transfers: None,
         }),
     };
     let (queued_next2_tx, queued_next2_rx) = std_mpsc::channel();
@@ -1835,6 +1842,7 @@ fn execute_decode_stream_preserves_stop_on_lookahead_error_and_propagates_earlie
                 shutdown_deadline: Arc::default(),
                 drop_shutdown_timeout: DROP_SHUTDOWN_JOIN_TIMEOUT,
                 step_cost: None,
+                active_transfers: None,
             }),
         };
         let cancellation = skippy_inference_api::CancellationToken::new();
@@ -2282,6 +2290,7 @@ fn drop_with_stalled_worker_and_full_command_queue_detaches_within_deadline() {
             shutdown_deadline,
             drop_shutdown_timeout: Duration::from_millis(50),
             step_cost: None,
+            active_transfers: None,
         }),
     };
 
@@ -2455,6 +2464,7 @@ fn waiting_on_an_operation_the_scheduler_dropped_is_a_backend_error() {
             shutdown_deadline: Arc::default(),
             drop_shutdown_timeout: DROP_SHUTDOWN_JOIN_TIMEOUT,
             step_cost: None,
+            active_transfers: None,
         }),
     };
     let pending = scheduler.start_runtime("never-runs", |_| Ok(7)).unwrap();

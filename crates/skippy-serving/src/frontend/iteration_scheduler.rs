@@ -315,6 +315,7 @@ struct IterationSchedulerShared {
     /// integration with the shutdown flush, so a restore is priced with the
     /// terms the policy plans with. `None` without a step policy.
     step_cost: Option<Arc<std::sync::RwLock<OnlineStepCost>>>,
+    active_transfers: Option<Arc<crate::kv_integration::ActiveBusTransferTracker>>,
 }
 
 struct ScheduledRequest {
@@ -607,7 +608,7 @@ pub(crate) struct CacheRuntimeContext {
 }
 
 impl CacheRuntimeContext {
-    fn new(
+    pub(crate) fn new(
         operation_id: String,
         deadline: Instant,
         cancellation: Option<&skippy_inference_api::CancellationToken>,
@@ -618,6 +619,10 @@ impl CacheRuntimeContext {
             cancellation: cancellation.cloned(),
             state: Arc::new(AtomicU8::new(CACHE_OPERATION_ACTIVE)),
         }
+    }
+
+    pub(crate) fn deadline(&self) -> Instant {
+        self.deadline
     }
 
     pub(crate) fn ensure_active(&self) -> InferenceResult<()> {
@@ -1342,6 +1347,7 @@ impl IterationScheduler {
             config.batch.stall_cap_ms,
         );
         let step_cost = Some(step_planner.publish_cost());
+        let active_transfers = Some(step_planner.active_transfers());
         let uses_step_planner = step_planner.plans_batches();
         let step_planner = Some(step_planner);
         let pipeline_decode_groups = resolve_pipeline_decode_groups(
@@ -1494,6 +1500,7 @@ impl IterationScheduler {
                 shutdown_deadline,
                 drop_shutdown_timeout: DROP_SHUTDOWN_JOIN_TIMEOUT,
                 step_cost,
+                active_transfers,
             }),
         })
     }
@@ -1510,6 +1517,9 @@ impl IterationScheduler {
     pub(crate) fn set_shutdown_flush(&self, kv: Option<Arc<KvStageIntegration>>) {
         if let (Some(kv), Some(step_cost)) = (&kv, &self.shared.step_cost) {
             kv.set_step_cost(Arc::clone(step_cost));
+        }
+        if let (Some(kv), Some(active_transfers)) = (&kv, &self.shared.active_transfers) {
+            kv.set_active_transfers(Arc::clone(active_transfers));
         }
         let mut slot = self
             .shared
@@ -2224,10 +2234,11 @@ impl<T> PendingRuntime<T> {
     }
 }
 
-fn wait_for_cache_runtime<T>(
-    result: std_mpsc::Receiver<InferenceResult<SchedulerRuntimeOutcome<T>>>,
+pub(crate) fn wait_for_cache_result<T>(
+    result: std_mpsc::Receiver<InferenceResult<T>>,
     control: &CacheRuntimeContext,
-) -> InferenceResult<SchedulerRuntimeOutcome<T>> {
+    disconnected_message: &'static str,
+) -> InferenceResult<T> {
     loop {
         control.ensure_active()?;
         let remaining = control
@@ -2239,10 +2250,17 @@ fn wait_for_cache_runtime<T>(
             Err(std_mpsc::RecvTimeoutError::Timeout) => continue,
             Err(std_mpsc::RecvTimeoutError::Disconnected) => {
                 control.ensure_active()?;
-                return Err(InferenceError::backend("iteration scheduler stopped"));
+                return Err(InferenceError::backend(disconnected_message));
             }
         }
     }
+}
+
+fn wait_for_cache_runtime<T>(
+    result: std_mpsc::Receiver<InferenceResult<SchedulerRuntimeOutcome<T>>>,
+    control: &CacheRuntimeContext,
+) -> InferenceResult<SchedulerRuntimeOutcome<T>> {
+    wait_for_cache_result(result, control, "iteration scheduler stopped")
 }
 
 impl Clone for IterationScheduler {
@@ -2659,7 +2677,6 @@ impl SchedulerWorker {
                     limits,
                     engine,
                     |offers| self.cache_runtime_queue.device_import_offers_into(offers),
-                    &[],
                 );
             (admitted, runtime_idle)
         };

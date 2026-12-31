@@ -4,6 +4,7 @@
 use super::DirectIteration;
 use super::batch_policy::BatchLimits;
 use super::iteration_work::IterationWork;
+use crate::kv_integration::ActiveBusTransferTracker;
 use crate::runtime_state::RuntimeState;
 use skippy_protocol::{BatchMixing, BatchPolicyKind, PrefillPrompts};
 use skippy_scheduler::step_plan::{
@@ -118,6 +119,8 @@ pub(super) struct StepPlannerState {
     /// observation. The stage's KV integration reads it to price a restore
     /// against the prefill it saves.
     published: Option<Arc<RwLock<OnlineStepCost>>>,
+    active_transfers: Arc<ActiveBusTransferTracker>,
+    active_transfers_scratch: Vec<ActiveBusTransfer>,
     capture_offers: Vec<CacheCaptureOffer>,
     import_offers: Vec<DeviceImportOffer>,
     last_token_at: BTreeMap<String, Instant>,
@@ -158,6 +161,8 @@ impl StepPlannerState {
             policy,
             cost: OnlineStepCost::seeded(StepCostTerms::GB10_QWEN35_4B, ubatch),
             published: None,
+            active_transfers: Arc::new(ActiveBusTransferTracker::default()),
+            active_transfers_scratch: Vec::new(),
             capture_offers: Vec::new(),
             import_offers: Vec::new(),
             last_token_at: BTreeMap::new(),
@@ -186,6 +191,10 @@ impl StepPlannerState {
         let cell = Arc::new(RwLock::new(self.cost.clone()));
         self.published = Some(Arc::clone(&cell));
         cell
+    }
+
+    pub(super) fn active_transfers(&self) -> Arc<ActiveBusTransferTracker> {
+        Arc::clone(&self.active_transfers)
     }
 
     fn publish(&self) {
@@ -467,8 +476,7 @@ impl StepPlannerState {
 
     /// Populate reusable import offers and select the next admitted staged
     /// import's queue order under live KV-pool room, decode stall caps, and
-    /// active bus transfers.
-    #[allow(clippy::too_many_arguments)]
+    /// live active bus transfers.
     pub(super) fn select_staged_import_order(
         &mut self,
         runtime: &mut RuntimeState,
@@ -476,30 +484,35 @@ impl StepPlannerState {
         limits: BatchLimits,
         engine: EngineFacts,
         populate_imports: impl FnOnce(&mut Vec<DeviceImportOffer>),
-        active_transfers: &[ActiveBusTransfer],
     ) -> Option<u64> {
         let mut offers = std::mem::take(&mut self.import_offers);
         populate_imports(&mut offers);
         let selected_order = if offers.is_empty() {
             None
         } else {
-            self.plan_import_step_with_engine(
-                runtime,
-                queue,
-                limits,
-                engine,
-                &offers,
-                &[],
-                active_transfers,
-            )
-            .and_then(|decision| {
-                decision
-                    .plan
-                    .imports()
-                    .first()
-                    .map(|planned| planned.import)
-            })
-            .and_then(|idx| offers.get(idx).map(|offer| offer.order))
+            let mut transfers = std::mem::take(&mut self.active_transfers_scratch);
+            self.active_transfers.snapshot_into(&mut transfers);
+            let order = self
+                .plan_import_step_with_engine(
+                    runtime,
+                    queue,
+                    limits,
+                    engine,
+                    &offers,
+                    &[],
+                    &transfers,
+                )
+                .and_then(|decision| {
+                    decision
+                        .plan
+                        .imports()
+                        .first()
+                        .map(|planned| planned.import)
+                })
+                .and_then(|idx| offers.get(idx).map(|offer| offer.order));
+            transfers.clear();
+            self.active_transfers_scratch = transfers;
+            order
         };
         offers.clear();
         self.import_offers = offers;
@@ -581,7 +594,12 @@ impl StepPlannerState {
             let current_order = waiting[index].order;
             let current_session = queue[prompt_indices[index]].session_id.as_str();
             let awaitable = prefix_key.and_then(|key| {
-                waiting[index].next_checkpoint.and_then(|_| {
+                let active_transfer_leader = self.active_transfers.awaitable_tokens_for_prefix(
+                    key,
+                    current_done,
+                    waiting[index].remaining,
+                );
+                let checkpoint_leader = waiting[index].next_checkpoint.and_then(|_| {
                     let queued_leader = waiting
                         .iter()
                         .enumerate()
@@ -611,7 +629,8 @@ impl StepPlannerState {
                         None
                     };
                     queued_leader.max(in_flight_leader)
-                })
+                });
+                checkpoint_leader.max(active_transfer_leader)
             });
             waiting[index].prefix = Some(PrefixReuse {
                 key,
@@ -1754,5 +1773,101 @@ mod tests {
             assert_eq!(decision.plan.imports().len(), 1);
             assert_eq!(decision.plan.imports()[0].import, 1);
         }
+    }
+
+    #[test]
+    fn active_bus_transfer_tracker_holds_import_behind_stall_cap_and_marks_prefix_awaitable() {
+        let mut runtime = RuntimeState::new_modelless_with_capacity_for_test(4, 256);
+        let decode_only = VecDeque::from([decode_iter("active-decode", 64)]);
+        let offer = DeviceImportOffer {
+            order: 42,
+            prefix: PrefixKey(7),
+            tokens: NonZeroUsize::new(64).unwrap(),
+            kv_room_tokens: 64,
+            shape: CacheRestoreShape {
+                bytes: 4096,
+                chain_depth: 0,
+            },
+        };
+
+        for kind in [
+            BatchPolicyKind::ShortestFirst,
+            BatchPolicyKind::ArrivalOrder,
+        ] {
+            let mut planner = StepPlannerState::for_scheduler(kind, Some(512), NonZeroU32::new(20));
+            let tracker = planner.active_transfers();
+
+            // Active L3ToHost transfer consuming the UMA bus holds the import behind StallCap.
+            let guard = tracker.register(
+                std::num::NonZeroU64::new(16 << 30).unwrap(),
+                skippy_scheduler::step_plan::TransferDirection::L3ToHost,
+                Some(PrefixKey(99)),
+                NonZeroUsize::new(128),
+            );
+            let held = planner.select_staged_import_order(
+                &mut runtime,
+                &decode_only,
+                limits(4, 2048),
+                EngineFacts::default(),
+                |offers| offers.push(offer),
+            );
+            assert_eq!(
+                held, None,
+                "{kind:?}: active L3ToHost bus transfer must hold import behind StallCap"
+            );
+
+            // Dropping the guard releases bus contention and admits the import immediately.
+            drop(guard);
+            let admitted = planner.select_staged_import_order(
+                &mut runtime,
+                &decode_only,
+                limits(4, 2048),
+                EngineFacts::default(),
+                |offers| offers.push(offer),
+            );
+            assert_eq!(
+                admitted,
+                Some(42),
+                "{kind:?}: import must be admitted once active L3ToHost guard drops"
+            );
+        }
+
+        // Active L3ToHost transfer for a matching PrefixKey populates PrefixReuse::awaitable.
+        let mut planner = StepPlannerState::for_scheduler(
+            BatchPolicyKind::ShortestFirst,
+            Some(512),
+            NonZeroU32::new(20),
+        );
+        let tracker = planner.active_transfers();
+        let mut prompt = prompt_iter("waiting-sibling", 1, 256, 256, 0, true, false);
+        prompt.step_meta.prefix_key = Some(PrefixKey(55));
+        let queue = VecDeque::from([prompt]);
+
+        let guard = tracker.register(
+            std::num::NonZeroU64::new(4096).unwrap(),
+            skippy_scheduler::step_plan::TransferDirection::L3ToHost,
+            Some(PrefixKey(55)),
+            NonZeroUsize::new(192),
+        );
+        let queued = planner.queued_view(&queue, limits(4, 2048)).unwrap();
+        assert_eq!(
+            queued.waiting[0].prefix,
+            Some(PrefixReuse {
+                key: PrefixKey(55),
+                restorable_now: 0,
+                awaitable: NonZeroUsize::new(192),
+            })
+        );
+        drop(guard);
+
+        let queued_after = planner.queued_view(&queue, limits(4, 2048)).unwrap();
+        assert_eq!(
+            queued_after.waiting[0].prefix,
+            Some(PrefixReuse {
+                key: PrefixKey(55),
+                restorable_now: 0,
+                awaitable: None,
+            })
+        );
     }
 }

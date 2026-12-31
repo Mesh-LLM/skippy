@@ -6,9 +6,14 @@
 //! single-flight fill claim without evicting healthy cache entries.
 
 use std::{
-    collections::BTreeSet,
-    num::NonZeroUsize,
-    sync::{Arc, Mutex},
+    collections::{BTreeMap, BTreeSet, VecDeque},
+    num::{NonZeroU64, NonZeroUsize},
+    sync::{
+        Arc, Condvar, Mutex,
+        atomic::{AtomicU64, Ordering},
+        mpsc,
+    },
+    thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
 
@@ -17,15 +22,18 @@ use skippy_cache::{
     CacheBytesReconstructStats, ExactStatePayload, ExactStatePayloadKind, KvArchiveCodec,
     L3LifecycleBusy, L3LoadBoundExceeded, L3Location, L3RestoreShape,
 };
+use skippy_inference_api::InferenceResult;
 use skippy_runtime::RuntimeKvPageDesc;
 use skippy_scheduler::step_plan::{
-    CacheRestoreShape, DeviceImportOffer, DurableCandidate, HostSample, OnlineStepCost, PrefixKey,
-    RestoreCandidatePlan, RestoreCandidateView, RestoreChoice, RestorePolicy, RestorePricingPhase,
-    StagingOutcome, StepCostModel, StepCostTerms, StepShape, plan_durable_probes,
-    plan_restore_candidates,
+    ActiveBusTransfer, CacheRestoreShape, DeviceImportOffer, DurableCandidate, HostSample,
+    OnlineStepCost, PrefixKey, RestoreCandidatePlan, RestoreCandidateView, RestoreChoice,
+    RestorePolicy, RestorePricingPhase, StagingOutcome, StepCostModel, StepCostTerms, StepShape,
+    TransferDirection, plan_durable_probes, plan_restore_candidates,
 };
 
-use crate::frontend::iteration_scheduler::iteration_work::prefix_key_of;
+use crate::frontend::iteration_scheduler::{
+    CacheRuntimeContext, iteration_work::prefix_key_of, wait_for_cache_result,
+};
 use crate::telemetry::log_events::KvTier;
 
 use super::restore::{self, StagedRestoreRuntime};
@@ -51,24 +59,457 @@ impl L2Key {
     }
 }
 
+/// Default worker cap for a stage's bounded off-lock durable staging pool.
+pub(crate) const DEFAULT_STAGING_MAX_WORKERS: NonZeroUsize = NonZeroUsize::new(4).unwrap();
+const STAGING_POOL_DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
+const FILL_WAIT_POLL_INTERVAL: Duration = Duration::from_millis(10);
+
+#[derive(Debug)]
+struct TrackedBusTransfer {
+    id: u64,
+    transfer: ActiveBusTransfer,
+    target_tokens: Option<NonZeroUsize>,
+}
+
+/// Stage-scoped registry of in-flight `L3ToHost` and `HostToDevice` transfers.
+/// Shared between [`KvStageIntegration`] and the iteration scheduler's step planner.
+#[derive(Debug, Default)]
+pub(crate) struct ActiveBusTransferTracker {
+    next_id: AtomicU64,
+    entries: Mutex<Vec<TrackedBusTransfer>>,
+}
+
+impl ActiveBusTransferTracker {
+    pub(crate) fn register(
+        self: &Arc<Self>,
+        bytes_remaining: NonZeroU64,
+        direction: TransferDirection,
+        prefix: Option<PrefixKey>,
+        target_tokens: Option<NonZeroUsize>,
+    ) -> ActiveTransferGuard {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        self.entries
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(TrackedBusTransfer {
+                id,
+                transfer: ActiveBusTransfer {
+                    bytes_remaining,
+                    direction,
+                    prefix,
+                },
+                target_tokens,
+            });
+        ActiveTransferGuard {
+            tracker: Arc::clone(self),
+            id: Some(id),
+        }
+    }
+
+    pub(crate) fn snapshot_into(&self, out: &mut Vec<ActiveBusTransfer>) {
+        out.clear();
+        let entries = self
+            .entries
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        out.extend(entries.iter().map(|entry| entry.transfer));
+    }
+
+    pub(crate) fn awaitable_tokens_for_prefix(
+        &self,
+        key: PrefixKey,
+        current_done: usize,
+        fallback_remaining: NonZeroUsize,
+    ) -> Option<NonZeroUsize> {
+        let entries = self
+            .entries
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        entries
+            .iter()
+            .filter(|entry| {
+                matches!(
+                    entry.transfer.direction,
+                    TransferDirection::L3ToHost | TransferDirection::HostToDevice
+                ) && entry.transfer.prefix == Some(key)
+            })
+            .filter_map(|entry| match entry.target_tokens {
+                Some(target) => NonZeroUsize::new(target.get().saturating_sub(current_done)),
+                None => Some(fallback_remaining),
+            })
+            .max()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn len(&self) -> usize {
+        self.entries
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .len()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
+/// RAII guard removing an active transfer entry from [`ActiveBusTransferTracker`] on drop.
+#[derive(Debug)]
+pub(crate) struct ActiveTransferGuard {
+    tracker: Arc<ActiveBusTransferTracker>,
+    id: Option<u64>,
+}
+
+impl Drop for ActiveTransferGuard {
+    fn drop(&mut self) {
+        if let Some(id) = self.id.take() {
+            let mut entries = self
+                .tracker
+                .entries
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(pos) = entries.iter().position(|entry| entry.id == id) {
+                entries.swap_remove(pos);
+            }
+        }
+    }
+}
+
+/// Terminal signal broadcast when a single-flight L3 [`FillClaim`] completes or aborts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FillWaitOutcome {
+    /// Leader committed (or finished rewarming); waiters should re-check RAM/L2.
+    Completed,
+    /// Leader aborted, failed validation/import, or dropped unexpectedly.
+    Aborted,
+}
+
+#[derive(Debug, Default)]
+struct FillWaitEntry {
+    generation: u64,
+    waiters: usize,
+    last_outcome: Option<FillWaitOutcome>,
+}
+
+/// Sibling-waiter registry keyed by single-flight L3 fill claim key.
+///
+/// Lock order invariant: never acquire `InflightFillWaiters::state` while holding
+/// `KvStageIntegration::inflight_fills`. Waiters acquire `state` first and only
+/// peek `inflight_fills` while holding `state`; releasers remove from
+/// `inflight_fills`, drop that guard, and then call [`Self::notify`].
+#[derive(Debug, Default)]
+pub(crate) struct InflightFillWaiters {
+    state: Mutex<BTreeMap<String, FillWaitEntry>>,
+    changed: Condvar,
+}
+
+impl InflightFillWaiters {
+    pub(crate) fn notify(&self, key: &str, outcome: FillWaitOutcome) {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let entry = state.entry(key.to_string()).or_default();
+        entry.generation = entry.generation.wrapping_add(1);
+        entry.last_outcome = Some(outcome);
+        if state.len() > 256 {
+            state.retain(|candidate, entry| entry.waiters > 0 || candidate == key);
+        }
+        self.changed.notify_all();
+    }
+
+    pub(crate) fn wait_for_release(
+        &self,
+        claims: &Mutex<BTreeSet<String>>,
+        key: &str,
+        control: &CacheRuntimeContext,
+    ) -> InferenceResult<FillWaitOutcome> {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let still_active = claims
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .contains(key);
+        if !still_active {
+            let outcome = state
+                .get(key)
+                .and_then(|entry| entry.last_outcome)
+                .unwrap_or(FillWaitOutcome::Completed);
+            return Ok(outcome);
+        }
+        let start_generation = {
+            let entry = state.entry(key.to_string()).or_default();
+            entry.waiters += 1;
+            entry.generation
+        };
+        struct WaiterDecrement<'a> {
+            state: &'a Mutex<BTreeMap<String, FillWaitEntry>>,
+            key: &'a str,
+            armed: bool,
+        }
+        impl Drop for WaiterDecrement<'_> {
+            fn drop(&mut self) {
+                if self.armed {
+                    let mut state = self
+                        .state
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    if let Some(entry) = state.get_mut(self.key) {
+                        entry.waiters = entry.waiters.saturating_sub(1);
+                    }
+                }
+            }
+        }
+        let mut cleanup = WaiterDecrement {
+            state: &self.state,
+            key,
+            armed: true,
+        };
+        let result = loop {
+            if let Err(err) = control.ensure_active() {
+                break Err(err);
+            }
+            let remaining = control
+                .deadline()
+                .saturating_duration_since(Instant::now())
+                .min(FILL_WAIT_POLL_INTERVAL);
+            let (next_state, _) = self
+                .changed
+                .wait_timeout(state, remaining)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            state = next_state;
+            let entry_generation = state.get(key).map_or(start_generation, |e| e.generation);
+            let entry_outcome = state.get(key).and_then(|e| e.last_outcome);
+            let still_active = claims
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .contains(key);
+            if entry_generation != start_generation {
+                break Ok(entry_outcome.unwrap_or(FillWaitOutcome::Completed));
+            }
+            if !still_active {
+                break Ok(entry_outcome.unwrap_or(FillWaitOutcome::Completed));
+            }
+        };
+        if let Some(entry) = state.get_mut(key) {
+            entry.waiters = entry.waiters.saturating_sub(1);
+        }
+        cleanup.armed = false;
+        drop(state);
+        result
+    }
+
+    #[cfg(test)]
+    pub(crate) fn waiter_count(&self, key: &str) -> usize {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(key)
+            .map_or(0, |entry| entry.waiters)
+    }
+}
+
+type StagingJob = Box<dyn FnOnce() + Send + 'static>;
+
+#[derive(Default)]
+struct StagingQueueState {
+    queue: VecDeque<StagingJob>,
+    active_workers: usize,
+    spawned_workers: usize,
+    next_worker_id: usize,
+    closed: bool,
+    workers: Vec<JoinHandle<()>>,
+}
+
+struct StagingPoolInner {
+    max_workers: NonZeroUsize,
+    state: Mutex<StagingQueueState>,
+    available: Condvar,
+    drained: Condvar,
+}
+
+/// Stage-scoped lazy bounded worker pool for off-lock durable staging.
+pub(crate) struct StagingPool {
+    inner: Arc<StagingPoolInner>,
+    drain_timeout: Duration,
+}
+
+impl std::fmt::Debug for StagingPool {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StagingPool")
+            .field("max_workers", &self.inner.max_workers)
+            .finish()
+    }
+}
+
+impl StagingPool {
+    pub(crate) fn new(max_workers: NonZeroUsize) -> Self {
+        Self {
+            inner: Arc::new(StagingPoolInner {
+                max_workers,
+                state: Mutex::new(StagingQueueState::default()),
+                available: Condvar::new(),
+                drained: Condvar::new(),
+            }),
+            drain_timeout: STAGING_POOL_DRAIN_TIMEOUT,
+        }
+    }
+
+    pub(crate) fn max_workers(&self) -> NonZeroUsize {
+        self.inner.max_workers
+    }
+
+    pub(crate) fn try_submit(&self, job: StagingJob) -> Result<(), StagingJob> {
+        let mut state = self
+            .inner
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if state.closed {
+            return Err(job);
+        }
+        let in_flight = state.active_workers.saturating_add(state.queue.len());
+        if in_flight >= self.inner.max_workers.get() {
+            return Err(job);
+        }
+        state.queue.push_back(job);
+        let needed = state.active_workers.saturating_add(state.queue.len());
+        if state.spawned_workers < self.inner.max_workers.get() && needed > state.spawned_workers {
+            let worker_id = state.next_worker_id;
+            let worker_inner = Arc::clone(&self.inner);
+            match thread::Builder::new()
+                .name(format!("skippy-kv-staging-{worker_id}"))
+                .spawn(move || run_staging_worker(worker_inner))
+            {
+                Ok(handle) => {
+                    state.next_worker_id += 1;
+                    state.spawned_workers += 1;
+                    state.workers.push(handle);
+                }
+                Err(_) if state.spawned_workers == 0 => {
+                    let rejected = state.queue.pop_back().expect("just pushed job");
+                    return Err(rejected);
+                }
+                Err(_) => {}
+            }
+        }
+        self.inner.available.notify_one();
+        Ok(())
+    }
+}
+
+fn run_staging_worker(inner: Arc<StagingPoolInner>) {
+    loop {
+        let job = {
+            let mut state = inner
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            loop {
+                if let Some(job) = state.queue.pop_front() {
+                    state.active_workers += 1;
+                    break Some(job);
+                }
+                if state.closed {
+                    break None;
+                }
+                state = inner
+                    .available
+                    .wait(state)
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+            }
+        };
+        let Some(job) = job else {
+            break;
+        };
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job));
+        let mut state = inner
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.active_workers = state.active_workers.saturating_sub(1);
+        if state.closed && state.active_workers == 0 && state.queue.is_empty() {
+            inner.drained.notify_all();
+        }
+    }
+    let mut state = inner
+        .state
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    state.spawned_workers = state.spawned_workers.saturating_sub(1);
+    if state.spawned_workers == 0 {
+        inner.drained.notify_all();
+    }
+}
+
+impl Drop for StagingPool {
+    fn drop(&mut self) {
+        let handles = {
+            let mut state = self
+                .inner
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            state.closed = true;
+            state.queue.clear();
+            self.inner.available.notify_all();
+            let (mut state, _) = self
+                .inner
+                .drained
+                .wait_timeout_while(state, self.drain_timeout, |s| s.spawned_workers > 0)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if state.spawned_workers == 0 {
+                std::mem::take(&mut state.workers)
+            } else {
+                state.workers.clear();
+                Vec::new()
+            }
+        };
+        for handle in handles {
+            let _ = handle.join();
+        }
+    }
+}
+
 /// RAII guard for one single-flight L3 fill key in `KvStageIntegration::inflight_fills`.
-/// Dropping releases the key unless ownership was transferred via [`Self::take_key`].
+/// Dropping releases the key and wakes sibling waiters unless ownership was
+/// transferred via [`Self::take_key`].
 #[derive(Debug)]
 pub(crate) struct FillClaim {
     claims: Arc<Mutex<BTreeSet<String>>>,
+    waiters: Option<Arc<InflightFillWaiters>>,
     key: Option<String>,
+    outcome: FillWaitOutcome,
 }
 
 impl FillClaim {
+    #[cfg(test)]
     pub(crate) fn acquire(claims: &Arc<Mutex<BTreeSet<String>>>, key: String) -> Option<Self> {
+        Self::acquire_with_waiters(claims, None, key)
+    }
+
+    pub(crate) fn acquire_with_waiters(
+        claims: &Arc<Mutex<BTreeSet<String>>>,
+        waiters: Option<Arc<InflightFillWaiters>>,
+        key: String,
+    ) -> Option<Self> {
         let inserted = claims
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(key.clone());
         inserted.then(|| Self {
             claims: Arc::clone(claims),
+            waiters,
             key: Some(key),
+            outcome: FillWaitOutcome::Aborted,
         })
+    }
+
+    pub(crate) fn mark_committed(&mut self) {
+        self.outcome = FillWaitOutcome::Completed;
     }
 
     pub(crate) fn key(&self) -> Option<&str> {
@@ -87,6 +528,9 @@ impl Drop for FillClaim {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .remove(&key);
+            if let Some(waiters) = &self.waiters {
+                waiters.notify(&key, self.outcome);
+            }
         }
     }
 }
@@ -182,6 +626,10 @@ pub(crate) struct StagingLease {
 impl StagingLease {
     pub(crate) fn index(&self) -> usize {
         self.index
+    }
+
+    pub(crate) fn prefix_key(&self) -> PrefixKey {
+        self.prefix_key
     }
 
     pub(crate) fn staged_tokens(&self) -> NonZeroUsize {
@@ -304,6 +752,10 @@ impl StagingLease {
             StagingOutcome::Commit => {
                 let kv_desc = payload.kv_desc();
                 drop(reservation);
+                let mut claim = claim;
+                if let Some(claim) = claim.as_mut() {
+                    claim.mark_committed();
+                }
                 Some(CommittedStaging {
                     token_count,
                     shape,
@@ -460,25 +912,131 @@ impl KvStageIntegration {
         policy: RestorePolicy,
     ) -> PreparedStagedRestore {
         let prep_started = Instant::now();
-        let mut locations = vec![None; identities.len()];
-        let mut shapes = vec![None; identities.len()];
-
         if !self.should_lookup() || self.exact_state_payload().is_none() || self.l3.is_none() {
             return PreparedStagedRestore {
                 policy,
                 identities: identities.to_vec(),
-                locations,
+                locations: vec![None; identities.len()],
                 lease: None,
                 preparation_time: prep_started.elapsed(),
             };
         }
-
-        let mut views = self.snapshot_ram_candidates(identities, shared_durable_fallback);
+        let views = self.snapshot_ram_candidates(identities, shared_durable_fallback);
         let probes = plan_durable_probes(&views, policy);
+        if probes.is_empty() {
+            return PreparedStagedRestore {
+                policy,
+                identities: identities.to_vec(),
+                locations: vec![None; identities.len()],
+                lease: None,
+                preparation_time: prep_started.elapsed(),
+            };
+        }
+        self.run_durable_staging(
+            identities.to_vec(),
+            views,
+            probes,
+            shared_durable_fallback,
+            policy,
+            prep_started,
+            None,
+        )
+        .expect("uncancellable stage_exact_state_restore cannot return cancel/deadline error")
+    }
 
+    /// Stage a durable restore on this stage's bounded cancellable staging pool.
+    ///
+    /// Runs cheap RAM/radix planning synchronously first; if no durable probes
+    /// are needed or the staging pool is saturated, returns immediately with a
+    /// real `preparation_time` (shedding gracefully to RAM-only on saturation).
+    /// When a durable probe runs on the pool, cancellation or deadline expiry
+    /// returns immediately while the worker retains `FillClaim`,
+    /// `SnapshotReservation`, and `ActiveTransferGuard` until OS I/O finishes.
+    pub(crate) fn stage_exact_state_restore_for_request(
+        self: &Arc<Self>,
+        identities: &[PrefillKvIdentity],
+        shared_durable_fallback: bool,
+        policy: RestorePolicy,
+        control: &CacheRuntimeContext,
+    ) -> InferenceResult<PreparedStagedRestore> {
+        let prep_started = Instant::now();
+        control.ensure_active()?;
+
+        if !self.should_lookup() || self.exact_state_payload().is_none() || self.l3.is_none() {
+            return Ok(PreparedStagedRestore {
+                policy,
+                identities: identities.to_vec(),
+                locations: vec![None; identities.len()],
+                lease: None,
+                preparation_time: prep_started.elapsed(),
+            });
+        }
+
+        let views = self.snapshot_ram_candidates(identities, shared_durable_fallback);
+        let probes = plan_durable_probes(&views, policy);
+        if probes.is_empty() {
+            return Ok(PreparedStagedRestore {
+                policy,
+                identities: identities.to_vec(),
+                locations: vec![None; identities.len()],
+                lease: None,
+                preparation_time: prep_started.elapsed(),
+            });
+        }
+
+        let (tx, rx) = mpsc::sync_channel::<InferenceResult<PreparedStagedRestore>>(1);
+        let kv = Arc::clone(self);
+        let job_identities = identities.to_vec();
+        let job_control = control.clone();
+        let job: StagingJob = Box::new(move || {
+            let result = kv.run_durable_staging(
+                job_identities,
+                views,
+                probes,
+                shared_durable_fallback,
+                policy,
+                prep_started,
+                Some(&job_control),
+            );
+            let _ = tx.send(result);
+        });
+
+        if self.staging_pool.try_submit(job).is_err() {
+            tracing::debug!(
+                max_workers = self.staging_pool.max_workers().get(),
+                "staging pool saturated; shedding durable restore to RAM-only"
+            );
+            return Ok(PreparedStagedRestore {
+                policy,
+                identities: identities.to_vec(),
+                locations: vec![None; identities.len()],
+                lease: None,
+                preparation_time: prep_started.elapsed(),
+            });
+        }
+
+        wait_for_cache_result(rx, control, "kv staging worker stopped")
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn run_durable_staging(
+        &self,
+        identities: Vec<PrefillKvIdentity>,
+        mut views: Vec<RestoreCandidateView>,
+        probes: Vec<skippy_scheduler::step_plan::DurableProbePlan>,
+        shared_durable_fallback: bool,
+        policy: RestorePolicy,
+        prep_started: Instant,
+        control: Option<&CacheRuntimeContext>,
+    ) -> InferenceResult<PreparedStagedRestore> {
+        let mut locations = vec![None; identities.len()];
+        let mut shapes = vec![None; identities.len()];
         let lookup_started = Instant::now();
-        let l3 = self.l3.as_ref().expect("l3 checked above");
+        let l3 = self.l3.as_ref().expect("l3 checked by caller");
         for probe in probes {
+            if let Some(ctrl) = control {
+                ctrl.ensure_active()?;
+            }
             let identity = &identities[probe.index];
             let tokens = if shared_durable_fallback {
                 self.durable_exact_lookup_token_ids(&identity.token_ids)
@@ -517,6 +1075,9 @@ impl KvStageIntegration {
             shapes[probe.index] = shape;
         }
         let lookup_time = lookup_started.elapsed();
+        if let Some(ctrl) = control {
+            ctrl.ensure_active()?;
+        }
 
         let deepest_context = views
             .iter()
@@ -540,25 +1101,27 @@ impl KvStageIntegration {
                     (Some(location), Some(shape)) => self.stage_durable_candidate(
                         index,
                         &identities[index],
+                        shared_durable_fallback,
                         l3,
                         location,
                         shape,
                         token_count,
                         lookup_time,
-                    ),
+                        control,
+                    )?,
                     _ => None,
                 }
             }
             _ => None,
         };
 
-        PreparedStagedRestore {
+        Ok(PreparedStagedRestore {
             policy,
-            identities: identities.to_vec(),
+            identities,
             locations,
             lease,
             preparation_time: prep_started.elapsed(),
-        }
+        })
     }
 
     fn plan_restore_with_cost(
@@ -694,20 +1257,29 @@ impl KvStageIntegration {
     ) -> Result<Option<ExactStateRestore>> {
         let token_count = staged.staged_tokens().get() as u64;
         let import_started = Instant::now();
-        let (kv_import_ms, recurrent_import_ms) =
-            match self.import_validated_payload(runtime, session_id, token_count, staged.payload())
-            {
-                Ok(timings) => timings,
-                Err(error) => {
-                    let outcome = if is_deterministic_native_import_error(&error) {
-                        StagingOutcome::CorruptPayload
-                    } else {
-                        StagingOutcome::TransientAbort
-                    };
-                    staged.resolve(outcome, self);
-                    return Err(error);
-                }
-            };
+        let transfer_guard = NonZeroU64::new(staged.shape().bytes).map(|bytes| {
+            self.active_transfers().register(
+                bytes,
+                TransferDirection::HostToDevice,
+                Some(staged.prefix_key()),
+                Some(staged.staged_tokens()),
+            )
+        });
+        let import_result =
+            self.import_validated_payload(runtime, session_id, token_count, staged.payload());
+        drop(transfer_guard);
+        let (kv_import_ms, recurrent_import_ms) = match import_result {
+            Ok(timings) => timings,
+            Err(error) => {
+                let outcome = if is_deterministic_native_import_error(&error) {
+                    StagingOutcome::CorruptPayload
+                } else {
+                    StagingOutcome::TransientAbort
+                };
+                staged.resolve(outcome, self);
+                return Err(error);
+            }
+        };
         let import_took = import_started.elapsed();
 
         let reconstruct = staged.reconstruct();
@@ -1044,14 +1616,16 @@ impl KvStageIntegration {
         &self,
         index: usize,
         identity: &PrefillKvIdentity,
+        shared_durable_fallback: bool,
         l3: &Arc<skippy_cache::L3Tier>,
         location: &L3Location,
         shape: L3RestoreShape,
         token_count: NonZeroUsize,
         lookup: Duration,
-    ) -> Option<StagingLease> {
+        control: Option<&CacheRuntimeContext>,
+    ) -> InferenceResult<Option<StagingLease>> {
         let Ok(native_kv_desc) = preflight_l3_kv_location(location) else {
-            return None;
+            return Ok(None);
         };
 
         if location.kv_archive.is_none()
@@ -1059,16 +1633,67 @@ impl KvStageIntegration {
         {
             match self.try_stage_from_l2(index, identity, l2, location, shape, token_count, lookup)
             {
-                Ok(lease) => return Some(lease),
-                Err(L2StageMiss::HeadroomRefused) => return None,
+                Ok(lease) => return Ok(Some(lease)),
+                Err(L2StageMiss::HeadroomRefused) => return Ok(None),
                 Err(L2StageMiss::MissOrEvicted) => {}
             }
         }
 
-        let claim = FillClaim::acquire(&self.inflight_fills, l3_fill_claim_key(l3, location))?;
-        let reservation = snapshot_headroom::reserve_staging(shape.bytes)?;
+        let claim_key = l3_fill_claim_key(l3, location);
+        let Some(claim) = FillClaim::acquire_with_waiters(
+            &self.inflight_fills,
+            Some(Arc::clone(&self.inflight_fill_waiters)),
+            claim_key.clone(),
+        ) else {
+            let Some(ctrl) = control else {
+                return Ok(None);
+            };
+            let outcome = self.inflight_fill_waiters.wait_for_release(
+                &self.inflight_fills,
+                &claim_key,
+                ctrl,
+            )?;
+            if outcome != FillWaitOutcome::Completed {
+                return Ok(None);
+            }
+            let refreshed = self
+                .snapshot_ram_candidates(std::slice::from_ref(identity), shared_durable_fallback);
+            if let Some(view) = refreshed.first()
+                && view.radix_tokens.max(view.resident_tokens) >= token_count.get()
+            {
+                return Ok(None);
+            }
+            if location.kv_archive.is_none()
+                && let Some(l2) = &self.l2
+                && let Ok(lease) = self.try_stage_from_l2(
+                    index,
+                    identity,
+                    l2,
+                    location,
+                    shape,
+                    token_count,
+                    lookup,
+                )
+            {
+                return Ok(Some(lease));
+            }
+            return Ok(None);
+        };
+        let Some(reservation) = snapshot_headroom::reserve_staging(shape.bytes) else {
+            return Ok(None);
+        };
+        let transfer_guard = NonZeroU64::new(shape.bytes).map(|bytes| {
+            self.active_transfers().register(
+                bytes,
+                TransferDirection::L3ToHost,
+                Some(prefix_key_of(&location.prefix_key)),
+                Some(token_count),
+            )
+        });
         let fill_started = Instant::now();
-        let fill = match l3.load_bounded_for_restore(location, shape.bytes) {
+        let fill_result = l3.load_bounded_for_restore(location, shape.bytes);
+        drop(transfer_guard);
+        let fill = match fill_result {
             Ok(fill) => fill,
             Err(error) => {
                 if should_invalidate_l2_on_l3_load_error(&error)
@@ -1076,16 +1701,19 @@ impl KvStageIntegration {
                 {
                     l2.invalidate_digest(&location.manifest_key);
                 }
-                return None;
+                return Ok(None);
             }
         };
         let fill_time = fill_started.elapsed();
+        if let Some(ctrl) = control {
+            ctrl.ensure_active()?;
+        }
 
         if fill.payload.byte_len() == 0 || fill.token_count != location.token_count {
             if let Some(l2) = &self.l2 {
                 l2.invalidate_digest(&location.manifest_key);
             }
-            return None;
+            return Ok(None);
         }
         if (location.native_kv_passthrough || location.kv_archive.is_some())
             && (fill.kv_desc_json != location.kv_desc_json
@@ -1095,10 +1723,10 @@ impl KvStageIntegration {
             if let Some(l2) = &self.l2 {
                 l2.invalidate_digest(&location.manifest_key);
             }
-            return None;
+            return Ok(None);
         }
         if !self.native_payload_is_complete(fill.payload.kind()) {
-            return None;
+            return Ok(None);
         }
         let kv_desc = match native_kv_desc {
             Some(desc) => Some(desc),
@@ -1109,7 +1737,7 @@ impl KvStageIntegration {
                         if let Some(l2) = &self.l2 {
                             l2.invalidate_digest(&location.manifest_key);
                         }
-                        return None;
+                        return Ok(None);
                     }
                 },
                 None => None,
@@ -1121,7 +1749,7 @@ impl KvStageIntegration {
             if let Some(l2) = &self.l2 {
                 l2.invalidate_digest(&location.manifest_key);
             }
-            return None;
+            return Ok(None);
         };
 
         let logical_bytes = if fill.kv_archive.is_some() {
@@ -1141,7 +1769,7 @@ impl KvStageIntegration {
             Some(KvArchiveCodec::TurboQuant) => StagedSource::L3TurboQuant,
             None => StagedSource::L3,
         };
-        Some(StagingLease {
+        Ok(Some(StagingLease {
             index,
             prefix_key: prefix_key_of(&location.prefix_key),
             token_count,
@@ -1161,7 +1789,7 @@ impl KvStageIntegration {
             reconstruct,
             claim: Some(claim),
             reservation,
-        })
+        }))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2011,6 +2639,442 @@ mod tests {
         assert!(format!("{err:#}").contains("transient backend error"));
         assert_eq!(dirty_runtime.rollbacks, 1);
         assert!(kv.inflight_fills.lock().unwrap().is_empty());
+        root.close().unwrap();
+    }
+
+    #[cfg(unix)]
+    struct PausedRead {
+        path: std::path::PathBuf,
+        original_bytes: Vec<u8>,
+        writer: Option<std::fs::File>,
+        restored: bool,
+    }
+
+    #[cfg(unix)]
+    impl PausedRead {
+        fn new(path: std::path::PathBuf) -> Self {
+            use std::os::unix::ffi::OsStrExt;
+            let original_bytes = std::fs::read(&path).unwrap();
+            std::fs::remove_file(&path).unwrap();
+            let c_path = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
+            // SAFETY: c_path is a valid NUL-terminated path inside this test's tempdir.
+            assert_eq!(unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) }, 0);
+            Self {
+                path,
+                original_bytes,
+                writer: None,
+                restored: false,
+            }
+        }
+
+        fn try_open_writer(&mut self) -> std::io::Result<bool> {
+            use std::os::unix::fs::OpenOptionsExt;
+            if self.writer.is_some() {
+                return Ok(true);
+            }
+            match std::fs::OpenOptions::new()
+                .write(true)
+                .custom_flags(libc::O_NONBLOCK)
+                .open(&self.path)
+            {
+                Ok(file) => {
+                    self.writer = Some(file);
+                    Ok(true)
+                }
+                Err(error) if error.raw_os_error() == Some(libc::ENXIO) => Ok(false),
+                Err(error) => Err(error),
+            }
+        }
+
+        fn wait_for_reader(&mut self, timeout: Duration) {
+            let deadline = Instant::now() + timeout;
+            loop {
+                match self.try_open_writer() {
+                    Ok(true) => return,
+                    Ok(false) => {
+                        assert!(
+                            Instant::now() < deadline,
+                            "staging reader never opened paused FIFO {}",
+                            self.path.display()
+                        );
+                        std::thread::sleep(Duration::from_millis(2));
+                    }
+                    Err(error) => panic!("open paused FIFO {}: {error}", self.path.display()),
+                }
+            }
+        }
+
+        fn finish(mut self, timeout: Duration) {
+            use std::io::Write as _;
+            let deadline = Instant::now() + timeout;
+            while self.writer.is_none() && Instant::now() < deadline {
+                if matches!(self.try_open_writer(), Ok(true) | Err(_)) {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            if let Some(mut writer) = self.writer.take() {
+                let _ = writer.write_all(&self.original_bytes);
+                let _ = writer.flush();
+                drop(writer);
+            }
+            let _ = std::fs::remove_file(&self.path);
+            let _ = std::fs::write(&self.path, &self.original_bytes);
+            self.restored = true;
+        }
+    }
+
+    #[cfg(unix)]
+    impl Drop for PausedRead {
+        fn drop(&mut self) {
+            if !self.restored {
+                let _ = self.try_open_writer();
+                drop(self.writer.take());
+                let _ = std::fs::remove_file(&self.path);
+                let _ = std::fs::write(&self.path, &self.original_bytes);
+                self.restored = true;
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    fn wait_until(timeout: Duration, mut predicate: impl FnMut() -> bool) -> bool {
+        let deadline = Instant::now() + timeout;
+        while Instant::now() < deadline {
+            if predicate() {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        predicate()
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn staging_pool_cancel_deadline_and_saturation_preserve_guards_until_io_finishes() {
+        let _headroom_guard = super::super::TEST_HEADROOM_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let root = tempfile::tempdir().unwrap();
+        let (kv, config, base) = fixture(root.path());
+        let kv = Arc::new(kv.with_staging_max_workers(NonZeroUsize::new(1).unwrap()));
+        let tokens = [1, 2, 3, 4, 5, 6, 7, 8];
+        let identity = kv.prefill_identity(&config, &base, 0, &tokens);
+        let _manifest_key = spill_kv(&kv, &identity, &tokens);
+        let l3 = kv.l3.as_ref().unwrap();
+        let loc = l3
+            .locate_longest(&identity.namespace, &tokens, 8)
+            .unwrap()
+            .unwrap();
+        let expected_prefix = prefix_key_of(&loc.prefix_key);
+        let index_path = std::fs::read_dir(root.path().join("pack-indexes"))
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        let policy = RestorePolicy::LocalExtend {
+            stride_tokens: NonZeroUsize::new(4).unwrap(),
+        };
+
+        // 1. Cancellation returns immediately while FillClaim, SnapshotReservation,
+        //    and ActiveBusTransfer(L3ToHost) stay live until OS I/O unblocks.
+        //    While the single worker is busy, a second request sheds to RAM-only.
+        let mut paused = PausedRead::new(index_path.clone());
+        let cancel_token = skippy_inference_api::CancellationToken::new();
+        let control = CacheRuntimeContext::new(
+            "cancel-req".to_string(),
+            Instant::now() + Duration::from_secs(30),
+            Some(&cancel_token),
+        );
+        let kv_req = Arc::clone(&kv);
+        let id_req = identity.clone();
+        let handle = thread::spawn(move || {
+            kv_req.stage_exact_state_restore_for_request(
+                std::slice::from_ref(&id_req),
+                false,
+                policy,
+                &control,
+            )
+        });
+
+        paused.wait_for_reader(Duration::from_secs(5));
+        assert_eq!(kv.inflight_fills.lock().unwrap().len(), 1);
+        assert!(snapshot_headroom::reserved_bytes() > 0);
+        let mut transfers = Vec::new();
+        kv.active_transfers().snapshot_into(&mut transfers);
+        assert_eq!(transfers.len(), 1);
+        assert_eq!(transfers[0].direction, TransferDirection::L3ToHost);
+        assert_eq!(transfers[0].prefix, Some(expected_prefix));
+
+        // Saturated single-worker pool sheds cleanly to RAM-only with real preparation_time.
+        let shed_control = CacheRuntimeContext::new(
+            "shed-req".to_string(),
+            Instant::now() + Duration::from_secs(5),
+            None,
+        );
+        let shed = kv
+            .stage_exact_state_restore_for_request(
+                std::slice::from_ref(&identity),
+                false,
+                policy,
+                &shed_control,
+            )
+            .expect("saturated pool must shed to RAM-only instead of failing");
+        assert!(shed.lease().is_none());
+
+        cancel_token.cancel();
+        let err = handle
+            .join()
+            .unwrap()
+            .expect_err("cancelled caller must return immediately");
+        assert_eq!(
+            err.kind(),
+            skippy_inference_api::InferenceErrorKind::Cancelled
+        );
+        assert_eq!(kv.inflight_fills.lock().unwrap().len(), 1);
+        assert!(snapshot_headroom::reserved_bytes() > 0);
+        assert!(!kv.active_transfers().is_empty());
+
+        paused.finish(Duration::from_secs(5));
+        assert!(
+            wait_until(Duration::from_secs(5), || {
+                kv.inflight_fills.lock().unwrap().is_empty()
+                    && kv.active_transfers().is_empty()
+                    && snapshot_headroom::reserved_bytes() == 0
+            }),
+            "claim, reservation, and active transfer must clear after read unblocks"
+        );
+
+        // 2. Deadline expiry also returns immediately while guards stay live until I/O finishes.
+        let mut paused = PausedRead::new(index_path);
+        let deadline_control = CacheRuntimeContext::new(
+            "deadline-req".to_string(),
+            Instant::now() + Duration::from_millis(80),
+            None,
+        );
+        let kv_req = Arc::clone(&kv);
+        let id_req = identity.clone();
+        let handle = thread::spawn(move || {
+            kv_req.stage_exact_state_restore_for_request(
+                std::slice::from_ref(&id_req),
+                false,
+                policy,
+                &deadline_control,
+            )
+        });
+
+        paused.wait_for_reader(Duration::from_secs(5));
+        let err = handle
+            .join()
+            .unwrap()
+            .expect_err("expired caller must return Timeout");
+        assert_eq!(
+            err.kind(),
+            skippy_inference_api::InferenceErrorKind::Timeout
+        );
+        assert_eq!(kv.inflight_fills.lock().unwrap().len(), 1);
+        assert!(snapshot_headroom::reserved_bytes() > 0);
+        assert!(!kv.active_transfers().is_empty());
+
+        paused.finish(Duration::from_secs(5));
+        assert!(
+            wait_until(Duration::from_secs(5), || {
+                kv.inflight_fills.lock().unwrap().is_empty()
+                    && kv.active_transfers().is_empty()
+                    && snapshot_headroom::reserved_bytes() == 0
+            }),
+            "guards must clear cleanly after deadline-expired read unblocks"
+        );
+
+        drop(kv);
+        root.close().unwrap();
+    }
+
+    #[test]
+    fn sibling_coalescing_wakes_on_commit_abort_drop_and_sibling_cancel() {
+        let root = tempfile::tempdir().unwrap();
+        let (kv, config, base) = fixture(root.path());
+        let kv = Arc::new(kv);
+        let tokens = [1, 2, 3, 4, 5, 6, 7, 8];
+        let identity = kv.prefill_identity(&config, &base, 0, &tokens);
+        let manifest_key = spill_kv(&kv, &identity, &tokens);
+        let l3 = kv.l3.as_ref().unwrap();
+        let loc = l3
+            .locate_longest(&identity.namespace, &tokens, 8)
+            .unwrap()
+            .unwrap();
+        let claim_key = l3_fill_claim_key(l3, &loc);
+        let policy = RestorePolicy::LocalExtend {
+            stride_tokens: NonZeroUsize::new(4).unwrap(),
+        };
+
+        // Case 1: Request B waits on Request A's FillClaim; A commits + warms L2 -> B wakes and stages from L2.
+        let control_a = CacheRuntimeContext::new(
+            "req-a-commit".to_string(),
+            Instant::now() + Duration::from_secs(10),
+            None,
+        );
+        let prepared_a = kv
+            .stage_exact_state_restore_for_request(
+                std::slice::from_ref(&identity),
+                false,
+                policy,
+                &control_a,
+            )
+            .unwrap();
+        let lease_a = prepared_a.lease.expect("A staged from L3");
+        assert!(kv.inflight_fills.lock().unwrap().contains(&claim_key));
+
+        let kv_b = Arc::clone(&kv);
+        let id_b = identity.clone();
+        let control_b = CacheRuntimeContext::new(
+            "req-b-commit".to_string(),
+            Instant::now() + Duration::from_secs(10),
+            None,
+        );
+        let handle_b = thread::spawn(move || {
+            kv_b.stage_exact_state_restore_for_request(
+                std::slice::from_ref(&id_b),
+                false,
+                policy,
+                &control_b,
+            )
+        });
+
+        let wait_deadline = Instant::now() + Duration::from_secs(5);
+        while kv.inflight_fill_waiters.waiter_count(&claim_key) == 0 {
+            assert!(
+                Instant::now() < wait_deadline,
+                "B never waited on A's FillClaim"
+            );
+            thread::sleep(Duration::from_millis(2));
+        }
+
+        // Simulate A committing and promoting L2 before releasing its FillClaim.
+        let fill = l3.load(&loc).unwrap();
+        let desc: RuntimeKvPageDesc =
+            serde_json::from_str(fill.kv_desc_json.as_deref().unwrap()).unwrap();
+        assert!(kv.l2.as_ref().unwrap().promote(
+            &identity.namespace,
+            &tokens,
+            &manifest_key,
+            &fill.payload,
+            &ExactStateExtra {
+                kv_desc: Some(desc),
+            },
+        ));
+        let committed_a = lease_a
+            .resolve(StagingOutcome::Commit, &kv)
+            .expect("commit succeeds");
+        drop(committed_a);
+
+        let prepared_b = handle_b.join().unwrap().unwrap();
+        let lease_b = prepared_b
+            .lease
+            .expect("B must stage from warmed L2 after A commits");
+        assert_eq!(lease_b.source(), StagedSource::L2);
+        drop(lease_b);
+        kv.l2.as_ref().unwrap().invalidate_digest(&manifest_key);
+
+        // Case 2: Request B waits on A; A resolves CorruptPayload (and then Drop) -> B wakes cleanly with lease=None.
+        for use_corrupt in [true, false] {
+            let prepared_a = kv
+                .stage_exact_state_restore_for_request(
+                    std::slice::from_ref(&identity),
+                    false,
+                    policy,
+                    &control_a,
+                )
+                .unwrap();
+            let lease_a = prepared_a.lease.expect("A staged from L3");
+            let kv_b = Arc::clone(&kv);
+            let id_b = identity.clone();
+            let control_b = CacheRuntimeContext::new(
+                "req-b-abort".to_string(),
+                Instant::now() + Duration::from_secs(10),
+                None,
+            );
+            let handle_b = thread::spawn(move || {
+                kv_b.stage_exact_state_restore_for_request(
+                    std::slice::from_ref(&id_b),
+                    false,
+                    policy,
+                    &control_b,
+                )
+            });
+            let wait_deadline = Instant::now() + Duration::from_secs(5);
+            while kv.inflight_fill_waiters.waiter_count(&claim_key) == 0 {
+                assert!(Instant::now() < wait_deadline, "B never entered wait");
+                thread::sleep(Duration::from_millis(2));
+            }
+            if use_corrupt {
+                assert!(
+                    lease_a
+                        .resolve(StagingOutcome::CorruptPayload, &kv)
+                        .is_none()
+                );
+            } else {
+                drop(lease_a);
+            }
+            let prepared_b = handle_b.join().unwrap().unwrap();
+            assert!(
+                prepared_b.lease().is_none(),
+                "aborted/dropped leader must wake B cleanly without fail-storming"
+            );
+        }
+
+        // Case 3: B's cancellation wakes B immediately without disrupting A's FillClaim.
+        let prepared_a = kv
+            .stage_exact_state_restore_for_request(
+                std::slice::from_ref(&identity),
+                false,
+                policy,
+                &control_a,
+            )
+            .unwrap();
+        let lease_a = prepared_a.lease.expect("A staged from L3");
+        let cancel_b = skippy_inference_api::CancellationToken::new();
+        let control_b = CacheRuntimeContext::new(
+            "req-b-cancel".to_string(),
+            Instant::now() + Duration::from_secs(10),
+            Some(&cancel_b),
+        );
+        let kv_b = Arc::clone(&kv);
+        let id_b = identity.clone();
+        let handle_b = thread::spawn(move || {
+            kv_b.stage_exact_state_restore_for_request(
+                std::slice::from_ref(&id_b),
+                false,
+                policy,
+                &control_b,
+            )
+        });
+        let wait_deadline = Instant::now() + Duration::from_secs(5);
+        while kv.inflight_fill_waiters.waiter_count(&claim_key) == 0 {
+            assert!(Instant::now() < wait_deadline, "B never entered wait");
+            thread::sleep(Duration::from_millis(2));
+        }
+        cancel_b.cancel();
+        let err_b = handle_b
+            .join()
+            .unwrap()
+            .expect_err("cancelled B must return Cancelled");
+        assert_eq!(
+            err_b.kind(),
+            skippy_inference_api::InferenceErrorKind::Cancelled
+        );
+        assert!(
+            kv.inflight_fills.lock().unwrap().contains(&claim_key),
+            "cancelling B must not disrupt A's active FillClaim"
+        );
+        let committed_a = lease_a
+            .resolve(StagingOutcome::Commit, &kv)
+            .expect("A still commits cleanly");
+        drop(committed_a);
+        assert!(kv.inflight_fills.lock().unwrap().is_empty());
+
+        drop(kv);
         root.close().unwrap();
     }
 }

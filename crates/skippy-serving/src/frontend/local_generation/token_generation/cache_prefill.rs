@@ -279,36 +279,24 @@ impl StageOpenAiBackend {
         // Disk metadata probes and payload staging must not occupy the
         // iteration worker or runtime lock. Keep the original deadline: time
         // spent staging still consumes its budget.
-        if request
-            .cancellation
-            .is_some_and(skippy_inference_api::CancellationToken::is_cancelled)
-        {
-            return Err(InferenceError::cancelled("request cancelled"));
-        }
-        if prefill_deadline.is_expired_at(Instant::now()) {
-            return Err(InferenceError::timeout(
-                "generation deadline exceeded before cache staging",
-            ));
-        }
-        let prepared_restore = self.kv.as_ref().map(|kv| {
-            kv.stage_exact_state_restore(
+        let staging_control = crate::frontend::iteration_scheduler::CacheRuntimeContext::new(
+            request.ids.request_id_string(),
+            prefill_deadline.overall(),
+            request.cancellation,
+        );
+        staging_control.ensure_active()?;
+        let prepared_restore = match self.kv.as_ref() {
+            Some(kv) => Some(kv.stage_exact_state_restore_for_request(
                 lookup_identities.as_ref(),
                 false,
                 kv.local_restore_policy(),
-            )
-        });
-        if request
-            .cancellation
-            .is_some_and(skippy_inference_api::CancellationToken::is_cancelled)
-        {
+                &staging_control,
+            )?),
+            None => None,
+        };
+        if let Err(err) = staging_control.ensure_active() {
             drop(prepared_restore);
-            return Err(InferenceError::cancelled("request cancelled"));
-        }
-        if prefill_deadline.is_expired_at(Instant::now()) {
-            drop(prepared_restore);
-            return Err(InferenceError::timeout(
-                "generation deadline exceeded during cache staging",
-            ));
+            return Err(err);
         }
         let staged_tokens = prepared_restore
             .as_ref()

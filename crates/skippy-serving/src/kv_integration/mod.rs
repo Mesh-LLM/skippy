@@ -33,9 +33,12 @@ mod exact_state;
 pub(crate) mod scheduling;
 pub use scheduling::{PREFILL_ADMISSION_ENV, prefill_admission_override};
 mod snapshot_validation;
-pub(crate) use exact_state::staging::PreparedStagedRestore;
 #[cfg(test)]
 pub(crate) use exact_state::staging::StagingLease;
+pub(crate) use exact_state::staging::{
+    ActiveBusTransferTracker, DEFAULT_STAGING_MAX_WORKERS, FillWaitOutcome, InflightFillWaiters,
+    PreparedStagedRestore, StagingPool,
+};
 pub(crate) use exact_state::{
     CaptureAdmission, ExactStateAdmissionBudget, ExactStateKvExport, PrefixRestoreHit,
     SessionEndCapture, StagedFallbackRestore, StagedRestoreFallbackError,
@@ -291,6 +294,9 @@ pub struct KvStageIntegration {
     /// stored prefix must not each read it from disk: the loser prefills
     /// normally while the winner re-warms the radix for everyone.
     pub(crate) inflight_fills: Arc<Mutex<BTreeSet<String>>>,
+    pub(crate) inflight_fill_waiters: Arc<InflightFillWaiters>,
+    pub(crate) active_transfers: Arc<std::sync::OnceLock<Arc<ActiveBusTransferTracker>>>,
+    pub(crate) staging_pool: Arc<StagingPool>,
     /// The model has attention KV but no recurrent memory, so an exact-state
     /// entry legitimately carries an empty recurrent snapshot. Restores set
     /// the position directly instead of importing one. Never true for a
@@ -538,7 +544,7 @@ fn run_exact_state_record_job(
     observer: Option<&Arc<dyn KvLifecycleObserver>>,
     pending: PendingExactStateRecord,
     work: impl FnOnce(PendingExactStateRecord) -> Result<()>,
-) {
+) -> bool {
     let notify = |event: KvLifecycleEvent| {
         if let Some(observer) = observer {
             observer.observe(event);
@@ -561,16 +567,20 @@ fn run_exact_state_record_job(
             &page_id,
             bytes,
         );
-        return;
+        return false;
     }
 
-    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(pending))) {
-        Ok(Ok(())) => notify(KvLifecycleEvent::ExactStateRecordCompleted),
+    let succeeded = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(pending))) {
+        Ok(Ok(())) => {
+            notify(KvLifecycleEvent::ExactStateRecordCompleted);
+            true
+        }
         Ok(Err(_)) => {
             handles
                 .dropped
                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             notify(KvLifecycleEvent::ExactStateRecordFailed);
+            false
         }
         Err(_) => {
             handles
@@ -583,8 +593,9 @@ fn run_exact_state_record_job(
                 .worker_healthy
                 .store(false, std::sync::atomic::Ordering::Release);
             notify(KvLifecycleEvent::ExactStateRecordFailed);
+            false
         }
-    }
+    };
     finish_exact_state_record(
         handles.inflight_records,
         handles.pending_count,
@@ -592,6 +603,7 @@ fn run_exact_state_record_job(
         &page_id,
         bytes,
     );
+    succeeded
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -721,6 +733,25 @@ impl KvStageIntegration {
         cost: Arc<std::sync::RwLock<skippy_scheduler::step_plan::OnlineStepCost>>,
     ) {
         let _ = self.step_cost.set(cost);
+    }
+
+    /// Share the scheduler's live bus-transfer tracker so off-lock `L3ToHost`
+    /// loads and `HostToDevice` imports are visible to step planning.
+    pub(crate) fn set_active_transfers(&self, tracker: Arc<ActiveBusTransferTracker>) {
+        let _ = self.active_transfers.set(tracker);
+    }
+
+    pub(crate) fn active_transfers(&self) -> &Arc<ActiveBusTransferTracker> {
+        self.active_transfers
+            .get_or_init(|| Arc::new(ActiveBusTransferTracker::default()))
+    }
+
+    /// Configure the maximum number of concurrent workers in this stage's
+    /// off-lock durable staging pool (default: 4).
+    #[allow(dead_code)]
+    pub(crate) fn with_staging_max_workers(mut self, max_workers: std::num::NonZeroUsize) -> Self {
+        self.staging_pool = Arc::new(StagingPool::new(max_workers));
+        self
     }
 
     /// The queue to the durable spill worker while that worker is alive.

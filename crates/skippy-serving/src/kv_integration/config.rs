@@ -45,6 +45,7 @@ struct StartedRecordWorker {
     exact_blobs: Arc<Mutex<CacheBlobStore>>,
     inflight_records: Arc<Mutex<BTreeSet<String>>>,
     inflight_fills: Arc<Mutex<BTreeSet<String>>>,
+    inflight_fill_waiters: Arc<super::InflightFillWaiters>,
     exact_state_record_queue_bytes: Arc<std::sync::atomic::AtomicU64>,
     exact_state_records_queued: Arc<std::sync::atomic::AtomicU64>,
     exact_state_records_dropped: Arc<std::sync::atomic::AtomicU64>,
@@ -106,6 +107,8 @@ fn start_exact_record_worker(settings: RecordWorkerConfig<'_>) -> Result<Started
         |tier| tier.manager().fill_claims(),
     );
     let worker_inflight_fills = inflight_fills.clone();
+    let inflight_fill_waiters = Arc::new(super::InflightFillWaiters::default());
+    let worker_inflight_fill_waiters = inflight_fill_waiters.clone();
     let exact_state_record_queue_bytes = Arc::new(std::sync::atomic::AtomicU64::new(0));
     let worker_exact_state_record_queue_bytes = exact_state_record_queue_bytes.clone();
     let exact_state_records_queued = Arc::new(std::sync::atomic::AtomicU64::new(0));
@@ -163,7 +166,7 @@ fn start_exact_record_worker(settings: RecordWorkerConfig<'_>) -> Result<Started
                 while worker_exact_state_pause.load(std::sync::atomic::Ordering::Acquire) {
                     std::thread::sleep(std::time::Duration::from_millis(2));
                 }
-                super::run_exact_state_record_job(
+                let succeeded = super::run_exact_state_record_job(
                     super::ExactStateWorkerHandles {
                         inflight_records: &worker_inflight_records,
                         dropped: &worker_exact_state_records_dropped,
@@ -222,11 +225,19 @@ fn start_exact_record_worker(settings: RecordWorkerConfig<'_>) -> Result<Started
                 if let Some(fill_claim) = fill_claim {
                     // The filled entry is radix-resident now (or the
                     // insert failed, and a re-fill is the right call
-                    // either way): release the claim.
+                    // either way): release the claim and wake waiters.
                     worker_inflight_fills
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner)
                         .remove(&fill_claim);
+                    worker_inflight_fill_waiters.notify(
+                        &fill_claim,
+                        if succeeded {
+                            super::FillWaitOutcome::Completed
+                        } else {
+                            super::FillWaitOutcome::Aborted
+                        },
+                    );
                 }
             }
         });
@@ -252,6 +263,7 @@ fn start_exact_record_worker(settings: RecordWorkerConfig<'_>) -> Result<Started
         exact_blobs,
         inflight_records,
         inflight_fills,
+        inflight_fill_waiters,
         exact_state_record_queue_bytes,
         exact_state_records_queued,
         exact_state_records_dropped,
@@ -435,29 +447,7 @@ impl KvStageIntegration {
         );
         let worker_archive = disk_archive_codec(config, cache_config.codec);
         let shutdown_deadline = Arc::default();
-        let StartedRecordWorker {
-            radix,
-            exact_blobs,
-            inflight_records,
-            inflight_fills,
-            exact_state_record_queue_bytes,
-            exact_state_records_queued,
-            exact_state_records_dropped,
-            exact_state_records_pending,
-            admission_outstanding,
-            admission_best_effort_outstanding,
-            exact_state_record_worker_healthy,
-            exact_state_record_worker_panics,
-            exact_state_record_worker,
-            #[cfg(test)]
-            exact_state_worker_received,
-            #[cfg(test)]
-            exact_state_worker_pause,
-            #[cfg(test)]
-            l3_spill_worker_received,
-            #[cfg(test)]
-            l3_spill_worker_pause,
-        } = start_exact_record_worker(RecordWorkerConfig {
+        let worker = start_exact_record_worker(RecordWorkerConfig {
             config,
             resident: admitted.resident,
             worker_archive,
@@ -482,7 +472,7 @@ impl KvStageIntegration {
             prefill_admission,
             record_format: cache_config.record_format(),
             turn_persistence: cache_config.turn_persistence(),
-            inflight_records,
+            inflight_records: worker.inflight_records,
             resident_config,
             retention: cache_config.retention,
             // A flush needs somewhere to flush to: the policy is inert
@@ -498,41 +488,44 @@ impl KvStageIntegration {
                 resident_config.reserved_seq_count,
             ))),
             activations: Arc::new(Mutex::new(ResidentActivationCache::new(activation_config))),
-            radix,
-            exact_blobs,
+            radix: worker.radix,
+            exact_blobs: worker.exact_blobs,
             exact_max_entries,
             exact_byte_limits,
-            exact_state_record_worker,
+            exact_state_record_worker: worker.exact_state_record_worker,
             snapshot_export_failures: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             snapshot_headroom_skips: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             snapshot_size_probe_failures: Arc::new(std::sync::atomic::AtomicU64::new(0)),
-            exact_state_records_queued,
-            exact_state_records_dropped,
-            exact_state_records_pending,
-            admission_outstanding,
-            admission_best_effort_outstanding,
+            exact_state_records_queued: worker.exact_state_records_queued,
+            exact_state_records_dropped: worker.exact_state_records_dropped,
+            exact_state_records_pending: worker.exact_state_records_pending,
+            admission_outstanding: worker.admission_outstanding,
+            admission_best_effort_outstanding: worker.admission_best_effort_outstanding,
             exact_state_admission_budget: ExactStateAdmissionBudget::for_lanes(config.lane_count),
             #[cfg(test)]
             exact_state_captures_outstanding: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             #[cfg(test)]
-            exact_state_worker_received,
+            exact_state_worker_received: worker.exact_state_worker_received,
             #[cfg(test)]
-            exact_state_worker_pause,
+            exact_state_worker_pause: worker.exact_state_worker_pause,
             #[cfg(test)]
-            l3_spill_worker_received,
+            l3_spill_worker_received: worker.l3_spill_worker_received,
             #[cfg(test)]
-            l3_spill_worker_pause,
-            exact_state_record_worker_healthy,
-            exact_state_record_worker_panics,
+            l3_spill_worker_pause: worker.l3_spill_worker_pause,
+            exact_state_record_worker_healthy: worker.exact_state_record_worker_healthy,
+            exact_state_record_worker_panics: worker.exact_state_record_worker_panics,
             cache_healthy: Arc::new(std::sync::atomic::AtomicBool::new(true)),
             output_tokens: Arc::new(Mutex::new(OutputTokenCache::new(exact_max_entries))),
             split_prefill_tokens: Arc::new(Mutex::new(BTreeMap::new())),
             kv_lifecycle_observer: observer,
-            exact_state_record_queue_bytes,
+            exact_state_record_queue_bytes: worker.exact_state_record_queue_bytes,
             l2,
             l3,
             disk_archive: worker_archive,
-            inflight_fills,
+            inflight_fills: worker.inflight_fills,
+            inflight_fill_waiters: worker.inflight_fill_waiters,
+            active_transfers: Arc::new(std::sync::OnceLock::new()),
+            staging_pool: Arc::new(super::StagingPool::new(super::DEFAULT_STAGING_MAX_WORKERS)),
             dense_without_recurrent,
             resident_checkpoint_max_bytes,
         };

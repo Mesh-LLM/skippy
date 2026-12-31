@@ -303,6 +303,7 @@ mod tests {
                 owner_count: AtomicUsize::new(1),
                 worker: Mutex::new(None),
                 step_cost: None,
+                active_transfers: None,
                 shutdown_flush: Arc::default(),
                 shutdown_deadline: Arc::default(),
                 drop_shutdown_timeout: DROP_SHUTDOWN_JOIN_TIMEOUT,
