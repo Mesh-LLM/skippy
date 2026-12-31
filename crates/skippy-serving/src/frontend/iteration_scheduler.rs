@@ -587,6 +587,49 @@ struct RuntimeOperation {
     run: RuntimeOperationFn,
 }
 
+type CacheRuntimeOperationFn = Box<
+    dyn FnOnce(
+            &Arc<Mutex<RuntimeState>>,
+            Option<crate::kv_integration::PreparedStagedRestore>,
+        ) -> RuntimeOperationMetrics
+        + Send,
+>;
+
+struct CacheRuntimeOperation {
+    kind: RuntimeOperationKind,
+    label: &'static str,
+    control: Option<CacheRuntimeContext>,
+    fail: Option<Box<dyn FnOnce(InferenceError) + Send>>,
+    run: CacheRuntimeOperationFn,
+}
+
+impl CacheRuntimeOperation {
+    fn fail_with(self, error: InferenceError) {
+        if let Some(fail) = self.fail {
+            fail(error);
+        }
+    }
+}
+
+impl From<RuntimeOperation> for CacheRuntimeOperation {
+    fn from(operation: RuntimeOperation) -> Self {
+        let RuntimeOperation {
+            kind,
+            label,
+            control,
+            fail,
+            run,
+        } = operation;
+        Self {
+            kind,
+            label,
+            control,
+            fail,
+            run: Box::new(move |runtime, _staged| run(runtime)),
+        }
+    }
+}
+
 impl RuntimeOperation {
     fn fail_with(self, error: InferenceError) {
         if let Some(fail) = self.fail {
@@ -735,13 +778,30 @@ fn cache_runtime_operation<T>(
 where
     T: Send + 'static,
 {
-    cache_runtime_operation_with_staged(
+    let (op, result, control) = cache_runtime_operation_with_staged(
         label,
         operation_id,
         deadline,
         cancellation,
-        None,
         move |runtime, control, _prepared| operation(runtime, control),
+    );
+    let CacheRuntimeOperation {
+        kind,
+        label,
+        control: op_control,
+        fail,
+        run,
+    } = op;
+    (
+        RuntimeOperation {
+            kind,
+            label,
+            control: op_control,
+            fail,
+            run: Box::new(move |runtime| run(runtime, None)),
+        },
+        result,
+        control,
     )
 }
 
@@ -750,7 +810,6 @@ fn cache_runtime_operation_with_staged<T>(
     operation_id: String,
     deadline: Instant,
     cancellation: Option<&skippy_inference_api::CancellationToken>,
-    staged: Option<cache_runtime::StagedRestoreHandoff>,
     operation: impl FnOnce(
         &mut GlobalRuntimeMutation<'_>,
         &CacheRuntimeContext,
@@ -759,7 +818,7 @@ fn cache_runtime_operation_with_staged<T>(
     + Send
     + 'static,
 ) -> (
-    RuntimeOperation,
+    CacheRuntimeOperation,
     std_mpsc::Receiver<InferenceResult<SchedulerRuntimeOutcome<T>>>,
     CacheRuntimeContext,
 )
@@ -772,62 +831,59 @@ where
     let control = CacheRuntimeContext::new(operation_id, deadline, cancellation);
     let worker_control = control.clone();
     let origin = trace_context::current_frame();
-    let runtime_operation = RuntimeOperation {
+    let runtime_operation = CacheRuntimeOperation {
         kind: RuntimeOperationKind::Mutation,
         label,
         control: Some(control.clone()),
         fail: Some(Box::new(move |error| {
             let _ = fail_reply.send(Err(error));
         })),
-        run: Box::new(move |runtime: &Arc<Mutex<RuntimeState>>| {
-            let _origin = origin.as_ref().map(trace_context::Frame::enter);
-            let queue_wait_ms = enqueued_at.elapsed().as_secs_f64() * 1_000.0;
-            let lock_started = Instant::now();
-            // Compute meter: lock-held work only, as in `runtime_operation`.
-            let mut metered = Duration::ZERO;
-            let mut session_counts = None;
-            // Extract any staged restore BEFORE checking `ensure_active()`:
-            // if the caller already transitioned `control.state` (AcqRel) and
-            // took the slot, our mutex acquire synchronizes-with its release so
-            // `ensure_active()` (Acquire) is guaranteed to see the withdrawal
-            // and never invoke `operation` with a stolen `None`.
-            let prepared = staged.and_then(cache_runtime::StagedRestoreHandoff::take_for_execution);
-            let outcome = worker_control
-                .ensure_active()
-                .map(|()| lock_runtime(runtime));
-            let outcome = outcome.and_then(|mut runtime| {
-                if let Err(error) = worker_control.ensure_active() {
+        run: Box::new(
+            move |runtime: &Arc<Mutex<RuntimeState>>,
+                  prepared: Option<crate::kv_integration::PreparedStagedRestore>| {
+                let _origin = origin.as_ref().map(trace_context::Frame::enter);
+                let queue_wait_ms = enqueued_at.elapsed().as_secs_f64() * 1_000.0;
+                let lock_started = Instant::now();
+                // Compute meter: lock-held work only, as in `runtime_operation`.
+                let mut metered = Duration::ZERO;
+                let mut session_counts = None;
+                let outcome = worker_control
+                    .ensure_active()
+                    .map(|()| lock_runtime(runtime));
+                let outcome = outcome.and_then(|mut runtime| {
+                    if let Err(error) = worker_control.ensure_active() {
+                        session_counts = Some((
+                            runtime.active_session_count(),
+                            runtime.nonempty_active_session_count(),
+                        ));
+                        return Err(error);
+                    }
+                    let runtime_lock_wait_ms = lock_started.elapsed().as_secs_f64() * 1_000.0;
+                    let hold_started = Instant::now();
+                    let mut global = GlobalRuntimeMutation::from_global_worker_lock(&mut runtime);
+                    let result = operation(&mut global, &worker_control, prepared).map(|value| {
+                        let runtime_lock_hold_ms = hold_started.elapsed().as_secs_f64() * 1_000.0;
+                        SchedulerRuntimeOutcome {
+                            value,
+                            queue_wait_ms,
+                            runtime_lock_wait_ms,
+                            runtime_lock_hold_ms,
+                        }
+                    });
+                    metered = hold_started.elapsed();
                     session_counts = Some((
                         runtime.active_session_count(),
                         runtime.nonempty_active_session_count(),
                     ));
-                    return Err(error);
-                }
-                let runtime_lock_wait_ms = lock_started.elapsed().as_secs_f64() * 1_000.0;
-                let hold_started = Instant::now();
-                let mut global = GlobalRuntimeMutation::from_global_worker_lock(&mut runtime);
-                let result = operation(&mut global, &worker_control, prepared).map(|value| {
-                    let runtime_lock_hold_ms = hold_started.elapsed().as_secs_f64() * 1_000.0;
-                    SchedulerRuntimeOutcome {
-                        value,
-                        queue_wait_ms,
-                        runtime_lock_wait_ms,
-                        runtime_lock_hold_ms,
-                    }
+                    result
                 });
-                metered = hold_started.elapsed();
-                session_counts = Some((
-                    runtime.active_session_count(),
-                    runtime.nonempty_active_session_count(),
-                ));
-                result
-            });
-            let _ = reply.send(outcome);
-            RuntimeOperationMetrics {
-                compute: metered,
-                session_counts,
-            }
-        }),
+                let _ = reply.send(outcome);
+                RuntimeOperationMetrics {
+                    compute: metered,
+                    session_counts,
+                }
+            },
+        ),
     };
     (runtime_operation, result, control)
 }
@@ -855,12 +911,12 @@ enum SchedulerCommand {
     ExecuteIteration(Box<DirectIteration>),
     ExecuteRuntime(RuntimeOperation),
     ExecuteCacheAwareRuntime(
-        RuntimeOperation,
+        CacheRuntimeOperation,
         Arc<[i32]>,
         u64,
         CacheSchedulingPolicy,
         CacheAffinityRefresh,
-        Option<cache_runtime::StagedRestoreSlot>,
+        Option<crate::kv_integration::PreparedStagedRestore>,
     ),
     Cancel(String),
     Shutdown,
@@ -869,9 +925,8 @@ enum SchedulerCommand {
 impl SchedulerCommand {
     fn cache_control(&self) -> Option<&CacheRuntimeContext> {
         match self {
-            Self::ExecuteRuntime(op) | Self::ExecuteCacheAwareRuntime(op, ..) => {
-                op.control.as_ref()
-            }
+            Self::ExecuteRuntime(op) => op.control.as_ref(),
+            Self::ExecuteCacheAwareRuntime(op, ..) => op.control.as_ref(),
             _ => None,
         }
     }
@@ -968,8 +1023,10 @@ mod deferred_commands {
                 SchedulerCommand::Verify(operation) => verifications.push_back(operation),
                 SchedulerCommand::Draft(operation) => drafts.push_back(operation),
                 SchedulerCommand::ExecuteRuntime(operation)
-                | SchedulerCommand::ExecuteLaneRuntime(_, operation)
-                | SchedulerCommand::ExecuteCacheAwareRuntime(operation, ..) => {
+                | SchedulerCommand::ExecuteLaneRuntime(_, operation) => {
+                    operation.fail_with(error.clone());
+                }
+                SchedulerCommand::ExecuteCacheAwareRuntime(operation, ..) => {
                     operation.fail_with(error.clone());
                 }
                 SchedulerCommand::Submit(request) => {
@@ -2703,9 +2760,7 @@ impl SchedulerWorker {
         telemetry: CacheRuntimeTelemetry,
     ) {
         let cache_runtime::CacheAwareRuntimeOperation {
-            operation,
-            staged: _staged,
-            ..
+            operation, staged, ..
         } = queued;
         while !self.drafts.is_empty() {
             self.run_draft_batch();
@@ -2713,7 +2768,23 @@ impl SchedulerWorker {
         while !self.verifications.is_empty() {
             self.run_verification_batch();
         }
-        self.run_runtime_operation(operation, Some(telemetry));
+        let CacheRuntimeOperation {
+            kind,
+            label,
+            control,
+            fail,
+            run,
+        } = operation;
+        self.run_runtime_operation(
+            RuntimeOperation {
+                kind,
+                label,
+                control,
+                fail,
+                run: Box::new(move |runtime| run(runtime, staged)),
+            },
+            Some(telemetry),
+        );
     }
 
     #[cfg(test)]

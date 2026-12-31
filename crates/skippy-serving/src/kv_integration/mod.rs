@@ -36,8 +36,8 @@ mod snapshot_validation;
 #[cfg(test)]
 pub(crate) use exact_state::staging::StagingLease;
 pub(crate) use exact_state::staging::{
-    ActiveBusTransferTracker, DEFAULT_STAGING_MAX_WORKERS, FillWaitOutcome, InflightFillWaiters,
-    PreparedStagedRestore, StagingPool,
+    ActiveBusTransferTracker, DEFAULT_STAGING_MAX_WORKERS, FillClaim, FillWaitOutcome,
+    InflightFillTable, PreparedStagedRestore, StagingPool,
 };
 pub(crate) use exact_state::{
     CaptureAdmission, ExactStateAdmissionBudget, ExactStateKvExport, PrefixRestoreHit,
@@ -293,8 +293,7 @@ pub struct KvStageIntegration {
     /// Manifest keys with an L3 fill in flight. Concurrent misses on one
     /// stored prefix must not each read it from disk: the loser prefills
     /// normally while the winner re-warms the radix for everyone.
-    pub(crate) inflight_fills: Arc<Mutex<BTreeSet<String>>>,
-    pub(crate) inflight_fill_waiters: Arc<InflightFillWaiters>,
+    pub(crate) inflight_fills: Arc<InflightFillTable>,
     pub(crate) active_transfers: Arc<std::sync::OnceLock<Arc<ActiveBusTransferTracker>>>,
     pub(crate) staging_pool: Arc<StagingPool>,
     /// The model has attention KV but no recurrent memory, so an exact-state
@@ -333,11 +332,10 @@ pub(crate) struct PendingExactStateRecord {
     /// [`PrefillKvIdentity::exact_state_retention_priority`].
     pub(crate) retention_priority: ExactStateRetentionPriority,
     pub(crate) token_ids: Vec<i32>,
-    /// When this record re-warms the radix after an L3 fill, the fill's
-    /// claim key. The worker releases it only once the radix insert lands,
-    /// so requests arriving during the asynchronous re-warm prefill normally
-    /// instead of duplicating the disk read.
-    pub(crate) l3_fill_claim: Option<String>,
+    /// When this record re-warms the radix after an L3 fill, the move-only
+    /// fill claim handle. Dropping or finishing it in the worker releases the
+    /// slot and wakes sibling waiters once the radix insert lands (or aborts).
+    pub(crate) l3_fill_claim: Option<FillClaim>,
     /// Only freshly exported request state writes through. Tier fills that
     /// merely re-warm L1 must not rewrite their existing durable entry.
     pub(crate) write_through_l3: bool,

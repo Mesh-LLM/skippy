@@ -114,7 +114,7 @@ fn create_manager(store: HandoffSegmentStore) -> Result<L3CacheManager> {
     let inner = Arc::new(L3ManagerInner {
         store,
         activity: Arc::new(L3Activity::default()),
-        fill_claims: Arc::new(Mutex::new(std::collections::BTreeSet::new())),
+        fill_claims: Arc::new(crate::InflightFillTable::default()),
         record_claims: Mutex::new(BTreeMap::new()),
         effective: Mutex::new(L3EffectiveStatus::default()),
         transitions: Mutex::new(VecDeque::new()),

@@ -2,7 +2,7 @@
 //! the GPU state lives in host RAM, so exporting a snapshot that does not fit
 //! the remaining headroom kills the process instead of degrading the cache.
 
-use std::sync::{Mutex, atomic::Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::runtime_state::RuntimeState;
 
@@ -19,12 +19,12 @@ pub(crate) const SNAPSHOT_TRANSIENT_COPIES: u64 = 2;
 /// not account for.
 pub(crate) const HOST_RESERVE_DIVISOR: u64 = 16;
 
-static RESERVED_BYTES: Mutex<u64> = Mutex::new(0);
+static RESERVED_BYTES: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug)]
 pub(in crate::kv_integration) struct SnapshotReservation {
     bytes: u64,
-    counter: &'static Mutex<u64>,
+    counter: &'static AtomicU64,
 }
 
 #[cfg(test)]
@@ -36,7 +36,7 @@ impl SnapshotReservation {
 
 #[cfg(test)]
 pub(super) fn reserve_staging_on_counter_for_test(
-    counter: &'static Mutex<u64>,
+    counter: &'static AtomicU64,
     bytes: u64,
 ) -> SnapshotReservation {
     reserve_staging_with(counter, bytes, || {
@@ -50,23 +50,19 @@ pub(super) fn reserve_staging_on_counter_for_test(
 
 #[cfg(test)]
 pub(super) fn reserved_bytes() -> u64 {
-    *RESERVED_BYTES
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+    RESERVED_BYTES.load(Ordering::Acquire)
 }
 
 impl Drop for SnapshotReservation {
     fn drop(&mut self) {
-        let mut reserved = self
-            .counter
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        *reserved = reserved.saturating_sub(self.bytes);
+        if self.bytes > 0 {
+            self.counter.fetch_sub(self.bytes, Ordering::Release);
+        }
     }
 }
 
 fn reserve_snapshot(
-    counter: &'static Mutex<u64>,
+    counter: &'static AtomicU64,
     snapshot_bytes: u64,
     held: Option<SnapshotReservation>,
     host: impl FnOnce() -> Option<HostMemory>,
@@ -84,11 +80,11 @@ fn reserve_snapshot(
 /// after every other active reservation.
 ///
 /// `held` is a reservation the same capture already holds for part of those
-/// bytes. It is checked against and replaced under one lock, so its bytes
+/// bytes. It is checked against and replaced in one CAS step, so its bytes
 /// are not counted twice and no other capture can take them in between.
 /// If the new reservation does not fit, `held` is released.
 fn reserve_copies(
-    counter: &'static Mutex<u64>,
+    counter: &'static AtomicU64,
     bytes: u64,
     copies: u64,
     held: Option<SnapshotReservation>,
@@ -96,51 +92,56 @@ fn reserve_copies(
 ) -> Result<SnapshotReservation, SnapshotAdmission> {
     let mut held = held.filter(|held| std::ptr::eq(held.counter, counter));
     let held_bytes = held.as_ref().map_or(0, |held| held.bytes);
-    let mut reserved = counter
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let others = reserved.saturating_sub(held_bytes);
-    let host = host().map(|mut host| {
-        host.available_bytes = host.available_bytes.saturating_sub(others);
-        host
-    });
+    let raw_host = host();
     let Some(reservation_bytes) = bytes.checked_mul(copies) else {
-        drop(reserved);
+        let others = counter.load(Ordering::Acquire).saturating_sub(held_bytes);
         return Err(SnapshotAdmission::Skip {
             required_bytes: u64::MAX,
-            available_bytes: host.map_or(0, |host| host.available_bytes),
+            available_bytes: raw_host.map_or(0, |host| host.available_bytes.saturating_sub(others)),
         });
     };
-    let Some(next_reserved) = others.checked_add(reservation_bytes) else {
-        drop(reserved);
-        return Err(SnapshotAdmission::Skip {
-            required_bytes: u64::MAX,
-            available_bytes: host.map_or(0, |host| host.available_bytes),
+    let mut skip_reason = None;
+    let updated = counter.try_update(Ordering::AcqRel, Ordering::Acquire, |reserved| {
+        let others = reserved.saturating_sub(held_bytes);
+        let host = raw_host.map(|mut host| {
+            host.available_bytes = host.available_bytes.saturating_sub(others);
+            host
         });
-    };
-    match admit_copies(bytes, copies, host) {
-        SnapshotAdmission::Admit => {
-            *reserved = next_reserved;
+        let Some(next_reserved) = others.checked_add(reservation_bytes) else {
+            skip_reason = Some(SnapshotAdmission::Skip {
+                required_bytes: u64::MAX,
+                available_bytes: host.map_or(0, |host| host.available_bytes),
+            });
+            return None;
+        };
+        match admit_copies(bytes, copies, host) {
+            SnapshotAdmission::Admit => Some(next_reserved),
+            skip => {
+                skip_reason = Some(skip);
+                None
+            }
+        }
+    });
+    match updated {
+        Ok(_) => {
             if let Some(held) = held.as_mut() {
-                // Taken over above; dropping it must not release it again.
+                // Taken over atomically above; dropping it must not release it again.
                 held.bytes = 0;
             }
-            drop(reserved);
             Ok(SnapshotReservation {
                 bytes: reservation_bytes,
                 counter,
             })
         }
-        skip => {
-            // Release the guard before `held` drops and takes the lock.
-            drop(reserved);
-            Err(skip)
-        }
+        Err(_) => Err(skip_reason.unwrap_or(SnapshotAdmission::Skip {
+            required_bytes: u64::MAX,
+            available_bytes: 0,
+        })),
     }
 }
 
 fn reserve_staging_with(
-    counter: &'static Mutex<u64>,
+    counter: &'static AtomicU64,
     bytes: u64,
     host: impl FnOnce() -> Option<HostMemory>,
 ) -> Option<SnapshotReservation> {
@@ -394,7 +395,7 @@ mod tests {
 
     #[test]
     fn active_reservation_blocks_another_export_until_dropped() {
-        static COUNTER: Mutex<u64> = Mutex::new(0);
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
         let first = reserve_snapshot(&COUNTER, 10 * GIB, None, || host(64, 24)).unwrap();
         assert!(reserve_snapshot(&COUNTER, 10 * GIB, None, || host(64, 24)).is_err());
         drop(first);
@@ -403,39 +404,39 @@ mod tests {
 
     #[test]
     fn a_retained_recurrent_copy_holds_its_bytes_against_later_snapshots() {
-        static COUNTER: Mutex<u64> = Mutex::new(0);
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
         // 64 GiB host with 24 GiB free: a 10 GiB snapshot fits exactly.
         let retained = reserve_copies(&COUNTER, GIB, 1, None, || host(64, 24)).unwrap();
-        assert_eq!(*COUNTER.lock().unwrap(), GIB, "one copy is reserved");
+        assert_eq!(COUNTER.load(Ordering::Acquire), GIB, "one copy is reserved");
         assert!(
             reserve_snapshot(&COUNTER, 10 * GIB, None, || host(64, 24)).is_err(),
             "the retained copy leaves too little for the snapshot"
         );
         drop(retained);
-        assert_eq!(*COUNTER.lock().unwrap(), 0);
+        assert_eq!(COUNTER.load(Ordering::Acquire), 0);
         assert!(reserve_snapshot(&COUNTER, 10 * GIB, None, || host(64, 24)).is_ok());
     }
 
     #[test]
     fn a_snapshot_takes_over_its_own_retained_copy_without_counting_it_twice() {
-        static COUNTER: Mutex<u64> = Mutex::new(0);
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
         // 64 GiB host with 24 GiB free: a 10 GiB snapshot fits exactly, so it
         // fits only if its own retained 1 GiB is not counted against it.
         let retained = reserve_copies(&COUNTER, GIB, 1, None, || host(64, 24)).unwrap();
         let snapshot = reserve_snapshot(&COUNTER, 10 * GIB, Some(retained), || host(64, 24))
             .expect("the capture's own retained copy does not count against it");
         assert_eq!(
-            *COUNTER.lock().unwrap(),
+            COUNTER.load(Ordering::Acquire),
             20 * GIB,
             "only the snapshot is counted"
         );
         drop(snapshot);
-        assert_eq!(*COUNTER.lock().unwrap(), 0);
+        assert_eq!(COUNTER.load(Ordering::Acquire), 0);
     }
 
     #[test]
     fn a_takeover_still_counts_other_captures_reservations() {
-        static COUNTER: Mutex<u64> = Mutex::new(0);
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
         let other = reserve_copies(&COUNTER, GIB, 1, None, || host(64, 24)).unwrap();
         let retained = reserve_copies(&COUNTER, GIB, 1, None, || host(64, 24)).unwrap();
         assert!(
@@ -443,17 +444,17 @@ mod tests {
             "another capture's copy leaves too little"
         );
         assert_eq!(
-            *COUNTER.lock().unwrap(),
+            COUNTER.load(Ordering::Acquire),
             GIB,
             "a declined takeover releases the retained copy and keeps the other"
         );
         drop(other);
-        assert_eq!(*COUNTER.lock().unwrap(), 0);
+        assert_eq!(COUNTER.load(Ordering::Acquire), 0);
     }
 
     #[test]
     fn retained_copies_stop_being_admitted_once_headroom_runs_out() {
-        static COUNTER: Mutex<u64> = Mutex::new(0);
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
         // 64 GiB host with 8 GiB free keeps 4 GiB back: four 1 GiB copies fit.
         let held: Vec<_> = (0..4)
             .map(|_| reserve_copies(&COUNTER, GIB, 1, None, || host(64, 8)).unwrap())
@@ -514,28 +515,28 @@ mod tests {
 
     #[test]
     fn reserve_copies_fails_closed_on_overflow_without_skewing_counter() {
-        static COUNTER: Mutex<u64> = Mutex::new(0);
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
         assert!(reserve_copies(&COUNTER, u64::MAX, 2, None, || None).is_err());
-        assert_eq!(*COUNTER.lock().unwrap(), 0);
+        assert_eq!(COUNTER.load(Ordering::Acquire), 0);
 
         let held = reserve_copies(&COUNTER, 16, 1, None, || None).unwrap();
         assert!(reserve_copies(&COUNTER, u64::MAX - 8, 1, None, || None).is_err());
-        assert_eq!(*COUNTER.lock().unwrap(), 16);
+        assert_eq!(COUNTER.load(Ordering::Acquire), 16);
         drop(held);
-        assert_eq!(*COUNTER.lock().unwrap(), 0);
+        assert_eq!(COUNTER.load(Ordering::Acquire), 0);
     }
 
     #[test]
     fn reserve_staging_fails_closed_on_unknown_memory_overflow_and_insufficient_headroom() {
-        static COUNTER: Mutex<u64> = Mutex::new(0);
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
         assert!(reserve_staging_with(&COUNTER, GIB, || None).is_none());
         assert!(reserve_staging_with(&COUNTER, u64::MAX, || host(64, 32)).is_none());
         // 64 GiB host with 8 GiB free keeps 4 GiB reserve -> max 4 GiB staging.
         assert!(reserve_staging_with(&COUNTER, 4 * GIB + 1, || host(64, 8)).is_none());
         let lease = reserve_staging_with(&COUNTER, 4 * GIB, || host(64, 8)).unwrap();
-        assert_eq!(*COUNTER.lock().unwrap(), 4 * GIB);
+        assert_eq!(COUNTER.load(Ordering::Acquire), 4 * GIB);
         assert!(reserve_staging_with(&COUNTER, 1, || host(64, 8)).is_none());
         drop(lease);
-        assert_eq!(*COUNTER.lock().unwrap(), 0);
+        assert_eq!(COUNTER.load(Ordering::Acquire), 0);
     }
 }

@@ -80,10 +80,10 @@ impl IterationScheduler {
 mod tests {
     use super::*;
     use crate::frontend::iteration_scheduler::cache_runtime::CacheAwareRuntimeRequest;
-    use crate::kv_integration::StagingLease;
+    use crate::kv_integration::{InflightFillTable, StagingLease};
     use skippy_scheduler::step_plan::PrefixKey;
-    use std::collections::BTreeSet;
     use std::num::NonZeroUsize;
+    use std::sync::atomic::AtomicU64;
 
     fn open_queue_scheduler() -> (IterationScheduler, std_mpsc::Receiver<SchedulerCommand>) {
         let (commands, receiver) = std_mpsc::sync_channel(4);
@@ -112,8 +112,8 @@ mod tests {
 
     #[test]
     fn enqueue_skips_already_cancelled_execute_runtime_and_cache_runtime() {
-        static RESERVED: Mutex<u64> = Mutex::new(0);
-        let claims = Arc::new(Mutex::new(BTreeSet::new()));
+        static RESERVED: AtomicU64 = AtomicU64::new(0);
+        let claims = Arc::new(InflightFillTable::default());
         let (scheduler, receiver) = open_queue_scheduler();
         let cancelled = skippy_inference_api::CancellationToken::new();
         cancelled.cancel();
@@ -166,7 +166,7 @@ mod tests {
             matches!(receiver.try_recv(), Err(std_mpsc::TryRecvError::Empty)),
             "cancelled ExecuteCacheAwareRuntime must not be enqueued"
         );
-        assert_eq!(*RESERVED.lock().unwrap(), 0);
-        assert!(claims.lock().unwrap().is_empty());
+        assert_eq!(RESERVED.load(Ordering::Acquire), 0);
+        assert!(claims.is_empty());
     }
 }

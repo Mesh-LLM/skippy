@@ -280,13 +280,13 @@ mod tests {
     #[test]
     fn full_decode_wave_prunes_cancelled_and_expired_staged_ops_synchronously() {
         use crate::frontend::iteration_scheduler::cache_runtime::CacheAwareRuntimeRequest;
-        use crate::kv_integration::StagingLease;
+        use crate::kv_integration::{InflightFillTable, StagingLease};
         use skippy_scheduler::step_plan::PrefixKey;
-        use std::collections::BTreeSet;
         use std::num::NonZeroUsize;
+        use std::sync::atomic::AtomicU64;
 
-        static RESERVED: Mutex<u64> = Mutex::new(0);
-        let claims = Arc::new(Mutex::new(BTreeSet::new()));
+        static RESERVED: AtomicU64 = AtomicU64::new(0);
+        let claims = Arc::new(InflightFillTable::default());
         let runtime = Arc::new(Mutex::new(RuntimeState::new_modelless_for_test(4)));
         let (commands, receiver) = std_mpsc::sync_channel(8);
         let scheduler = IterationScheduler {
@@ -332,8 +332,8 @@ mod tests {
             &claims,
             "claim-expired",
         );
-        assert_eq!(*RESERVED.lock().unwrap(), 6144);
-        assert_eq!(claims.lock().unwrap().len(), 2);
+        assert_eq!(RESERVED.load(Ordering::Acquire), 6144);
+        assert_eq!(claims.len(), 2);
 
         let closure_ran = Arc::new(AtomicBool::new(false));
         let ran_cancelled = Arc::clone(&closure_ran);
@@ -392,8 +392,8 @@ mod tests {
                 worker.handle_command(cmd);
             }
             assert!(worker.should_defer_cache_runtime());
-            assert_eq!(*RESERVED.lock().unwrap(), 6144);
-            assert_eq!(claims.lock().unwrap().len(), 2);
+            assert_eq!(RESERVED.load(Ordering::Acquire), 6144);
+            assert_eq!(claims.len(), 2);
 
             // Cancel first op and wait past second op's deadline, then run
             // `refresh_cache_wave_sessions` while the decode wave is still full.
@@ -408,8 +408,8 @@ mod tests {
             // by prune_inactive() before callers even finish joining.
             assert!(worker.cache_runtime_queue.is_empty());
             assert!(!worker.should_defer_cache_runtime());
-            assert_eq!(*RESERVED.lock().unwrap(), 0);
-            assert!(claims.lock().unwrap().is_empty());
+            assert_eq!(RESERVED.load(Ordering::Acquire), 0);
+            assert!(claims.is_empty());
             // Empty queue + no direct/planned work returns early safely.
             worker.run_work_turn();
 
@@ -435,11 +435,10 @@ mod tests {
         prefix: u64,
         kv_room_tokens: usize,
         bytes: u64,
-        reserved: &'static Mutex<u64>,
-        claims: &Arc<Mutex<std::collections::BTreeSet<String>>>,
+        reserved: &'static std::sync::atomic::AtomicU64,
+        claims: &Arc<crate::kv_integration::InflightFillTable>,
         ran: Arc<AtomicBool>,
     ) {
-        use crate::frontend::iteration_scheduler::cache_runtime::StagedRestoreSlot;
         use crate::kv_integration::StagingLease;
         use skippy_scheduler::step_plan::PrefixKey;
         use std::num::NonZeroUsize;
@@ -453,15 +452,13 @@ mod tests {
             claims,
             label,
         );
-        let (slot, handoff, _caller_release) = StagedRestoreSlot::new(prepared);
         worker.cache_runtime_queue.enqueue_lazy(
-            RuntimeOperation {
+            CacheRuntimeOperation {
                 kind: RuntimeOperationKind::Mutation,
                 label,
                 fail: None,
                 control: None,
-                run: Box::new(move |_| {
-                    let _prepared = handoff.take_for_execution();
+                run: Box::new(move |_, _prepared| {
                     ran.store(true, Ordering::Release);
                     RuntimeOperationMetrics::from_compute(Duration::ZERO)
                 }),
@@ -470,18 +467,18 @@ mod tests {
             0,
             CacheSchedulingPolicy::Cooperative,
             Box::new(skippy_scheduler::CacheAffinity::default),
-            Some(slot),
+            Some(prepared),
         );
     }
 
     fn assert_staged_import_pacing(
         kind: skippy_protocol::BatchPolicyKind,
-        reserved: &'static Mutex<u64>,
+        reserved: &'static std::sync::atomic::AtomicU64,
     ) {
-        use std::collections::BTreeSet;
+        use crate::kv_integration::InflightFillTable;
         use std::num::NonZeroU32;
 
-        let claims = Arc::new(Mutex::new(BTreeSet::new()));
+        let claims = Arc::new(InflightFillTable::default());
         let runtime = Arc::new(Mutex::new(
             RuntimeState::new_modelless_with_capacity_for_test(4, 256),
         ));
@@ -614,15 +611,16 @@ mod tests {
             "{kind:?}: staged-2 admitted"
         );
         assert!(worker.cache_runtime_queue.is_empty());
-        assert_eq!(*reserved.lock().unwrap(), 0);
-        assert!(claims.lock().unwrap().is_empty());
+        assert_eq!(reserved.load(Ordering::Acquire), 0);
+        assert!(claims.is_empty());
     }
 
     #[test]
     fn staged_import_admits_under_stall_cap_holds_second_behind_decode_and_resumes() {
         use skippy_protocol::BatchPolicyKind;
+        use std::sync::atomic::AtomicU64;
 
-        static RESERVED: Mutex<u64> = Mutex::new(0);
+        static RESERVED: AtomicU64 = AtomicU64::new(0);
         for kind in [
             BatchPolicyKind::ShortestFirst,
             BatchPolicyKind::ArrivalOrder,
@@ -633,12 +631,13 @@ mod tests {
 
     #[test]
     fn idle_stage_deadlock_guard_drains_oversized_staged_import() {
+        use crate::kv_integration::InflightFillTable;
         use skippy_protocol::BatchPolicyKind;
-        use std::collections::BTreeSet;
         use std::num::NonZeroU32;
+        use std::sync::atomic::AtomicU64;
 
-        static RESERVED: Mutex<u64> = Mutex::new(0);
-        let claims = Arc::new(Mutex::new(BTreeSet::new()));
+        static RESERVED: AtomicU64 = AtomicU64::new(0);
+        let claims = Arc::new(InflightFillTable::default());
 
         // While off-primary compute is actively cycling, an oversized staged import stays held.
         let busy_runtime = Arc::new(Mutex::new(
@@ -672,8 +671,8 @@ mod tests {
         assert!(!busy_worker.cache_runtime_queue.is_empty());
         drop(_cycling);
         busy_worker.cache_runtime_queue.clear();
-        assert_eq!(*RESERVED.lock().unwrap(), 0);
-        assert!(claims.lock().unwrap().is_empty());
+        assert_eq!(RESERVED.load(Ordering::Acquire), 0);
+        assert!(claims.is_empty());
 
         // On an empty stage with no active compute, the deadlock guard pops it anyway.
         let idle_runtime = Arc::new(Mutex::new(
@@ -700,18 +699,19 @@ mod tests {
         assert!(idle_worker.run_work_turn());
         assert!(idle_ran.load(Ordering::Acquire));
         assert!(idle_worker.cache_runtime_queue.is_empty());
-        assert_eq!(*RESERVED.lock().unwrap(), 0);
-        assert!(claims.lock().unwrap().is_empty());
+        assert_eq!(RESERVED.load(Ordering::Acquire), 0);
+        assert!(claims.is_empty());
     }
 
     #[test]
     fn parked_session_deadlock_guard_drains_staged_import_when_scheduler_idle() {
+        use crate::kv_integration::InflightFillTable;
         use skippy_protocol::BatchPolicyKind;
-        use std::collections::BTreeSet;
         use std::num::NonZeroU32;
+        use std::sync::atomic::AtomicU64;
 
-        static RESERVED: Mutex<u64> = Mutex::new(0);
-        let claims = Arc::new(Mutex::new(BTreeSet::new()));
+        static RESERVED: AtomicU64 = AtomicU64::new(0);
+        let claims = Arc::new(InflightFillTable::default());
 
         let runtime = Arc::new(Mutex::new(
             RuntimeState::new_modelless_with_capacity_for_test(4, 128),
@@ -756,8 +756,8 @@ mod tests {
         assert!(w.run_work_turn());
         assert!(ran.load(Ordering::Acquire));
         assert!(w.cache_runtime_queue.is_empty());
-        assert_eq!(*RESERVED.lock().unwrap(), 0);
-        assert!(claims.lock().unwrap().is_empty());
+        assert_eq!(RESERVED.load(Ordering::Acquire), 0);
+        assert!(claims.is_empty());
     }
 
     /// Partial prefill is already direct iteration work. A full nonempty wave
