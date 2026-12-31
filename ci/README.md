@@ -72,6 +72,12 @@ publisher App on `automation/llama-*` branches, and Dependabot's bot account
 | `packages` | Linux ARM64 CUDA 13 and macOS ARM64 Metal builds and packaged inference on real devices, after automation and any applicable source checks pass. |
 | `inference` | Qualification on each matching PR head, selected from its complete paginated file list by the protected controller. |
 
+`windows-tests.yml` is separate from these routes. On a GitHub-hosted
+`windows-2022` runner, it runs Clippy and the Rust tests that need neither a
+native engine nor the llama.cpp sources, when Rust code or its build inputs
+change. It uses no GPU and no secret. `PR checks` does not wait for it, so a
+failure there informs the author and the reviewer but does not gate.
+
 ## Approved fork PRs
 
 Keep **Settings → Actions → General → Approval for running fork pull request
