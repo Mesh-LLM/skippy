@@ -3,7 +3,7 @@
 use super::*;
 use skippy_cache::{
     ExactStatePayload, L2Tier, L3Location, L3Tier, ManifestPin, PayloadGeometry,
-    tier::branch::BranchGeometry,
+    tier::branch::{BranchGeometry, ExtensionLayout},
 };
 use skippy_runtime::{KvPageComponentRole, RuntimeKvPageDesc};
 
@@ -11,6 +11,27 @@ use skippy_runtime::{KvPageComponentRole, RuntimeKvPageDesc};
 /// one manifest lease. A compatible lane must use the same managed store.
 #[derive(Clone)]
 pub struct BranchImage(Arc<Image>);
+
+/// Switches carry ancestry with the logical path. A child can be forked
+/// before the parent spills. Keeping the link must never pin a dead image.
+#[derive(Clone, Default)]
+pub(super) struct Origin(Arc<std::sync::OnceLock<Weak<Image>>>);
+
+impl Origin {
+    pub fn record(&self, image: &BranchImage) {
+        self.0.get_or_init(|| Arc::downgrade(&image.0));
+    }
+
+    pub fn from_image(image: &BranchImage) -> Self {
+        let origin = Self::default();
+        origin.record(image);
+        origin
+    }
+
+    pub fn image(&self) -> Option<BranchImage> {
+        self.0.get()?.upgrade().map(BranchImage)
+    }
+}
 
 /// Verified cold bytes and their host reservation. Drop to cancel a pending import.
 pub struct PreparedBranch {
@@ -29,6 +50,63 @@ impl PreparedBranch {
     }
 }
 
+impl KvStageIntegration {
+    /// Import an already verified branch into a new ordinary text session.
+    /// The caller owns lane admission and must invoke this at a runtime
+    /// mutation boundary. Preparation and disk access precede this call.
+    /// An existing session is never replaced.
+    pub fn start_branch_session(
+        &self,
+        runtime: &mut RuntimeState,
+        session: &str,
+        prepared: PreparedBranch,
+    ) -> Result<()> {
+        ensure!(
+            self.branch_runtime
+                .ptr_eq(&Arc::downgrade(&runtime.lane_admission())),
+            "branch cache belongs to a different runtime"
+        );
+        ensure!(
+            prepared
+                .source
+                .compatible(self.l3.as_deref().context("no branch store")?),
+            "incompatible branch store or model"
+        );
+        let tokens = prepared.source.tokens();
+        let count = tokens.len() as u64;
+        ensure!(
+            runtime.lane_count() == 1
+                && runtime.active_session_count() == 0
+                && runtime.input_activation_boundary().is_none()
+                && runtime.output_activation_boundary().is_none()
+                && count <= u64::from(runtime.context_tokens_per_lane()),
+            "branch import requires an available single-stage lane"
+        );
+        runtime.ensure_session_active(session)?;
+        let import = || -> Result<()> {
+            ensure!(
+                runtime.memory_used_cells(session)?.saturating_add(count)
+                    <= u64::from(runtime.kv_pool_tokens()),
+                "insufficient space for branch import"
+            );
+            let image = prepared.staged;
+            self.import_branch(runtime, session, &tokens, &image.payload, image.desc)?;
+            ensure!(
+                runtime.canonical_session_position(session)? == count,
+                "branch cursor mismatch"
+            );
+            Ok(())
+        };
+        if let Err(error) = import() {
+            runtime
+                .drop_session_timed(session)
+                .context("discard failed branch import")?;
+            return Err(error);
+        }
+        Ok(())
+    }
+}
+
 struct Image {
     _pin: ManifestPin<'static>,
     disk: Arc<L3Tier>,
@@ -36,6 +114,8 @@ struct Image {
     tokens: Arc<[i32]>,
     desc: RuntimeKvPageDesc,
     size: u64,
+    captured: u64,
+    depth: u16,
 }
 
 pub(super) struct Staged {
@@ -77,24 +157,66 @@ impl BranchImage {
             && source.model_identity() == disk.model_identity()
     }
 
+    /// Bytes exported for this publication, excluding inherited attention.
+    #[must_use]
+    pub fn captured_bytes(&self) -> u64 {
+        self.0.captured
+    }
+
+    pub(super) fn base(&self) -> Option<&RuntimeKvPageDesc> {
+        // Bound retention of obsolete recurrent tails by periodically
+        // starting a fresh chain, even if every prefix remains compatible.
+        (self.0.depth < 8).then_some(&self.0.desc)
+    }
+
+    #[cfg(test)]
     pub(super) fn save(
         disk: Arc<L3Tier>,
         tokens: Arc<[i32]>,
         staged: &Staged,
         host: &L2Tier,
     ) -> Result<Self> {
+        Self::publish(disk, tokens, staged, host, None)
+    }
+
+    pub(super) fn publish(
+        disk: Arc<L3Tier>,
+        tokens: Arc<[i32]>,
+        staged: &Staged,
+        host: &L2Tier,
+        parent: Option<&BranchImage>,
+    ) -> Result<Self> {
         let namespace = format!("branch/{}", uuid::Uuid::new_v4());
         let desc = serde_json::to_string(&staged.desc)?;
-        let size = staged.payload.byte_len();
-        use super::super::config::kv_page_geometry;
+        let captured = staged.payload.byte_len();
+        use super::super::config::{kv_page_geometry, kv_range_descriptor};
         let parts = components(&staged.desc);
-        let page = kv_page_geometry(&staged.desc, size);
-        let layout = match &parts {
-            Some(parts) => BranchGeometry::Composite(parts),
-            None => BranchGeometry::Page(page.as_ref()),
+        let from = staged.payload.capture_from_token();
+        let page_desc = kv_range_descriptor(&staged.desc, from.unwrap_or_default())
+            .context("invalid page range")?;
+        let page = kv_page_geometry(&page_desc, captured);
+        let layout = match (parent, from, &parts) {
+            (None, None, Some(parts)) => BranchGeometry::Composite(parts),
+            (None, None, None) => BranchGeometry::Page(page.as_ref()),
+            (Some(image), Some(_), parts) => BranchGeometry::Extension {
+                parent: &image.0.location,
+                layout: match parts {
+                    Some(parts) => ExtensionLayout::Composite(parts),
+                    None => ExtensionLayout::Page(page.as_ref().context("missing delta geometry")?),
+                },
+            },
+            _ => anyhow::bail!("incomplete branch ancestry"),
         };
         let (location, pin) =
             disk.spill_branch(&namespace, &tokens, &staged.payload, desc, layout, host)?;
+        ensure!(
+            location.kv_bytes == staged.desc.payload_bytes,
+            "wrong branch extent"
+        );
+        let size = location
+            .kv_bytes
+            .checked_add(staged.payload.recurrent_state_bytes()?.len() as u64)
+            .context("branch size overflow")?;
         Ok(Self(Arc::new(Image {
             _pin: pin,
             disk,
@@ -102,6 +224,8 @@ impl BranchImage {
             tokens,
             desc: staged.desc.clone(),
             size,
+            captured,
+            depth: parent.map_or(0, |p| p.0.depth + 1),
         })))
     }
 
@@ -127,7 +251,7 @@ impl BranchImage {
     }
 }
 
-fn components(desc: &RuntimeKvPageDesc) -> Option<[PayloadGeometry; 2]> {
+pub(super) fn components(desc: &RuntimeKvPageDesc) -> Option<[PayloadGeometry; 2]> {
     use super::super::config::kv_page_geometry;
     let base = desc.component_page(KvPageComponentRole::Base)?;
     let swa = desc.component_page(KvPageComponentRole::Swa)?;
@@ -310,6 +434,41 @@ mod tests {
         drop(child);
         manager.prune_to(0)?;
         assert_eq!(manager.usage()?.unique_segments, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn disk_only_parent_extends_without_reading_it_into_the_mirror() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let manager = L3CacheManager::acquire(root.path(), StoreLimits::new(1 << 24, 0))?;
+        let disk = Arc::new(manager.tier("branch-state".into(), 1024));
+        let host = L2Tier::new(4096);
+        let parent = BranchImage::save(disk.clone(), vec![1; 130].into(), &snapshot(130), &host)?;
+        host.clear();
+        let full = snapshot(131);
+        let suffix = Staged {
+            desc: full.desc.clone(),
+            payload: ExactStatePayload::kv_recurrent_range(
+                128,
+                full.payload.kv_bytes()?.unwrap()[1024..].to_vec(),
+                vec![131; 8],
+            ),
+        };
+        let child = BranchImage::publish(disk, vec![1; 131].into(), &suffix, &host, Some(&parent))?;
+        assert!(host.is_empty());
+        assert_eq!(child.captured_bytes(), 32);
+        assert_eq!(child.size(), full.payload.byte_len());
+        let link = Origin::from_image(&parent);
+        drop(parent);
+        assert!(link.image().is_none());
+        manager.prune_to(0)?;
+        let restored = child.stage(&host)?;
+        assert_eq!(restored.payload.kv_bytes()?, full.payload.kv_bytes()?);
+        assert_eq!(
+            restored.payload.recurrent_state_bytes()?,
+            full.payload.recurrent_state_bytes()?
+        );
+        assert_eq!(host.stats().bytes, child.size());
         Ok(())
     }
 }

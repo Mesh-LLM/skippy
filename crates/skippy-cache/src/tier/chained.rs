@@ -10,6 +10,7 @@
 use anyhow::{Context, Result, ensure};
 
 use super::ChainRef;
+use super::branch::ExtensionLayout;
 use super::spill_segments::{SegmentCut, SpillSegmentPlan};
 use crate::MANIFEST_VERSION;
 use crate::l3::{
@@ -47,7 +48,7 @@ impl<'store> ChainedSpill<'store> {
         store: &'store HandoffSegmentStore,
         chain: &ChainRef,
         child: &HandoffManifest,
-        delta: &PayloadGeometry,
+        delta: ExtensionLayout<'_>,
         from_token: u64,
         segment_bytes: u64,
     ) -> Result<Self> {
@@ -82,6 +83,19 @@ impl<'store> ChainedSpill<'store> {
             "parent {} is not a window-cut native KV record, so its segments cannot be extended in place",
             chain.parent_payload_digest
         );
+        let delta = match delta {
+            ExtensionLayout::Page(page) => page,
+            ExtensionLayout::Composite(parts) => {
+                return Self::composite(
+                    _parent_pin,
+                    parent,
+                    child,
+                    parts,
+                    from_token,
+                    segment_bytes,
+                );
+            }
+        };
         let window_rows = delta.window_rows;
         let inherited = inherited_parent_segments(&parent, window_rows, Some(delta.blocks.len()))?;
         ensure!(
@@ -150,6 +164,89 @@ impl<'store> ChainedSpill<'store> {
             new_cuts,
             kv_bytes,
             _parent_pin,
+        })
+    }
+
+    // Base runs have a stable origin. The moving SWA window and recurrent
+    // state are captured together, even when the base prefix stays on disk.
+    fn composite(
+        pin: ManifestPin<'store>,
+        parent: HandoffManifest,
+        child: &HandoffManifest,
+        parts: &[PayloadGeometry; 2],
+        from: u64,
+        segment_bytes: u64,
+    ) -> Result<Self> {
+        let [base, swa] = parts;
+        ensure!(
+            base.rows == child.token_count
+                && base.rows > parent.token_count
+                && from > 0
+                && base.window_rows > 0
+                && from == parent.token_count / base.window_rows * base.window_rows,
+            "invalid composite extension boundary"
+        );
+        let kv_bytes = base
+            .total_bytes()
+            .checked_add(swa.total_bytes())
+            .context("composite page overflow")?;
+        let kept = from
+            .checked_mul(base.bytes_per_row())
+            .context("inherited page overflow")?;
+        ensure!(
+            child.kv_bytes.checked_add(kept) == Some(kv_bytes),
+            "wrong composite suffix size"
+        );
+        let cuts = SpillSegmentPlan {
+            segment_bytes,
+            kv_bytes,
+            recurrent_bytes: child.recurrent_bytes,
+            native_kv: true,
+            archive: None,
+        }
+        .composite_cuts(parts)?;
+        let width = usize::try_from(base.rows.div_ceil(base.window_rows))?;
+        let old_width = usize::try_from(parent.token_count.div_ceil(base.window_rows))?;
+        let reuse = usize::try_from(from / base.window_rows)?;
+        let mut inherited = Vec::new();
+        let mut layout = Vec::with_capacity(cuts.len());
+        let mut new_cuts = Vec::new();
+        let mut offset = 0;
+        for (i, mut cut) in cuts.into_iter().enumerate() {
+            let run = i / width;
+            let window = i % width;
+            if run < base.blocks.len() && window < reuse {
+                let old = parent
+                    .segments
+                    .get(run * old_width + window)
+                    .context("missing base window")?;
+                ensure!(
+                    old.bytes == cut.len
+                        && old.meta_json.as_ref() == Some(&cut.label)
+                        && old.codec_identity == Some(cut.representation.identity(cut.len))
+                        && old
+                            .offset
+                            .checked_add(old.bytes)
+                            .is_some_and(|end| end <= parent.kv_bytes),
+                    "incompatible parent window"
+                );
+                inherited.push(old.clone());
+                layout.push(ChildSegment::Parent);
+            } else {
+                cut.offset = offset;
+                offset += cut.len;
+                layout.push(ChildSegment::New(new_cuts.len()));
+                new_cuts.push(cut);
+            }
+        }
+        ensure!(offset == child.total_bytes, "incomplete composite capture");
+        Ok(Self {
+            parent,
+            inherited,
+            layout,
+            new_cuts,
+            kv_bytes,
+            _parent_pin: pin,
         })
     }
 

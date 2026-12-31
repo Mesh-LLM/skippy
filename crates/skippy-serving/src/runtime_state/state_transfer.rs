@@ -77,6 +77,24 @@ impl RuntimeState {
             .resident_kv_range_desc(sequence, layers, 0..count)
     }
 
+    pub(crate) fn export_branch_range(
+        &mut self,
+        session: &str,
+        sequence: i32,
+        range: std::ops::Range<u64>,
+        destination: &mut [u8],
+        component: Option<skippy_runtime::KvPageComponentRole>,
+    ) -> Result<skippy_runtime::RuntimeKvPageDesc> {
+        let layers = self.branch_layers()?;
+        self.session(session)?.export_resident_attention_slice(
+            sequence,
+            layers,
+            range,
+            destination,
+            component,
+        )
+    }
+
     pub(crate) fn export_branch_page(
         &mut self,
         session: &str,

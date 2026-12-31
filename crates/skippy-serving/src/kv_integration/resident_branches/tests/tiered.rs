@@ -116,21 +116,28 @@ fn verify_extension(
     kv_bytes: u64,
 ) -> Result<()> {
     let parent_bytes = lane.host.stats().bytes;
-    let allocation = lane.export_buffer.as_ref().map(|spare| {
-        assert_eq!(spare.len() as u64, kv_bytes);
-        spare.as_ptr()
-    });
+    let original = read_live(lane)?;
     let first = manager.usage()?;
     let child = lane.fork()?;
     let start = Instant::now();
     let second = lane.offload(&child)?;
     eprintln!("CHILD_SAVE_NS {}", start.elapsed().as_nanos());
     let stats = lane.host.stats();
+    ensure!(
+        second.captured_bytes() < kv_bytes,
+        "child did not inherit base rows"
+    );
+    assert_eq!(lane.tier(&child)?, BranchTier::Host);
+    for staged in [
+        second.stage(&lane.host)?,
+        second.stage(&skippy_cache::L2Tier::new(0))?,
+    ] {
+        compare_bytes(&staged, &original)?;
+    }
     if let Some(spare) = &lane.export_buffer {
-        assert_eq!(Some(spare.as_ptr()), allocation);
-        assert!(spare.len() as u64 > kv_bytes);
+        assert!(spare.len() as u64 <= second.captured_bytes());
         assert!(spare.capacity() as u64 + stats.bytes <= stats.budget_bytes);
-        eprintln!("REUSED_BYTES {} {}", spare.len(), spare.capacity());
+        eprintln!("SUFFIX_BUFFER {} {}", spare.len(), spare.capacity());
     }
     eprintln!(
         "SHARING {} {} {}",
@@ -168,6 +175,10 @@ fn read_live(lane: &mut ResidentLane) -> Result<Staged> {
 
 fn verify_bytes(lane: &mut ResidentLane, original: &Staged) -> Result<()> {
     let live = read_live(lane)?;
+    compare_bytes(&live, original)
+}
+
+fn compare_bytes(live: &Staged, original: &Staged) -> Result<()> {
     ensure!(live.desc == original.desc, "page descriptor drift");
     ensure!(
         live.payload.kv_bytes()? == original.payload.kv_bytes()?,
@@ -378,5 +389,63 @@ fn dense_worker_exchange() -> Result<()> {
     }
     lane.release(saved)?;
     assert!(lane.slots.is_empty());
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires target weights"]
+fn branch_lineage_rollover() -> Result<()> {
+    skippy_runtime::test_support::require_native_runtime();
+    let mut config = model_config()?;
+    config.source_model_sha256 = Some(std::env::var("SKIPPY_BRANCH_SHA256")?);
+    config.kv_cache.as_mut().unwrap().l2_max_bytes = 0;
+    let root = tempfile::tempdir()?;
+    let manager = L3CacheManager::acquire(root.path(), StoreLimits::new(4 << 30, 0))?;
+    let mut lane = ResidentLane::open_tiered(&config, manager.clone())?;
+    let prefix: Vec<_> = (0..2051).map(|i| 1 + (i * 17) % 131).collect();
+    lane.append(&prefix)?;
+    let mut image = lane.checkpoint()?;
+    for i in 1..=10 {
+        assert_eq!(lane.checkpoint()?.key(), image.key());
+        lane.append(&[i, 2 * i, 3 * i])?;
+        image = lane.checkpoint()?;
+        assert_eq!(image.captured_bytes() == image.size(), i == 9);
+        manager.prune_to(0)?;
+        assert_eq!(manager.inventory()?.len(), (i as usize % 9) + 1);
+        let expected = read_live(&mut lane)?;
+        compare_bytes(&image.stage(&lane.host)?, &expected)?;
+        assert!(lane.host.is_empty());
+        eprintln!("DEPTH {i} {} {}", image.captured_bytes(), image.size());
+    }
+    let expected = predictions(&mut lane)?;
+    drop(lane);
+    let runtime = crate::runtime_state::load_runtime(&config)?.context("missing model")?;
+    let cache = KvStageIntegration::from_runtime_with_l3_manager(
+        &config,
+        &runtime,
+        Some(manager.clone()),
+        None,
+    )?
+    .context("missing cache")?;
+    let ready = image.prepare()?;
+    let duplicate = image.prepare()?;
+    let mut rt = runtime.lock().unwrap();
+    cache.start_branch_session(&mut rt, "continued", ready)?;
+    assert!(
+        cache
+            .start_branch_session(&mut rt, "continued", duplicate)
+            .is_err()
+    );
+    let actual = (1..=32)
+        .map(|i| rt.prefill_chunked_sampled("continued", &[i * 3], None))
+        .collect::<Result<Vec<_>>>()?;
+    eprintln!("SESSION_REFERENCE {expected:?}");
+    eprintln!("SESSION_ACTUAL {actual:?}");
+    assert_eq!(actual, expected);
+    rt.drop_session_timed("continued")?;
+    drop(rt);
+    drop(image);
+    manager.prune_to(0)?;
+    assert!(manager.inventory()?.is_empty());
     Ok(())
 }

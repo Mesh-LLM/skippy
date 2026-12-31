@@ -8,13 +8,14 @@ use skippy_cache::{ExactStatePayload, L2Tier, L3CacheManager};
 use skippy_protocol::StageConfig;
 mod background;
 pub use background::{BackgroundPrefill, Foreground, PrefillProgress};
+mod capture;
 mod execution;
 mod export;
 pub use execution::BranchBlock;
 use execution::BranchRuntime;
 mod storage;
-use storage::Staged;
 pub use storage::{BranchImage, PreparedBranch};
+use storage::{Origin, Staged};
 
 use super::{KvStageIntegration, StagePrefixCachePayload, lock_resident_sequences};
 use crate::runtime_state::{
@@ -31,6 +32,8 @@ const PARKED: usize = 2;
 pub struct FrozenBranch(Arc<Boundary>);
 
 struct Boundary {
+    parent: Origin,
+    origin: Origin,
     tokens: Arc<[i32]>,
 }
 
@@ -71,6 +74,7 @@ pub struct ResidentLane {
     export_buffer: Option<Vec<u8>>,
     history: Vec<i32>,
     current: Weak<Boundary>,
+    ancestor: Origin,
     failed: bool,
 }
 
@@ -166,6 +170,7 @@ impl ResidentLane {
             export_buffer: (tiered && export::cuda_kv(config)).then(Vec::new),
             history: Vec::new(),
             current: Weak::new(),
+            ancestor: Origin::default(),
             failed: false,
         })
     }
@@ -212,6 +217,25 @@ impl ResidentLane {
     /// Retain the parent. The live lane continues as its child, without an import.
     pub fn fork(&mut self) -> Result<FrozenBranch> {
         self.freeze(PARKED)
+    }
+
+    /// Publish the current logical state without a separate local handle.
+    /// Retain the returned image to share its windows with later checkpoints.
+    /// The first capture of a path, or a path without a surviving ancestor,
+    /// is a whole image. This call can block on the store.
+    pub fn checkpoint(&mut self) -> Result<BranchImage> {
+        ensure!(self.cache.l3.is_some(), "no branch store");
+        self.collect()?;
+        self.check_position()?;
+        if let Some(image) = self.ancestor.image()
+            && &*image.tokens() == self.tokens()
+        {
+            return Ok(image);
+        }
+        let branch = self.fork()?;
+        let result = self.offload(&branch);
+        self.release(branch)?;
+        result
     }
 
     fn check_position(&mut self) -> Result<()> {
@@ -288,8 +312,11 @@ impl ResidentLane {
             }
         };
         let boundary = Arc::new(Boundary {
+            parent: self.ancestor.clone(),
+            origin: Origin::default(),
             tokens: Arc::from(self.history.as_slice()),
         });
+        self.ancestor = boundary.origin.clone();
         self.current = Arc::downgrade(&boundary);
         self.slots.push(Slot {
             owner: self.current.clone(),
@@ -343,7 +370,8 @@ impl ResidentLane {
             };
             Ok((desc, size))
         })?;
-        let bytes = usize::try_from(desc.payload_bytes)?;
+        let (plan, parent) = capture::Capture::plan(branch, &desc);
+        let bytes = plan.bytes(&desc)?;
         ensure!(
             self.cache
                 .native_components_are_complete(desc.payload_bytes, size as u64, true),
@@ -359,19 +387,22 @@ impl ResidentLane {
         let _reservation = reservation?;
         let destination = export::take(bytes, capacity, self.export_buffer.as_mut());
         let staged = self.runtime.run("branch-export", move |rt| {
-            let page = rt.export_branch_page(SESSION, sequence, count, destination)?;
-            ensure!(page.payload.len() == bytes, "incomplete branch page");
-            ensure!(page.desc == desc, "branch page changed during capture");
+            let (kv, from) = plan.read(rt, sequence, &desc, destination)?;
+            ensure!(kv.len() == bytes, "incomplete branch page");
             let mut recurrent = vec![0; size];
             if size > 0 {
                 rt.copy_resident_recurrent_range(SESSION, sequence, 0, &mut recurrent)?;
             }
             Ok(Staged {
-                desc: page.desc,
-                payload: ExactStatePayload::kv_recurrent(page.payload, recurrent),
+                desc,
+                payload: match from {
+                    Some(start) => ExactStatePayload::kv_recurrent_range(start, kv, recurrent),
+                    None => ExactStatePayload::kv_recurrent(kv, recurrent),
+                },
             })
         })?;
-        let image = BranchImage::save(disk, tokens.clone(), &staged, &self.host)?;
+        let image =
+            BranchImage::publish(disk, tokens.clone(), &staged, &self.host, parent.as_ref())?;
         self.release_sequence(sequence)?;
         if let Some(spare) = &mut self.export_buffer {
             let stats = self.host.stats();
@@ -381,6 +412,7 @@ impl ResidentLane {
                 stats.budget_bytes.saturating_sub(stats.bytes),
             );
         }
+        branch.0.origin.record(&image);
         self.slots[index].state = Backing::Stored(image.clone());
         Ok(image)
     }
@@ -406,7 +438,11 @@ impl ResidentLane {
         );
         let tokens = image.tokens();
         ensure!(tokens.len() <= self.context, "branch exceeds context");
-        let handle = Arc::new(Boundary { tokens });
+        let handle = Arc::new(Boundary {
+            tokens,
+            parent: Origin::default(),
+            origin: Origin::from_image(image),
+        });
         self.slots.push(Slot {
             owner: Arc::downgrade(&handle),
             state: Backing::Stored(image.clone()),
@@ -545,6 +581,7 @@ impl ResidentLane {
         self.history.clear();
         self.history.extend_from_slice(tokens);
         self.check_position()?;
+        self.ancestor = snapshot.0.origin.clone();
         self.current = Arc::downgrade(&snapshot.0);
         Ok(())
     }
@@ -706,6 +743,8 @@ mod tests {
     fn check_failed_switch(lane: &mut ResidentLane) -> Result<()> {
         let mut missing = lane.fork()?;
         let mut impostor = FrozenBranch(Arc::new(Boundary {
+            parent: Origin::default(),
+            origin: Origin::default(),
             tokens: missing.0.tokens.clone(),
         }));
         lane.append(&[42])?;

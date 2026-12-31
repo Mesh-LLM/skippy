@@ -643,9 +643,13 @@ impl L3Tier {
                 let from_token = payload
                     .capture_from_token()
                     .context("chained spill of a whole payload")?;
-                let delta = geometry.filter(|_| native_kv_passthrough).context(
-                    "chained spill of a payload that is not a window-cut native KV page",
-                )?;
+                ensure!(native_kv_passthrough, "chained spill requires native KV");
+                let delta = match components {
+                    Some(parts) => branch::ExtensionLayout::Composite(parts),
+                    None => branch::ExtensionLayout::Page(geometry.context(
+                        "chained spill of a payload that is not a window-cut native KV page",
+                    )?),
+                };
                 let plan = ChainedSpill::plan(
                     self.store(),
                     chain,
@@ -1219,7 +1223,7 @@ mod tests {
         }
     }
 
-    fn temp_root(name: &str) -> std::path::PathBuf {
+    pub(super) fn temp_root(name: &str) -> std::path::PathBuf {
         let root = std::env::temp_dir()
             .join("skippy-l3-tier-tests")
             .join(format!("{name}-{}", std::process::id()));

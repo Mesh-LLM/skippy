@@ -6,7 +6,7 @@ import sys
 from pathlib import Path
 
 
-def audit(log, output):
+def audit(log, output, *, legacy=False):
     lines = log.read_text().splitlines()
     if not any(line.startswith("test result: ok. 1 passed; 0 failed") for line in lines):
         raise ValueError("incomplete tiered test")
@@ -43,7 +43,8 @@ def audit(log, output):
     logical, disk_first, disk, before, after = map(int, single("SEGMENTS").split())
     if not (0 < first < host < logical and 0 < disk_first < disk < logical and before < after):
         raise ValueError("unexpected storage amplification")
-    if matches != [first] * 11:
+    child_matches = [] if legacy else [logical - first] * 2
+    if matches != child_matches + [first] * 11:
         raise ValueError("missing byte comparisons")
     if logical - host != shared:
         raise ValueError("inconsistent host sharing")
@@ -66,8 +67,9 @@ def audit(log, output):
     )
     if any(line.startswith("CHILD_SAVE_NS ") for line in lines):
         results["child_save_ms"] = int(single("CHILD_SAVE_NS")) / 1e6
-    if any(line.startswith("REUSED_BYTES ") for line in lines):
-        length, capacity = map(int, single("REUSED_BYTES").split())
+    label = "REUSED_BYTES" if legacy else "SUFFIX_BUFFER"
+    if any(line.startswith(label + " ") for line in lines):
+        length, capacity = map(int, single(label).split())
         if not 0 < length <= capacity or host + capacity > 512 << 20:
             raise ValueError("export buffer exceeds the test mirror budget")
         results["retained_capacity_bytes"] = capacity
@@ -78,4 +80,6 @@ def audit(log, output):
 
 
 if __name__ == "__main__":
-    print(json.dumps(audit(Path(sys.argv[1]), Path(sys.argv[2])), indent=2))
+    if sys.argv[3:] not in ([], ["--legacy-full-child"]):
+        raise ValueError("unexpected tiered audit arguments")
+    print(json.dumps(audit(Path(sys.argv[1]), Path(sys.argv[2]), legacy=len(sys.argv) == 4), indent=2))

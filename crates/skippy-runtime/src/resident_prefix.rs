@@ -100,6 +100,27 @@ impl StageSession {
         mut payload: Vec<u8>,
         component: Option<KvPageComponentRole>,
     ) -> Result<RuntimeKvPage> {
+        let desc = self.export_resident_attention_slice(
+            sequence,
+            layers,
+            tokens,
+            &mut payload,
+            component,
+        )?;
+        payload.truncate(usize::try_from(desc.payload_bytes)?);
+        Ok(RuntimeKvPage { desc, payload })
+    }
+
+    /// Write directly into one component of an admitted capture buffer.
+    /// Only the prefix identified by the returned descriptor is initialized by the backend.
+    pub fn export_resident_attention_slice(
+        &mut self,
+        sequence: i32,
+        layers: (i32, i32),
+        tokens: Range<u64>,
+        payload: &mut [u8],
+        component: Option<KvPageComponentRole>,
+    ) -> Result<RuntimeKvPageDesc> {
         let count = tokens
             .end
             .checked_sub(tokens.start)
@@ -144,11 +165,11 @@ impl StageSession {
             written <= payload.len(),
             "resident KV export exceeded reserved bytes"
         );
-        payload.truncate(written);
-        Ok(RuntimeKvPage {
-            desc: desc.into(),
-            payload,
-        })
+        ensure!(
+            written as u64 == desc.payload_bytes,
+            "resident KV export size mismatch"
+        );
+        Ok(desc.into())
     }
 
     pub fn resident_recurrent_state_bytes(&mut self, sequence: i32) -> Result<usize> {

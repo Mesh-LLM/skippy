@@ -244,3 +244,118 @@ fn background_queue_boundaries() -> Result<()> {
     assert!(lane.slots.is_empty());
     Ok(())
 }
+
+#[test]
+#[ignore = "requires target and DFlash2 weights"]
+fn branch_lineage_fanout() -> Result<()> {
+    exercise_lineage(4109, 8)
+}
+
+#[test]
+#[ignore = "requires target and DFlash2 weights"]
+fn branch_lineage_long() -> Result<()> {
+    exercise_lineage(49152, 2)
+}
+
+fn exercise_lineage(count: usize, children: usize) -> Result<()> {
+    skippy_runtime::test_support::require_native_runtime();
+    let mut config = model_config()?;
+    config.source_model_sha256 = Some(std::env::var("SKIPPY_BRANCH_SHA256")?);
+    config.kv_cache.as_mut().unwrap().l2_max_bytes = 3 << 30;
+    let root = tempfile::tempdir()?;
+    let manager = L3CacheManager::acquire(root.path(), StoreLimits::new(8 << 30, 0))?;
+    let draft = std::env::var("SKIPPY_BRANCH_DRAFT")?;
+    let mut lane =
+        ResidentLane::open_scheduled(&config, Some(manager.clone()), Some(draft.as_ref()))?;
+    let prefix: Vec<_> = (0..count).map(|i| 1 + (i as i32 * 17) % 131).collect();
+    lane.append(&prefix)?;
+    let parent = lane.fork()?;
+    let cells = lane.runtime.used()?;
+    let root_image = lane.checkpoint()?;
+    assert_eq!(root_image.key(), lane.offload(&parent)?.key());
+    assert_eq!(root_image.captured_bytes(), root_image.size());
+    let mut saved = Vec::new();
+    for i in 0..children {
+        let mut arms = [false, true];
+        if i % 2 != 0 {
+            arms.reverse();
+        }
+        let mut predictions = Vec::new();
+        for inherit in arms {
+            assert_eq!(lane.tokens(), prefix);
+            let next = lane.append(&[17 + i as i32; 32])?;
+            if !inherit {
+                // Control: force an independent root with identical inputs.
+                lane.ancestor = Origin::default();
+            }
+            let used = lane.runtime.used()?;
+            let child = lane.fork()?;
+            assert_eq!(lane.runtime.used()?, used);
+            let started = Instant::now();
+            let image = lane.offload(&child)?;
+            let ns = started.elapsed().as_nanos();
+            assert_eq!(image.captured_bytes() < image.size(), inherit);
+            assert_eq!(lane.tier(&child)?, BranchTier::Host);
+            let actual = generate(&mut lane, next, 16)?;
+            eprintln!(
+                "CAPTURE {i} {inherit} {} {} {ns} {used} {actual:?}",
+                image.captured_bytes(),
+                image.size()
+            );
+            predictions.push(actual.clone());
+            if inherit {
+                saved.push((child, next, actual));
+            } else {
+                lane.release(child)?;
+            }
+            let mut back = parent.clone();
+            // The large prefix leaves no room for a resident rollback.
+            let rollback = lane.fork()?;
+            lane.offload(&rollback)?;
+            lane.switch(&mut back)?;
+            lane.release(back)?;
+            lane.release(rollback)?;
+            assert_eq!(lane.runtime.used()?, cells);
+        }
+        assert_eq!(predictions[0], predictions[1]);
+    }
+    let stats = lane.host.stats();
+    eprintln!(
+        "FANOUT {count} {children} {cells} {} {}",
+        stats.logical_bytes, stats.bytes
+    );
+    ensure!(stats.logical_bytes > stats.bytes, "no host sharing");
+    drop(root_image);
+    lane.release(parent)?;
+    lane.trim_host(0);
+    manager.prune_to(0)?;
+    // Release the original lane and every parent handle before importing
+    // children in reverse order on an independent worker.
+    let images = saved
+        .into_iter()
+        .map(|(child, next, expected)| Ok((lane.offload(&child)?, next, expected)))
+        .collect::<Result<Vec<_>>>()?;
+    drop(lane);
+    manager.prune_to(0)?;
+    let mut fresh =
+        ResidentLane::open_scheduled(&config, Some(manager.clone()), Some(draft.as_ref()))?;
+    for (image, next, expected) in images.into_iter().rev() {
+        let mut child = fresh.attach(&image)?;
+        assert_eq!(fresh.tier(&child)?, BranchTier::Disk);
+        if fresh.tokens().is_empty() {
+            fresh.start(&child)?;
+        } else {
+            let rollback = fresh.fork()?;
+            fresh.offload(&rollback)?;
+            fresh.switch(&mut child)?;
+        }
+        fresh.release(child)?;
+        let resumed = generate(&mut fresh, next, 16)?;
+        eprintln!("REPLAY {resumed:?}");
+        assert_eq!(expected, resumed);
+    }
+    drop(fresh);
+    manager.prune_to(0)?;
+    assert!(manager.inventory()?.is_empty());
+    Ok(())
+}
