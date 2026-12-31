@@ -3,14 +3,14 @@
 use std::{
     io::Write,
     net::{SocketAddr, TcpListener, TcpStream},
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, Weak},
     thread,
     time::{Duration, Instant},
 };
 
 use skippy_protocol::{
     StageConfig,
-    binary::{recv_ready, send_reply_predicted_with_stats, write_stage_message},
+    binary::{WireReplyKind, recv_ready, send_reply_predicted_with_stats, write_stage_message},
 };
 use tokio::sync::mpsc::Receiver;
 
@@ -23,17 +23,25 @@ use crate::{
     stage_session::StageAttempt,
 };
 
-/// The attempts whose reader has begun a reply.
-static REPLIES_BEGUN: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+/// The attempts whose reader has begun a reply. A `Weak` keeps the address
+/// from being reused by a later test's attempt.
+static REPLIES_BEGUN: Mutex<Vec<Weak<AttemptFrames>>> = Mutex::new(Vec::new());
+
+/// Every drain limit a reader has set or used, by attempt.
+static DEADLINES: Mutex<Vec<(Weak<AttemptFrames>, Instant)>> = Mutex::new(Vec::new());
+
+pub(super) fn note_deadline(attempt: &Arc<AttemptFrames>, deadline: tokio::time::Instant) {
+    DEADLINES
+        .lock()
+        .unwrap()
+        .push((Arc::downgrade(attempt), deadline.into_std()));
+}
 
 /// Past the drain limit by a wide margin, for a busy machine.
 const WAIT: Duration = Duration::from_secs(20);
 
 pub(super) fn note_reply_begun(attempt: &Arc<AttemptFrames>) {
-    REPLIES_BEGUN
-        .lock()
-        .unwrap()
-        .push(Arc::as_ptr(attempt) as usize);
+    REPLIES_BEGUN.lock().unwrap().push(Arc::downgrade(attempt));
 }
 
 struct Request {
@@ -68,8 +76,11 @@ impl Request {
     }
 
     fn wait_for_the_reader_to_begin_a_reply(&self) {
-        let attempt = Arc::as_ptr(&self.attempt) as usize;
-        wait_for(|| REPLIES_BEGUN.lock().unwrap().contains(&attempt));
+        let attempt = Arc::downgrade(&self.attempt);
+        wait_for(|| {
+            let begun = REPLIES_BEGUN.lock().unwrap();
+            begun.iter().any(|seen| seen.ptr_eq(&attempt))
+        });
     }
 
     /// Ends the request and lets go of its lane.
@@ -162,6 +173,7 @@ fn a_reply_completed_within_the_drain_limit_is_counted() {
     peer.write_all(&reply[..1]).unwrap();
     request.wait_for_the_reader_to_begin_a_reply();
 
+    let attempt = Arc::downgrade(&request.attempt);
     let mut ended = request.end();
     peer.write_all(&reply[1..]).unwrap();
     drop(peer);
@@ -170,6 +182,15 @@ fn a_reply_completed_within_the_drain_limit_is_counted() {
         ended.report().direct_return.map(|lane| lane.frames),
         Some(1)
     );
+    // The reply that was half read and the drain after it share one limit.
+    let deadlines = DEADLINES.lock().unwrap();
+    let used: Vec<Instant> = deadlines
+        .iter()
+        .filter(|(seen, _)| seen.ptr_eq(&attempt))
+        .map(|(_, deadline)| *deadline)
+        .collect();
+    assert_eq!(used.len(), 2);
+    assert_eq!(used[0], used[1]);
 }
 
 #[test]
@@ -189,4 +210,34 @@ fn an_opened_stream_counts_a_reply_that_arrives_after_its_request_ended() {
         ended.report().direct_return.map(|lane| lane.frames),
         Some(1)
     );
+}
+
+#[test]
+fn a_connection_reset_between_replies_withholds_the_digest() {
+    let hub = Arc::new(PredictionReturnHub::default());
+    let request = Request::observed(&hub);
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let ours = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let mut unread = ours.try_clone().unwrap();
+    let (mut peer, _) = listener.accept().unwrap();
+    assert!(request.receiver.attach_opened_stream(ours));
+
+    peer.write_all(&reply_bytes()).unwrap();
+    request
+        .receiver
+        .recv_expected_timeout(WireReplyKind::PredictedToken, WAIT)
+        .unwrap()
+        .expect("the first reply");
+    // Closing with bytes unread resets the connection.
+    unread.write_all(b"unread").unwrap();
+    peer.peek(&mut [0_u8; 1]).unwrap();
+    drop(peer);
+    assert!(
+        request
+            .receiver
+            .recv_expected_timeout(WireReplyKind::PredictedToken, WAIT)
+            .is_err()
+    );
+
+    assert_eq!(request.end().report().direct_return, None);
 }

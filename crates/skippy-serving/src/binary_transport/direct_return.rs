@@ -1052,6 +1052,8 @@ struct InFlightReplyHeader {
 enum FrameStart {
     Started(InFlightReplyHeader),
     ClosedBeforeFrame,
+    /// The connection broke between frames, so frames may have been lost.
+    Disconnected,
     Cancelled,
 }
 
@@ -1159,7 +1161,7 @@ async fn await_frame_start(
                 Ok(FrameStart::Started(InFlightReplyHeader { header, read }))
             }
             Err(_) if cancel.is_cancelled() => Ok(FrameStart::Cancelled),
-            Err(error) if is_peer_disconnect(&error) => Ok(FrameStart::ClosedBeforeFrame),
+            Err(error) if is_peer_disconnect(&error) => Ok(FrameStart::Disconnected),
             Err(error) => Err(error),
         },
     }
@@ -1204,7 +1206,9 @@ impl SpeculativeReturnStream {
             Ok(FrameStart::Started(in_flight)) => {
                 Ok(Some((ActiveReturnStream::new(self.stream), in_flight)))
             }
-            Ok(FrameStart::ClosedBeforeFrame | FrameStart::Cancelled) => Ok(None),
+            Ok(
+                FrameStart::ClosedBeforeFrame | FrameStart::Disconnected | FrameStart::Cancelled,
+            ) => Ok(None),
             Err(error) => {
                 let _ = sender.send(Err(error.to_string()));
                 Err(error).context("read speculative prediction return")
@@ -1305,7 +1309,7 @@ impl ActiveReturnStream {
                     }
                 }
                 Ok(FrameStart::Cancelled) => return Ok(()),
-                Ok(FrameStart::ClosedBeforeFrame) => {
+                Ok(FrameStart::ClosedBeforeFrame | FrameStart::Disconnected) => {
                     let _ = sender.send(Err(
                         "direct prediction return closed before the next reply: unexpected end of file"
                             .to_string(),

@@ -45,6 +45,8 @@ enum Frame {
     RequestEnded,
     /// The peer closed the stream between frames.
     Closed,
+    /// The connection broke between frames, so the digest may be short.
+    Disconnected,
     /// Reading stops here and the rest of the stream stays unread.
     GivenUp,
 }
@@ -83,9 +85,11 @@ impl ObservedReturn {
                 }
                 Ok(Frame::RequestEnded) => break,
                 Ok(Frame::GivenUp) => return Ok(()),
-                Ok(Frame::Closed) => {
-                    self.complete = true;
-                    if !(speculative && first) {
+                Ok(closed @ (Frame::Closed | Frame::Disconnected)) => {
+                    // A declined speculative stream carried nothing.
+                    let declined = speculative && first;
+                    self.complete = declined || matches!(closed, Frame::Closed);
+                    if !declined {
                         let _ = sender.send(Err(
                             "direct prediction return closed before the next reply: unexpected end of file"
                                 .to_string(),
@@ -119,6 +123,7 @@ impl ObservedReturn {
         let in_flight = match await_frame_start(stream, cancel).await? {
             FrameStart::Started(in_flight) => in_flight,
             FrameStart::ClosedBeforeFrame => return Ok(Frame::Closed),
+            FrameStart::Disconnected => return Ok(Frame::Disconnected),
             FrameStart::Cancelled if cancel.hub_shutdown.is_requested() => {
                 return Ok(Frame::GivenUp);
             }
@@ -146,7 +151,10 @@ impl ObservedReturn {
                     if self.attempt.is_abandoned() {
                         return Ok(Frame::GivenUp);
                     }
-                    self.deadline = Some(Instant::now() + PREDICTION_RETURN_DRAIN);
+                    let deadline = Instant::now() + PREDICTION_RETURN_DRAIN;
+                    #[cfg(test)]
+                    tests::note_deadline(&self.attempt, deadline);
+                    self.deadline = Some(deadline);
                 }
                 () = tokio::time::sleep_until(deadline.unwrap_or_else(Instant::now)), if deadline.is_some() => {
                     return Ok(Frame::GivenUp);
@@ -162,6 +170,8 @@ impl ObservedReturn {
         let deadline = self
             .deadline
             .unwrap_or_else(|| Instant::now() + PREDICTION_RETURN_DRAIN);
+        #[cfg(test)]
+        tests::note_deadline(&self.attempt, deadline);
         while !self.attempt.is_abandoned() {
             let next = tokio::select! {
                 biased;
