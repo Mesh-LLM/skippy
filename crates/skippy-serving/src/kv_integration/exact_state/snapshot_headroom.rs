@@ -62,11 +62,20 @@ impl Drop for SnapshotReservation {
                     Some(cur.saturating_sub(self.bytes))
                 })
                 .expect("saturating_sub update always returns Some");
-            debug_assert!(
-                prev >= self.bytes,
-                "SnapshotReservation underflow: reserved={prev} < releasing={}",
-                self.bytes
-            );
+            if prev < self.bytes {
+                tracing::error!(
+                    reserved = prev,
+                    releasing = self.bytes,
+                    "SnapshotReservation underflow"
+                );
+                if !std::thread::panicking() {
+                    debug_assert!(
+                        prev >= self.bytes,
+                        "SnapshotReservation underflow: reserved={prev} < releasing={}",
+                        self.bytes
+                    );
+                }
+            }
         }
     }
 }
@@ -574,5 +583,17 @@ mod tests {
         } else {
             assert!(result.is_ok());
         }
+
+        // During panic unwind, drop must saturate without double-panic aborting.
+        COUNTER.store(8, Ordering::Release);
+        let unwind = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _reservation = SnapshotReservation {
+                bytes: 64,
+                counter: &COUNTER,
+            };
+            panic!("outer panic while holding underflowing reservation");
+        }));
+        assert!(unwind.is_err());
+        assert_eq!(COUNTER.load(Ordering::Acquire), 0);
     }
 }

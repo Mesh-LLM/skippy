@@ -208,21 +208,23 @@ impl ActiveBusTransferTracker {
                 slot: Some(idx),
             };
         }
-        let overflows = self.overflow_count.fetch_add(1, Ordering::Relaxed) + 1;
-        tracing::warn!(
-            capacity = MAX_ACTIVE_BUS_TRANSFERS,
-            overflow_count = overflows,
-            ?direction,
-            bytes_remaining = bytes_remaining.get(),
-            "active bus transfer tracker saturated; transfer will proceed untracked"
-        );
+        let prev = self.overflow_count.fetch_add(1, Ordering::Relaxed);
+        let overflows = prev.saturating_add(1);
+        if prev == 0 || overflows.is_power_of_two() {
+            tracing::warn!(
+                capacity = MAX_ACTIVE_BUS_TRANSFERS,
+                overflow_count = overflows,
+                ?direction,
+                bytes_remaining = bytes_remaining.get(),
+                "active bus transfer tracker saturated; transfer will proceed untracked"
+            );
+        }
         ActiveTransferGuard {
             tracker: Arc::clone(self),
             slot: None,
         }
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn overflow_count(&self) -> u64 {
         self.overflow_count.load(Ordering::Relaxed)
     }
@@ -3336,33 +3338,51 @@ mod tests {
 
     #[test]
     fn active_bus_transfer_tracker_counts_overflow_and_recovers_after_release() {
+        const CONCURRENT_CALLERS: usize = MAX_ACTIVE_BUS_TRANSFERS + 1;
+
         let tracker = Arc::new(ActiveBusTransferTracker::default());
+        let barrier = Arc::new(std::sync::Barrier::new(CONCURRENT_CALLERS));
         let bytes = NonZeroU64::new(4096).unwrap();
         let tokens = NonZeroUsize::new(16).unwrap();
 
-        let mut guards: Vec<_> = (0..MAX_ACTIVE_BUS_TRANSFERS)
+        let handles: Vec<_> = (0..CONCURRENT_CALLERS)
             .map(|idx| {
-                tracker.register(
-                    bytes,
-                    TransferDirection::L3ToHost,
-                    Some(PrefixKey(idx as u64 + 1)),
-                    Some(tokens),
-                )
+                let tracker = Arc::clone(&tracker);
+                let barrier = Arc::clone(&barrier);
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    tracker.register(
+                        bytes,
+                        TransferDirection::L3ToHost,
+                        Some(PrefixKey(idx as u64 + 1)),
+                        Some(tokens),
+                    )
+                })
             })
             .collect();
-        assert_eq!(tracker.len(), MAX_ACTIVE_BUS_TRANSFERS);
-        assert_eq!(tracker.overflow_count(), 0);
 
-        // 33rd concurrent registration overflows without panicking and increments overflow_count.
-        let overflow_guard = tracker.register(
-            bytes,
-            TransferDirection::HostToDevice,
-            Some(PrefixKey(999)),
-            Some(tokens),
-        );
-        assert_eq!(tracker.overflow_count(), 1);
+        let mut guards: Vec<_> = handles
+            .into_iter()
+            .map(|handle| handle.join().expect("tracker caller panicked"))
+            .collect();
+
         assert_eq!(tracker.len(), MAX_ACTIVE_BUS_TRANSFERS);
-        drop(overflow_guard);
+        assert_eq!(tracker.overflow_count(), 1);
+        assert_eq!(
+            guards.iter().filter(|guard| guard.slot.is_some()).count(),
+            MAX_ACTIVE_BUS_TRANSFERS
+        );
+        assert_eq!(
+            guards.iter().filter(|guard| guard.slot.is_none()).count(),
+            1
+        );
+
+        // Dropping the untracked overflow guard must not vacate any tracked slot.
+        let overflow_idx = guards
+            .iter()
+            .position(|guard| guard.slot.is_none())
+            .expect("expected one overflow guard");
+        drop(guards.swap_remove(overflow_idx));
         assert_eq!(tracker.len(), MAX_ACTIVE_BUS_TRANSFERS);
 
         // Releasing one tracked slot allows the next registration to succeed cleanly.

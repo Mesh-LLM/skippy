@@ -1666,9 +1666,39 @@ mod restore_gate_tests {
     #[test]
     fn import_failure_from_payload_import_classifies_native_and_rust_errors() {
         use super::{ImportFailure, ImportFailureKind};
-        use skippy_runtime::{KvArchiveDecodeError, NativeError, Status};
+        use skippy_runtime::{KvArchiveCodecKind, KvArchiveDecodeError, NativeError, Status};
 
         let sample_desc = super::tests::native_desc();
+        sample_desc
+            .validate_payload(sample_desc.payload_bytes as usize)
+            .expect("sample_desc must pass descriptor validation");
+
+        let tq_err = skippy_runtime::decode_turboquant_kv_page(&sample_desc, b"truncated")
+            .expect_err("truncated TurboQuant archive must fail Rust decode");
+        let tq_decode =
+            KvArchiveDecodeError::find(&tq_err).expect("TurboQuant error must be typed");
+        assert_eq!(tq_decode.codec, KvArchiveCodecKind::TurboQuant);
+        assert!(
+            tq_decode
+                .source
+                .to_string()
+                .contains("shorter than its header"),
+            "unexpected TurboQuant decode source: {}",
+            tq_decode.source
+        );
+
+        let cg_err = skippy_runtime::decode_cachegen_kv_page(&sample_desc, b"truncated")
+            .expect_err("truncated CacheGen archive must fail Rust decode");
+        let cg_decode = KvArchiveDecodeError::find(&cg_err).expect("CacheGen error must be typed");
+        assert_eq!(cg_decode.codec, KvArchiveCodecKind::CacheGen);
+        assert!(
+            cg_decode
+                .source
+                .to_string()
+                .contains("invalid CacheGen archive header"),
+            "unexpected CacheGen decode source: {}",
+            cg_decode.source
+        );
 
         let cases: Vec<(&str, anyhow::Error, ImportFailureKind)> = vec![
             (
@@ -1698,22 +1728,18 @@ mod restore_gate_tests {
             ),
             (
                 "rust turboquant truncated archive decode error",
-                skippy_runtime::decode_turboquant_kv_page(&sample_desc, b"truncated")
-                    .expect_err("truncated TurboQuant archive must fail Rust decode")
-                    .context("lane decode failed"),
+                tq_err.context("lane decode failed"),
                 ImportFailureKind::CorruptPayload,
             ),
             (
                 "rust cachegen truncated archive decode error",
-                skippy_runtime::decode_cachegen_kv_page(&sample_desc, b"truncated")
-                    .expect_err("truncated CacheGen archive must fail Rust decode")
-                    .context("lane header truncated"),
+                cg_err.context("lane header truncated"),
                 ImportFailureKind::CorruptPayload,
             ),
             (
                 "direct KvArchiveDecodeError mentioning lane",
                 anyhow::Error::new(KvArchiveDecodeError::new(
-                    "turboquant",
+                    KvArchiveCodecKind::TurboQuant,
                     anyhow::anyhow!("corrupt lane chunk"),
                 )),
                 ImportFailureKind::CorruptPayload,

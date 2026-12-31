@@ -41,6 +41,22 @@ impl NativeError {
     }
 }
 
+/// Codec whose Rust-side KV archive validation or decode failed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KvArchiveCodecKind {
+    CacheGen,
+    TurboQuant,
+}
+
+impl KvArchiveCodecKind {
+    pub const fn as_str(&self) -> &'static str {
+        match self {
+            Self::CacheGen => "cachegen",
+            Self::TurboQuant => "turboquant",
+        }
+    }
+}
+
 /// A Rust-side KV archive decode, header, or descriptor validation failure
 /// raised outside native FFI import calls.
 ///
@@ -49,12 +65,12 @@ impl NativeError {
 /// strings.
 #[derive(Debug)]
 pub struct KvArchiveDecodeError {
-    pub codec: &'static str,
+    pub codec: KvArchiveCodecKind,
     pub source: anyhow::Error,
 }
 
 impl KvArchiveDecodeError {
-    pub fn new(codec: &'static str, source: anyhow::Error) -> Self {
+    pub fn new(codec: KvArchiveCodecKind, source: anyhow::Error) -> Self {
         Self { codec, source }
     }
 
@@ -70,13 +86,13 @@ impl KvArchiveDecodeError {
 
 impl std::fmt::Display for KvArchiveDecodeError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{} archive decode failed: {}", self.codec, self.source)
+        write!(f, "{} archive decode failed", self.codec.as_str())
     }
 }
 
 impl std::error::Error for KvArchiveDecodeError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        Some(self.source.as_ref())
+        Some(&*self.source)
     }
 }
 

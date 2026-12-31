@@ -744,6 +744,12 @@ impl KvStageIntegration {
             .get_or_init(|| Arc::new(ActiveBusTransferTracker::default()))
     }
 
+    pub(crate) fn active_bus_transfer_overflows(&self) -> u64 {
+        self.active_transfers
+            .get()
+            .map_or(0, |tracker| tracker.overflow_count())
+    }
+
     /// Configure the maximum number of concurrent workers in this stage's
     /// off-lock durable staging pool (default: 4).
     #[allow(dead_code)]
@@ -1450,6 +1456,10 @@ impl KvStageIntegration {
             (
                 "skippy.exact_cache.max_entries",
                 json!(self.exact_max_entries),
+            ),
+            (
+                "skippy.exact_cache.active_bus_transfer_overflows",
+                json!(self.active_bus_transfer_overflows()),
             ),
         ]);
     }

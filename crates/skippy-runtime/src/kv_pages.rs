@@ -8,7 +8,7 @@ use skippy_cache::cachegen::archive::{
 };
 use skippy_ffi::{CacheGenRecordV1, KvPageChunk, KvPageDesc as RawKvPageDesc};
 
-use crate::error::{KvArchiveDecodeError, ensure_ok, free_error};
+use crate::error::{KvArchiveCodecKind, KvArchiveDecodeError, ensure_ok, free_error};
 use crate::session::StageSession;
 use crate::{
     CheckpointShape, GGML_TYPE_F16, GGML_TYPE_F32, GGML_TYPE_Q4_0, GGML_TYPE_Q8_0,
@@ -98,18 +98,100 @@ pub fn encode_cachegen_kv_page(desc: &RuntimeKvPageDesc, raw: &[u8]) -> Result<C
     encode_page(&archive_page_layout(desc, cachegen_value_type)?, raw)
 }
 
-/// Scalar oracle used by correctness tooling. Serving restores call the
-/// native device importer and never materialize this decoded allocation.
-fn kv_archive_decode_err(codec: &'static str, error: impl Into<anyhow::Error>) -> anyhow::Error {
+fn kv_archive_decode_err(
+    codec: KvArchiveCodecKind,
+    error: impl Into<anyhow::Error>,
+) -> anyhow::Error {
     anyhow::Error::new(KvArchiveDecodeError::new(codec, error.into()))
 }
 
-pub fn decode_cachegen_kv_page(desc: &RuntimeKvPageDesc, archive: &[u8]) -> Result<Vec<u8>> {
-    let raw_len = usize::try_from(desc.payload_bytes)
-        .map_err(|err| kv_archive_decode_err("cachegen", err))?;
+fn validate_archive_payload_len(
+    desc: &RuntimeKvPageDesc,
+    codec: KvArchiveCodecKind,
+) -> Result<usize> {
+    let raw_len =
+        usize::try_from(desc.payload_bytes).map_err(|err| kv_archive_decode_err(codec, err))?;
     desc.validate_payload(raw_len)
-        .map_err(|err| kv_archive_decode_err("cachegen", err))?;
-    decode_page(archive, raw_len).map_err(|err| kv_archive_decode_err("cachegen", err))
+        .map_err(|err| kv_archive_decode_err(codec, err))?;
+    Ok(raw_len)
+}
+
+enum TurboQuantImportPlan {
+    Composite {
+        raw_len: usize,
+    },
+    Windowed {
+        raw_len: usize,
+        token_count: usize,
+        range: usize,
+    },
+}
+
+fn prepare_turboquant_import_plan(desc: &RuntimeKvPageDesc) -> Result<TurboQuantImportPlan> {
+    let raw_len = validate_archive_payload_len(desc, KvArchiveCodecKind::TurboQuant)?;
+    if desc.component_count != 0 {
+        return Ok(TurboQuantImportPlan::Composite { raw_len });
+    }
+    let token_count = usize::try_from(desc.token_count)
+        .map_err(|err| kv_archive_decode_err(KvArchiveCodecKind::TurboQuant, err))?;
+    let range = token_count
+        .div_ceil(TURBOQUANT_IMPORT_MAX_RANGES)
+        .max(TURBOQUANT_IMPORT_MIN_TOKENS)
+        .min(token_count);
+    Ok(TurboQuantImportPlan::Windowed {
+        raw_len,
+        token_count,
+        range,
+    })
+}
+
+fn decode_turboquant_composite_page(archive: &[u8], raw_len: usize) -> Result<Vec<u8>> {
+    skippy_cache::turboquant::decode_page(archive, raw_len)
+        .map_err(|err| kv_archive_decode_err(KvArchiveCodecKind::TurboQuant, err))
+}
+
+fn decode_turboquant_import_window(
+    desc: &RuntimeKvPageDesc,
+    archive: &[u8],
+    raw_len: usize,
+    token_count: usize,
+    range: usize,
+    start: usize,
+) -> Result<(RuntimeKvPageDesc, Vec<u8>)> {
+    let count = range.min(token_count - start);
+    let mut window = desc.clone();
+    window.token_start += u64::try_from(start)
+        .map_err(|err| kv_archive_decode_err(KvArchiveCodecKind::TurboQuant, err))?;
+    window.token_count = count as u64;
+    let page = skippy_cache::turboquant::decode_page_tokens(archive, raw_len, start, count)
+        .map_err(|err| kv_archive_decode_err(KvArchiveCodecKind::TurboQuant, err))?;
+    window.payload_bytes = u64::try_from(page.len())
+        .map_err(|err| kv_archive_decode_err(KvArchiveCodecKind::TurboQuant, err))?;
+    Ok((window, page))
+}
+
+fn prepare_cachegen_import_records<'a>(
+    desc: &RuntimeKvPageDesc,
+    archive: &'a [u8],
+    session_token_count: u64,
+) -> Result<(ValidatedArchive<'a>, Vec<CacheGenRecordV1>)> {
+    let raw_len = validate_archive_payload_len(desc, KvArchiveCodecKind::CacheGen)?;
+    if desc.codec == skippy_ffi::KV_PAGE_CODEC_ISWA_COMPOSITE_V1 && session_token_count != 0 {
+        anyhow::bail!("composite ISWA CacheGen page import requires a fresh session");
+    }
+    let validated = validate_archive(archive, raw_len)
+        .map_err(|err| kv_archive_decode_err(KvArchiveCodecKind::CacheGen, err))?;
+    let records = cachegen_records(&validated)
+        .map_err(|err| kv_archive_decode_err(KvArchiveCodecKind::CacheGen, err))?;
+    Ok((validated, records))
+}
+
+/// Scalar oracle used by correctness tooling. Serving restores call the
+/// native device importer and never materialize this decoded allocation.
+pub fn decode_cachegen_kv_page(desc: &RuntimeKvPageDesc, archive: &[u8]) -> Result<Vec<u8>> {
+    let raw_len = validate_archive_payload_len(desc, KvArchiveCodecKind::CacheGen)?;
+    decode_page(archive, raw_len)
+        .map_err(|err| kv_archive_decode_err(KvArchiveCodecKind::CacheGen, err))
 }
 
 /// Encode one complete F16 or F32 runtime KV page into the TurboQuant
@@ -125,12 +207,8 @@ pub fn encode_turboquant_kv_page(
 /// Restores the page bytes a TurboQuant archive approximates. Serving
 /// imports the result through the ordinary native page importer.
 pub fn decode_turboquant_kv_page(desc: &RuntimeKvPageDesc, archive: &[u8]) -> Result<Vec<u8>> {
-    let raw_len = usize::try_from(desc.payload_bytes)
-        .map_err(|err| kv_archive_decode_err("turboquant", err))?;
-    desc.validate_payload(raw_len)
-        .map_err(|err| kv_archive_decode_err("turboquant", err))?;
-    skippy_cache::turboquant::decode_page(archive, raw_len)
-        .map_err(|err| kv_archive_decode_err("turboquant", err))
+    let raw_len = validate_archive_payload_len(desc, KvArchiveCodecKind::TurboQuant)?;
+    decode_turboquant_composite_page(archive, raw_len)
 }
 
 fn turboquant_page_layout(desc: &RuntimeKvPageDesc) -> Result<PageLayout> {
@@ -679,55 +757,58 @@ impl StageSession {
         desc: &RuntimeKvPageDesc,
         archive: &[u8],
     ) -> Result<()> {
-        let raw_len = usize::try_from(desc.payload_bytes)
-            .map_err(|err| kv_archive_decode_err("turboquant", err))?;
-        desc.validate_payload(raw_len)
-            .map_err(|err| kv_archive_decode_err("turboquant", err))?;
-        if desc.component_count != 0 {
-            let page = skippy_cache::turboquant::decode_page(archive, raw_len)
-                .map_err(|err| kv_archive_decode_err("turboquant", err))?;
-            return self.import_kv_page(desc, page.as_slice());
-        }
-        let token_count = usize::try_from(desc.token_count)
-            .map_err(|err| kv_archive_decode_err("turboquant", err))?;
-        let range = token_count
-            .div_ceil(TURBOQUANT_IMPORT_MAX_RANGES)
-            .max(TURBOQUANT_IMPORT_MIN_TOKENS)
-            .min(token_count);
-        let decode = |start: usize| -> Result<(RuntimeKvPageDesc, Vec<u8>)> {
-            let count = range.min(token_count - start);
-            let mut window = desc.clone();
-            window.token_start +=
-                u64::try_from(start).map_err(|err| kv_archive_decode_err("turboquant", err))?;
-            window.token_count = count as u64;
-            let page = skippy_cache::turboquant::decode_page_tokens(archive, raw_len, start, count)
-                .map_err(|err| kv_archive_decode_err("turboquant", err))?;
-            window.payload_bytes = u64::try_from(page.len())
-                .map_err(|err| kv_archive_decode_err("turboquant", err))?;
-            Ok((window, page))
-        };
-        let mut pending = Some(decode(0)?);
-        let mut start = range;
-        while let Some((window, page)) = pending.take() {
-            if start < token_count {
-                // The next range decodes on the other cores while this range
-                // is imported.
-                let (imported, decoded) = std::thread::scope(|scope| {
-                    let decoder = scope.spawn(|| decode(start));
-                    (
-                        self.import_kv_page(&window, page.as_slice()),
-                        decoder.join(),
-                    )
-                });
-                imported?;
-                pending =
-                    Some(decoded.map_err(|_| anyhow::Error::msg("TurboQuant decode panicked"))??);
-            } else {
-                self.import_kv_page(&window, page.as_slice())?;
+        match prepare_turboquant_import_plan(desc)? {
+            TurboQuantImportPlan::Composite { raw_len } => {
+                let page = decode_turboquant_composite_page(archive, raw_len)?;
+                self.import_kv_page(desc, page.as_slice())
             }
-            start += range;
+            TurboQuantImportPlan::Windowed {
+                raw_len,
+                token_count,
+                range,
+            } => {
+                let mut pending = Some(decode_turboquant_import_window(
+                    desc,
+                    archive,
+                    raw_len,
+                    token_count,
+                    range,
+                    0,
+                )?);
+                let mut start = range;
+                while let Some((window, page)) = pending.take() {
+                    if start < token_count {
+                        // The next range decodes on the other cores while this range
+                        // is imported.
+                        let (imported, decoded) = std::thread::scope(|scope| {
+                            let decoder = scope.spawn(|| {
+                                decode_turboquant_import_window(
+                                    desc,
+                                    archive,
+                                    raw_len,
+                                    token_count,
+                                    range,
+                                    start,
+                                )
+                            });
+                            (
+                                self.import_kv_page(&window, page.as_slice()),
+                                decoder.join(),
+                            )
+                        });
+                        imported?;
+                        pending = Some(
+                            decoded
+                                .map_err(|_| anyhow::Error::msg("TurboQuant decode panicked"))??,
+                        );
+                    } else {
+                        self.import_kv_page(&window, page.as_slice())?;
+                    }
+                    start += range;
+                }
+                Ok(())
+            }
         }
-        Ok(())
     }
 
     fn finish_kv_page_import(&mut self, desc: &RuntimeKvPageDesc) {
@@ -743,17 +824,8 @@ impl StageSession {
         desc: &RuntimeKvPageDesc,
         archive: &[u8],
     ) -> Result<()> {
-        let raw_len = usize::try_from(desc.payload_bytes)
-            .map_err(|err| kv_archive_decode_err("cachegen", err))?;
-        desc.validate_payload(raw_len)
-            .map_err(|err| kv_archive_decode_err("cachegen", err))?;
-        if desc.codec == skippy_ffi::KV_PAGE_CODEC_ISWA_COMPOSITE_V1 && self.token_count != 0 {
-            anyhow::bail!("composite ISWA CacheGen page import requires a fresh session");
-        }
-        let validated = validate_archive(archive, raw_len)
-            .map_err(|err| kv_archive_decode_err("cachegen", err))?;
-        let records =
-            cachegen_records(&validated).map_err(|err| kv_archive_decode_err("cachegen", err))?;
+        let (_validated, records) =
+            prepare_cachegen_import_records(desc, archive, self.token_count)?;
         let raw = desc.as_raw();
         let mut error = ptr::null_mut();
         let status = unsafe {
@@ -1193,5 +1265,112 @@ mod tests {
             &mut token_count
         ));
         assert_eq!(token_count, 0);
+    }
+
+    #[test]
+    fn import_prepare_helpers_wrap_truncated_archives_in_kv_archive_decode_error() {
+        use super::{
+            TurboQuantImportPlan, decode_cachegen_kv_page, decode_turboquant_composite_page,
+            decode_turboquant_import_window, prepare_cachegen_import_records,
+            prepare_turboquant_import_plan,
+        };
+        use crate::{KvArchiveCodecKind, KvArchiveDecodeError};
+
+        let (desc, _raw) = turboquant_page();
+        desc.validate_payload(desc.payload_bytes as usize)
+            .expect("test descriptor must pass validation");
+
+        // CacheGen import helper + standalone decoder.
+        let cg_import_err = prepare_cachegen_import_records(&desc, b"truncated", 0)
+            .expect_err("truncated CacheGen archive must fail prepare");
+        let cg_decode = KvArchiveDecodeError::find(&cg_import_err)
+            .expect("prepare_cachegen_import_records must wrap in KvArchiveDecodeError");
+        assert_eq!(cg_decode.codec, KvArchiveCodecKind::CacheGen);
+        assert!(
+            cg_decode
+                .source
+                .to_string()
+                .contains("invalid CacheGen archive header"),
+            "unexpected inner error: {}",
+            cg_decode.source
+        );
+        let rendered = format!("{cg_import_err:#}");
+        assert_eq!(
+            rendered.matches("invalid CacheGen archive header").count(),
+            1,
+            "Display must not duplicate inner source in alternate format: {rendered}"
+        );
+
+        let cg_oracle_err = decode_cachegen_kv_page(&desc, b"truncated")
+            .expect_err("truncated CacheGen oracle decode must fail");
+        assert_eq!(
+            KvArchiveDecodeError::find(&cg_oracle_err).map(|err| err.codec),
+            Some(KvArchiveCodecKind::CacheGen)
+        );
+
+        // TurboQuant windowed import helper (component_count == 0).
+        let TurboQuantImportPlan::Windowed {
+            raw_len,
+            token_count,
+            range,
+        } = prepare_turboquant_import_plan(&desc).expect("valid windowed TurboQuant plan")
+        else {
+            panic!("expected Windowed plan");
+        };
+        let tq_window_err =
+            decode_turboquant_import_window(&desc, b"truncated", raw_len, token_count, range, 0)
+                .expect_err("truncated TurboQuant window decode must fail");
+        let tq_decode = KvArchiveDecodeError::find(&tq_window_err)
+            .expect("decode_turboquant_import_window must wrap in KvArchiveDecodeError");
+        assert_eq!(tq_decode.codec, KvArchiveCodecKind::TurboQuant);
+        assert!(
+            tq_decode
+                .source
+                .to_string()
+                .contains("shorter than its header"),
+            "unexpected inner error: {}",
+            tq_decode.source
+        );
+        let rendered = format!("{tq_window_err:#}");
+        assert_eq!(
+            rendered.matches("shorter than its header").count(),
+            1,
+            "Display must not duplicate inner source in alternate format: {rendered}"
+        );
+
+        // TurboQuant composite import helper + standalone decoder.
+        let tq_composite_err = decode_turboquant_composite_page(b"truncated", raw_len)
+            .expect_err("truncated TurboQuant composite decode must fail");
+        assert_eq!(
+            KvArchiveDecodeError::find(&tq_composite_err).map(|err| err.codec),
+            Some(KvArchiveCodecKind::TurboQuant)
+        );
+        let tq_oracle_err = decode_turboquant_kv_page(&desc, b"truncated")
+            .expect_err("truncated TurboQuant oracle decode must fail");
+        assert_eq!(
+            KvArchiveDecodeError::find(&tq_oracle_err).map(|err| err.codec),
+            Some(KvArchiveCodecKind::TurboQuant)
+        );
+
+        // Descriptor validation errors also wrap in KvArchiveDecodeError.
+        let mut bad_desc = desc.clone();
+        bad_desc.codec = 99;
+        assert_eq!(
+            KvArchiveDecodeError::find(
+                &prepare_cachegen_import_records(&bad_desc, b"truncated", 0)
+                    .expect_err("invalid CacheGen descriptor must fail")
+            )
+            .map(|err| err.codec),
+            Some(KvArchiveCodecKind::CacheGen)
+        );
+        assert_eq!(
+            KvArchiveDecodeError::find(
+                &prepare_turboquant_import_plan(&bad_desc)
+                    .err()
+                    .expect("invalid TurboQuant descriptor must fail")
+            )
+            .map(|err| err.codec),
+            Some(KvArchiveCodecKind::TurboQuant)
+        );
     }
 }

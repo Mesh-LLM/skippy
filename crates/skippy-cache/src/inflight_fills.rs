@@ -416,7 +416,7 @@ mod tests {
 
     use super::{
         FillAcquireOutcome, FillWaitOutcome, INFLIGHT_FILL_SLOTS, InflightFillTable, SLOT_CLAIMING,
-        SLOT_FREE, SLOT_INFLIGHT,
+        SLOT_INFLIGHT,
     };
 
     #[test]
@@ -642,27 +642,30 @@ mod tests {
             panic!("expected Claimed");
         };
         let slot_idx = claim.slot;
-        let polls = AtomicUsize::new(0);
         let table_waiter = Arc::clone(&table);
-        let entered_wait = Arc::new(AtomicBool::new(false));
-        let entered_wait_clone = Arc::clone(&entered_wait);
+        let claiming_set = Arc::new(AtomicBool::new(false));
+        let claiming_set_clone = Arc::clone(&claiming_set);
+        let claiming_polls = AtomicUsize::new(0);
+        let (tx, rx) = std::sync::mpsc::channel();
 
         let waiter = thread::spawn(move || {
-            table_waiter.wait_for_release("claiming-cancel", || {
-                let n = polls.fetch_add(1, Ordering::AcqRel);
-                if n >= 1 {
-                    entered_wait_clone.store(true, Ordering::Release);
+            let result = table_waiter.wait_for_release("claiming-cancel", || {
+                if !claiming_set_clone.load(Ordering::Acquire) {
+                    return Ok(Duration::from_millis(1));
                 }
-                if n >= 4 {
+                if claiming_polls.fetch_add(1, Ordering::AcqRel) >= 1 {
                     Err("cancelled during claiming")
                 } else {
                     Ok(Duration::from_millis(1))
                 }
-            })
+            });
+            let _ = tx.send(result);
         });
 
+        // Wait until wait_for_release has attached its WaiterGuard to the active
+        // slot and entered the inner wait loop before transitioning to SLOT_CLAIMING.
         let wait_deadline = Instant::now() + Duration::from_secs(2);
-        while !entered_wait.load(Ordering::Acquire) {
+        while table.slots[slot_idx].waiters.load(Ordering::Acquire) == 0 {
             assert!(Instant::now() < wait_deadline);
             thread::yield_now();
         }
@@ -671,17 +674,25 @@ mod tests {
         table.slots[slot_idx]
             .state
             .store(SLOT_CLAIMING, Ordering::SeqCst);
-        let result = waiter.join().expect("waiter thread panicked");
+        claiming_set.store(true, Ordering::Release);
+
+        let result = rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("wait_for_release hung while slot stayed in SLOT_CLAIMING");
         assert_eq!(result, Err("cancelled during claiming"));
+        waiter.join().expect("waiter thread panicked");
+
+        assert_eq!(
+            table.slots[slot_idx].waiters.load(Ordering::Acquire),
+            0,
+            "waiter guard must clear slot.waiters on cancellation"
+        );
 
         // Restore state before dropping claim.
         table.slots[slot_idx]
             .state
             .store(SLOT_INFLIGHT, Ordering::SeqCst);
         drop(claim);
-        table.slots[slot_idx]
-            .state
-            .store(SLOT_FREE, Ordering::Release);
         assert!(table.is_empty());
     }
 }
