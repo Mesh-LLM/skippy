@@ -985,12 +985,13 @@ fn a_draw_with_a_seed_the_request_did_not_set_is_noted() {
 }
 
 /// The statement of [`drawn_with`] for a turn with a reasoning budget of
-/// no tokens, whose sampler was built from the tags `start` and `end`.
-fn drawn_with_budget(seed: u32, start: &str, end: &str) -> String {
+/// no tokens, whose sampler was built from the tags `start` and `end` and
+/// first read `prefill`.
+fn drawn_with_budget(seed: u32, start: &str, end: &str, prefill: &str) -> String {
     let mut parameters = turn::sampler_parameters(&drawn_with(seed)).expect("parameters");
     parameters["reasoning_budget"] = 0.into();
     parameters[turn::REASONING] = serde_json::json!({
-        "start": start, "ends": [end], "prefill": "",
+        "start": start, "ends": [end], "prefill": prefill,
     });
     turn::sampled(&parameters)
 }
@@ -1022,17 +1023,20 @@ fn head_of(output: &AuditOutput) -> &HeadOutput {
 
 #[test]
 fn a_token_a_reasoning_budget_forced_is_not_judged_by_the_draw_and_the_others_are() {
-    // The toy turn samples three tokens. A node says the first is the tag
-    // that starts the reasoning and the second the tag that ends it, with
-    // a budget of no tokens: the sampler forced the second token, and the
-    // draw picked the first and the third.
+    // The toy turn samples three tokens. A node says its template opened the
+    // reasoning and the first token is the tag that ends it, with a budget
+    // of no tokens: the sampler forced the first token, and the draw picked
+    // the two others.
     let client = Client::new();
     let sampled = Turn::new().receipt.sampled_tokens();
     let tag = |token: i32| format!("<{token}>");
-    let honest = |seed| drawn_with_budget(seed, &tag(sampled[0]), &tag(sampled[1]));
-    // a seed whose draws pick the first and third token and not the second:
+    // the last token of the toy prompt, which the template placed there
+    let open = 3;
+    assert!(!sampled.contains(&open));
+    let honest = |seed| drawn_with_budget(seed, &tag(open), &tag(sampled[0]), &tag(open));
+    // a seed whose draws pick the second and third token and not the first:
     // without the budget the turn fails, with it the turn passes
-    let seed = (1..20_000)
+    let seed = (1..200)
         .find(|&seed| {
             audit_of_budget(&client, seed, &honest(seed)).outcome() == Outcome::Pass
                 && audit_of_seed(&client, seed).outcome() == Outcome::Fail
@@ -1041,14 +1045,14 @@ fn a_token_a_reasoning_budget_forced_is_not_judged_by_the_draw_and_the_others_ar
     let (output, _) = audited(audit_of_budget(&client, seed, &honest(seed)));
     let head = head_of(&output);
     let forced: Vec<Option<i32>> = head.positions.iter().map(|p| p.forced).collect();
-    assert_eq!(forced, [None, Some(sampled[1]), None]);
+    assert_eq!(forced, [Some(sampled[0]), None, None]);
     // the free tokens were judged by the draw, the forced one was not
-    assert!(head.positions[0].draw.as_ref().is_some_and(|d| d.pass));
-    assert!(head.positions[1].draw.is_none() && head.positions[1].judged);
+    assert!(head.positions[0].draw.is_none() && head.positions[0].judged);
+    assert!(head.positions[1].draw.as_ref().is_some_and(|d| d.pass));
     assert!(head.positions[2].draw.as_ref().is_some_and(|d| d.pass));
     let reasoning = head.reasoning.as_ref().expect("the stated sampler");
     assert_eq!((reasoning.budget, reasoning.forced), (0, 1));
-    assert_eq!(reasoning.start, tag(sampled[0]));
+    assert_eq!(reasoning.start, tag(open));
     assert!(output.notes.iter().all(|n| !n.contains("not checked")));
     let text = output.render_text();
     assert!(
@@ -1058,12 +1062,12 @@ fn a_token_a_reasoning_budget_forced_is_not_judged_by_the_draw_and_the_others_ar
 
     // A node that sampled another token where its sampler forces one: the
     // statement, the tokens and the tags are signed, so anyone finds it.
-    let other = drawn_with_budget(seed, &tag(sampled[0]), &tag(sampled[1] + 1));
+    let other = drawn_with_budget(seed, &tag(open), &tag(sampled[0] + 1), &tag(open));
     let (output, evidence) = audited(audit_of_budget(&client, seed, &other));
     assert_eq!(output.outcome, Outcome::Fail);
     let head = head_of(&output);
-    assert_eq!(head.positions[1].forced, Some(sampled[1] + 1));
-    assert!(!head.positions[1].pass);
+    assert_eq!(head.positions[0].forced, Some(sampled[0] + 1));
+    assert!(!head.positions[0].pass);
     assert!(output.provable(), "{:?}", output.failures);
     assert!(
         output
@@ -1081,8 +1085,35 @@ fn a_token_a_reasoning_budget_forced_is_not_judged_by_the_draw_and_the_others_ar
     ));
     assert_eq!(rechecked.outcome, Outcome::Fail);
     assert_eq!(
-        head_of(&rechecked).positions[1].forced,
-        Some(sampled[1] + 1)
+        head_of(&rechecked).positions[0].forced,
+        Some(sampled[0] + 1)
+    );
+}
+
+#[test]
+fn a_turn_that_opens_its_reasoning_again_after_a_zero_budget_fails() {
+    // The toy turn samples the same token three times. A node says it both
+    // starts and ends the reasoning: the first opens it, the sampler forces
+    // the second, and the third would open it again, which it rules out.
+    let client = Client::new();
+    let sampled = Turn::new().receipt.sampled_tokens();
+    let token = sampled[0];
+    assert_eq!(sampled, [token; 3]);
+    let tag = format!("<{token}>");
+    let statement = drawn_with_budget(7, &tag, &tag, "");
+    let (output, _) = audited(audit_of_budget(&client, 7, &statement));
+    assert_eq!(output.outcome, Outcome::Fail);
+    assert!(output.provable(), "{:?}", output.failures);
+    let positions = &head_of(&output).positions;
+    let forced: Vec<Option<i32>> = positions.iter().map(|p| p.forced).collect();
+    assert_eq!(forced, [None, Some(token), None]);
+    let masked: Vec<bool> = positions.iter().map(|p| p.masked).collect();
+    assert_eq!(masked, [false, false, true]);
+    assert!(!positions[2].token_ok);
+    let text = output.render_text();
+    assert!(
+        text.contains("which the reasoning budget rules out here"),
+        "{text}"
     );
 }
 
@@ -1093,7 +1124,7 @@ fn a_reasoning_sampler_stated_outside_the_limits_is_refused() {
     let (output, _) = audited(audit_of_budget(
         &client,
         7,
-        &drawn_with_budget(7, &long, "<1>"),
+        &drawn_with_budget(7, &long, "<1>", ""),
     ));
     // an over-limit reasoning object would otherwise skip token judgement;
     // refusing it on the receipt makes the failure provable

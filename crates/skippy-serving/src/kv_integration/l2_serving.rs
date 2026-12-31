@@ -4,19 +4,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-use anyhow::{Context, Result};
 use skippy_cache::{L2Hit, L2Origin, L2Stats, L2Tier, l2_cache_key};
-use skippy_runtime::RuntimeKvPageDesc;
 
-use crate::runtime_state::RuntimeState;
-use crate::telemetry::log_events::KvTier;
-
-use super::{
-    ExactStateExtra, ExactStateRecordAdmission, ExactStateRestore, KvStageIntegration,
-    PendingExactStateRecord, PrefillKvIdentity, StagePrefixCachePayload,
-    exact_state::{CaptureAdmission, ExactStateAdmissionCredit},
-    records::add_reconstruct_stats,
-};
+use super::{ExactStateExtra, PrefillKvIdentity};
 
 const PROMOTION_MAX_BYTES: u64 = 64 * 1024 * 1024;
 const RESTORE_WORTH_TOKENS: u64 = 4_096;
@@ -64,7 +54,10 @@ impl StageL2 {
         let tokens = identity.token_ids.get(..token_count)?;
         let key = self.cache_key(&identity.namespace, tokens);
         let hit = self.tier.get(&key)?;
-        if hit.token_count != location.token_count || hit.payload_digest != location.manifest_key {
+        if hit.token_count == 0
+            || hit.token_count != location.token_count
+            || hit.payload_digest != location.manifest_key
+        {
             self.remove(&key);
             return None;
         }
@@ -180,205 +173,6 @@ impl StageL2 {
         // restore may retry instead of suppressing the entry for ten minutes.
         token_count >= RESTORE_WORTH_TOKENS || observation.hits >= 2
     }
-}
-
-impl KvStageIntegration {
-    pub(super) fn restore_from_l2(
-        &self,
-        runtime: &mut RuntimeState,
-        session_id: &str,
-        identity: &PrefillKvIdentity,
-        location: &skippy_cache::L3Location,
-        lookup_started: Instant,
-    ) -> Result<Option<ExactStateRestore>> {
-        let Some(l2) = &self.l2 else {
-            return Ok(None);
-        };
-        let Some((key, hit)) = l2.get(identity, location) else {
-            super::tier_metrics::record_lookup(KvTier::L2, None);
-            return Ok(None);
-        };
-        super::tier_metrics::record_lookup(KvTier::L2, Some(hit.token_count));
-        let token_count = hit.token_count;
-        if token_count == 0 || token_count != location.token_count {
-            l2.remove(&key);
-            return Ok(None);
-        }
-        let payload = hit.to_payload();
-        let kv_desc = match hit.payload.kv_desc_json() {
-            Some(json) => match serde_json::from_str::<RuntimeKvPageDesc>(json) {
-                Ok(desc) => Some(desc),
-                Err(_) => {
-                    l2.remove(&key);
-                    return Ok(None);
-                }
-            },
-            None => None,
-        };
-        let fill_ms = lookup_started.elapsed().as_secs_f64() * 1000.0;
-        let mut reconstruct_ms = 0.0;
-        let mut reconstruct_bytes = 0u64;
-        let mut reconstruct_blocks = 0usize;
-        let mut kv_import_ms = 0.0;
-        let mut recurrent_import_ms = 0.0;
-        let mut deterministic_failure = false;
-        let restore = (|| -> Result<bool> {
-            match payload.kind().into() {
-                StagePrefixCachePayload::FullState => {
-                    let (bytes, stats) = payload
-                        .full_state_bytes_timed()
-                        .context("reconstruct L2 full-state payload")
-                        .map_err(|error| mark_failure(&mut deterministic_failure, error))?;
-                    if bytes.is_empty() {
-                        deterministic_failure = true;
-                        anyhow::bail!("L2 full-state payload is empty");
-                    }
-                    add_reconstruct_stats(
-                        &mut reconstruct_ms,
-                        &mut reconstruct_bytes,
-                        &mut reconstruct_blocks,
-                        stats,
-                    );
-                    let started = Instant::now();
-                    runtime.import_full_state_for_token_count(
-                        session_id,
-                        bytes.as_ref(),
-                        token_count,
-                    )?;
-                    kv_import_ms = started.elapsed().as_secs_f64() * 1000.0;
-                }
-                StagePrefixCachePayload::KvRecurrent => {
-                    if let Some((kv, stats)) = payload
-                        .kv_bytes_timed()
-                        .context("reconstruct L2 KV payload")
-                        .map_err(|error| mark_failure(&mut deterministic_failure, error))?
-                    {
-                        add_reconstruct_stats(
-                            &mut reconstruct_ms,
-                            &mut reconstruct_bytes,
-                            &mut reconstruct_blocks,
-                            stats,
-                        );
-                        match kv_desc.as_ref() {
-                            Some(desc) => {
-                                desc.validate_payload(kv.len()).map_err(|error| {
-                                    mark_failure(&mut deterministic_failure, error)
-                                })?;
-                                if desc.token_start != 0 || desc.token_count != token_count {
-                                    deterministic_failure = true;
-                                    anyhow::bail!("L2 KV page token range mismatch");
-                                }
-                                let started = Instant::now();
-                                runtime.import_kv_page(session_id, desc, kv.as_ref())?;
-                                kv_import_ms = started.elapsed().as_secs_f64() * 1000.0;
-                            }
-                            None if !kv.is_empty() => {
-                                deterministic_failure = true;
-                                anyhow::bail!("L2 KV payload is missing its descriptor");
-                            }
-                            None => {}
-                        }
-                    }
-                    let (recurrent, stats) = payload
-                        .recurrent_state_bytes_timed()
-                        .context("reconstruct L2 recurrent payload")
-                        .map_err(|error| mark_failure(&mut deterministic_failure, error))?;
-                    if recurrent.is_empty() && !self.dense_without_recurrent {
-                        deterministic_failure = true;
-                        anyhow::bail!("L2 recurrent-state payload is empty");
-                    }
-                    add_reconstruct_stats(
-                        &mut reconstruct_ms,
-                        &mut reconstruct_bytes,
-                        &mut reconstruct_blocks,
-                        stats,
-                    );
-                    let started = Instant::now();
-                    if recurrent.is_empty() {
-                        runtime.set_session_position(session_id, token_count)?;
-                    } else {
-                        runtime.import_recurrent_state_for_token_count(
-                            session_id,
-                            recurrent.as_ref(),
-                            token_count,
-                        )?;
-                    }
-                    recurrent_import_ms = started.elapsed().as_secs_f64() * 1000.0;
-                }
-                StagePrefixCachePayload::Disabled | StagePrefixCachePayload::ResidentKv => {
-                    return Ok(false);
-                }
-            }
-            Ok(true)
-        })();
-        let restored = match restore {
-            Ok(restored) => restored,
-            Err(error) => {
-                if deterministic_failure {
-                    l2.remove(&key);
-                }
-                return Err(error);
-            }
-        };
-        if !restored {
-            return Ok(None);
-        }
-        let logical_bytes = payload.byte_len();
-        let payload_kind = payload.kind();
-        let tokens = &identity.token_ids[..token_count as usize];
-        let rewarm_enqueued = if self.records_resident_prefixes() {
-            self.rewarm_resident_prefix(runtime, session_id, identity, tokens)?;
-            false
-        } else {
-            ExactStateAdmissionCredit::acquire(
-                self.exact_state_admission_budget,
-                &self.admission_outstanding,
-                &self.admission_best_effort_outstanding,
-                CaptureAdmission::BestEffort,
-            )
-            .is_some_and(|admission_credit| {
-                self.try_begin_record(&identity.page_id)
-                    && matches!(
-                        self.enqueue_exact_state_record(PendingExactStateRecord {
-                            page_id: identity.page_id.clone(),
-                            payload,
-                            extra: ExactStateExtra { kv_desc },
-                            namespace: identity.namespace.clone(),
-                            retention_priority: identity
-                                .exact_state_retention_priority(CaptureAdmission::BestEffort),
-                            token_ids: tokens.to_vec(),
-                            l3_fill_claim: None,
-                            write_through_l3: false,
-                            l2_promotion_digest: None,
-                            l3_cost: None,
-                            admission_credit,
-                        }),
-                        ExactStateRecordAdmission::Queued
-                    )
-            })
-        };
-        Ok(Some(ExactStateRestore {
-            page_id: identity.page_id.clone(),
-            token_count: token_count as usize,
-            payload_kind,
-            logical_bytes,
-            entries: l2.stats().entries as usize,
-            reconstruct_ms,
-            reconstruct_bytes,
-            reconstruct_blocks,
-            lookup_ms: fill_ms,
-            kv_import_ms,
-            recurrent_import_ms,
-            source: "l2",
-            fill_ms,
-            rewarm_enqueued,
-        }))
-    }
-}
-
-fn mark_failure(deterministic: &mut bool, error: anyhow::Error) -> anyhow::Error {
-    *deterministic = true;
-    error
 }
 
 #[cfg(test)]

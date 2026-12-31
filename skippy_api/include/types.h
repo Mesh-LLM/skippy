@@ -38,7 +38,7 @@ namespace detail {
 // accordingly, until either is next written.
 #if defined(__cpp_lib_start_lifetime_as) && __cpp_lib_start_lifetime_as >= 202207L
 inline constexpr bool token_view_is_zero_copy = true;
-inline std::span<const Token> tokens_from_native(std::span<std::int32_t> native,
+inline std::span<const Token> tokens_from_native(std::span<const std::int32_t> native,
                                                  std::vector<Token>& /*scratch*/) noexcept {
     return {std::start_lifetime_as_array<Token>(native.data(), native.size()), native.size()};
 }

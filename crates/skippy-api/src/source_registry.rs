@@ -23,9 +23,13 @@ struct VerifiedContentIdentity {
     proof: VerifiedIdentityProof,
 }
 
+/// What shows that a registered identity still describes its files.
 #[derive(Clone)]
-enum VerifiedIdentityProof {
+pub(super) enum VerifiedIdentityProof {
     FileFingerprint(Vec<VerifiedFileFingerprint>),
+    /// The digests come from reading the files, which may have changed since:
+    /// read them again.
+    FileContent,
     ImmutableSourceMetadata,
 }
 
@@ -94,10 +98,12 @@ pub fn is_content_addressed_gguf_ref(package_ref: &str) -> bool {
         .is_some_and(is_sha256)
 }
 
+/// Without a fingerprint, `fallback` is the proof. Without either, the identity
+/// is not kept and has to be established again.
 pub(super) fn register_content_addressed_identity(
     identity: &SkippyPackageIdentity,
     fingerprint: Option<Vec<VerifiedFileFingerprint>>,
-    allow_immutable_source_metadata: bool,
+    fallback: Option<VerifiedIdentityProof>,
 ) {
     if !is_content_addressed_gguf_ref(&identity.package_ref) {
         return;
@@ -110,30 +116,21 @@ pub(super) fn register_content_addressed_identity(
     }
     if let Ok(mut identities) = verified_identity_registry().lock() {
         let entries = identities.entry(identity.package_ref.clone()).or_default();
-        match (fingerprint, allow_immutable_source_metadata) {
-            (Some(fingerprint), _) => {
-                entries.insert(
-                    identity.source_model_path.clone(),
-                    VerifiedContentIdentity {
-                        identity: identity.clone(),
-                        proof: VerifiedIdentityProof::FileFingerprint(fingerprint),
-                    },
-                );
-            }
-            (None, true) => {
-                entries.insert(
-                    identity.source_model_path.clone(),
-                    VerifiedContentIdentity {
-                        identity: identity.clone(),
-                        proof: VerifiedIdentityProof::ImmutableSourceMetadata,
-                    },
-                );
-            }
-            (None, false) => {
-                // A platform or transient filesystem state that cannot produce
-                // a complete fingerprint must invalidate any older cache entry.
-                entries.remove(&identity.source_model_path);
-            }
+        let proof = fingerprint
+            .map(VerifiedIdentityProof::FileFingerprint)
+            .or(fallback);
+        if let Some(proof) = proof {
+            entries.insert(
+                identity.source_model_path.clone(),
+                VerifiedContentIdentity {
+                    identity: identity.clone(),
+                    proof,
+                },
+            );
+        } else {
+            // A platform or transient filesystem state that cannot produce
+            // a complete fingerprint must invalidate any older cache entry.
+            entries.remove(&identity.source_model_path);
         }
     }
 }
@@ -147,7 +144,7 @@ pub fn into_content_addressed_identity(
         fingerprint.is_some(),
         "content-addressed package source contains an unsupported file or symlink"
     );
-    register_content_addressed_identity(&identity, fingerprint, false);
+    register_content_addressed_identity(&identity, fingerprint, None);
     Ok(identity)
 }
 
@@ -236,12 +233,16 @@ fn cached_verified_identity(package_ref: &str, path: &Path) -> Option<SkippyPack
         .get(package_ref)?
         .get(path)?
         .clone();
-    match cached.proof {
+    let unchanged = match cached.proof {
         VerifiedIdentityProof::FileFingerprint(expected) => {
-            (verified_file_fingerprint(&cached.identity)? == expected).then_some(cached.identity)
+            verified_file_fingerprint(&cached.identity)? == expected
         }
-        VerifiedIdentityProof::ImmutableSourceMetadata => Some(cached.identity),
-    }
+        VerifiedIdentityProof::FileContent => cached.identity.source_files.iter().all(|file| {
+            crate::package::file_sha256(&file.path).is_ok_and(|sha256| sha256 == file.sha256)
+        }),
+        VerifiedIdentityProof::ImmutableSourceMetadata => true,
+    };
+    unchanged.then_some(cached.identity)
 }
 
 #[cfg(test)]

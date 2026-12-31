@@ -191,7 +191,11 @@ device smokes and Graph Contracts. The gate rejects missing, skipped, failed
 or cancelled selected jobs. Exact promoted-release receipt reuse avoids
 repeating validated work. Scheduled, manual and reusable full validation
 require all sixteen packages and Graph Contracts. Main merges do not start the
-separate Spark qualification ladder.
+separate Spark qualification ladder unless they modify one of the PR-baseline
+workload-input files checked by `scripts/lib/inference-report-baseline.sh`, in
+which case `inference.yml` runs the seven-leg `pr` smoke profile on `main` to
+refresh the PR comparison baseline immediately (subject to GitHub's 300-file
+native `push.paths` limit, which fails closed until the next nightly).
 
 The protected inference workflow has its own qualification paths, separate from
 package smoke. Matching PRs automatically run qualification on opening,
@@ -288,7 +292,14 @@ evidence, not an external lab console.
 The lab-results comment uses `scripts/inference-report.sh` with hosted-runner
 `gh` and `jq`; it needs no Rust setup or compilation. It checks receipt source,
 configuration and native-attempt identity, updates only its bot-owned comment,
-and refuses to replace results for a newer commit or workflow attempt.
+and refuses to replace results for a newer commit or workflow attempt. For
+`vs main` deltas, `scripts/lib/inference-report-baseline.sh` scans the newest 20
+eligible completed `main` runs from the latest page and picks the first run
+(whether overall `success` or `failure`) in which every required PR-profile
+smoke leg passed (so a nightly-only or publication failure does not discard
+passing smoke receipts, while incomplete or non-smoke runs are skipped), and
+reports the exact allowlisted workload-input paths that differed when comparison
+is unavailable.
 
 The shared report renderer takes normalized qualification JSON. It renders
 Mermaid charts for Actions summaries and saves the Hugging Face card’s PNG
@@ -1030,9 +1041,14 @@ in `config/custom_providers/custom_llama-upgrade.json`. Dynamic JY profiles
 receive an entry for the selected model; a static profile missing it fails
 before launching Goose. Provider credentials remain in JY.
 `GOOSE_MODE=auto` keeps repair noninteractive and session naming is disabled.
-The repository variable `SKIPPY_UPGRADE_REPAIR_COMMAND` may override the command
-with a JSON argv array.
-The preflight verifies the selected executable without opening an agent session.
+The controller gives each Goose invocation up to 1,000 turns within the shared
+11h30 coding window. The repository variable `SKIPPY_UPGRADE_REPAIR_COMMAND`
+may override the command with a JSON argv array. An explicit `--max-turns`
+takes precedence. On a terminal JY gateway 500, 502, 503 or 504, the
+controller resumes the same named session after 5 and then 15 seconds,
+provided the shared coding deadline permits it. Authentication failures and
+other agent errors stop the run. The preflight verifies the selected executable
+without opening an agent session.
 Build, generation and repair subprocesses inherit the job environment, including
 Goose configuration, JY's job-scoped `JIANYANG_GATEWAY_TOKEN`, GitHub Actions
 command-file paths and the `ACTIONS_RUNTIME_TOKEN` used by sccache. Explicit

@@ -1,5 +1,8 @@
 use super::*;
+use crate::source_registry::VerifiedIdentityProof;
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn hf_identity(
     repo_id: &str,
@@ -50,14 +53,14 @@ fn hugging_face_identity_is_stable_across_local_cache_paths() {
         vec![source_file(first_path)],
         None,
         Some(identity_sha256.clone()),
-        true,
+        Some(VerifiedIdentityProof::ImmutableSourceMetadata),
     )
     .unwrap();
     let second = super::super::synthetic_gguf_package_from_source_files(
         vec![source_file(second_path)],
         None,
         Some(identity_sha256),
-        true,
+        Some(VerifiedIdentityProof::ImmutableSourceMetadata),
     )
     .unwrap();
 
@@ -167,6 +170,144 @@ fn immutable_hf_source_uses_supplied_snapshot_without_constructing_client() {
         .unwrap(),
         result
     );
+}
+
+/// A client for a local server that answers every request with `status`, and the
+/// number of requests it got.
+fn hub_answering(status: &'static str) -> (HFClientSync, Arc<AtomicUsize>) {
+    use std::io::{Read, Write};
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let requests = Arc::new(AtomicUsize::new(0));
+    let counted = requests.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            counted.fetch_add(1, Ordering::SeqCst);
+            let _ = stream.read(&mut [0u8; 4096]);
+            let _ = write!(
+                stream,
+                "HTTP/1.1 {status}\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
+            );
+        }
+    });
+    let client = hf_hub::HFClientBuilder::new()
+        .endpoint(endpoint)
+        .retry_max_attempts(0)
+        .build_sync()
+        .unwrap();
+    (client, requests)
+}
+
+/// Without symlink rights, Windows caches the weights as a plain snapshot file
+/// and leaves `blobs` empty.
+#[test]
+fn unlinked_hf_source_is_hashed_only_when_the_hub_is_unreachable() {
+    let cache = tempfile::tempdir().unwrap();
+    let repo = cache.path().join("models--owner--model");
+    let snapshot = repo.join("snapshots").join("c".repeat(40));
+    std::fs::create_dir_all(&snapshot).unwrap();
+    std::fs::create_dir_all(repo.join("blobs")).unwrap();
+    let mut identity = hf_identity("owner/model", &"c".repeat(40));
+    identity.file = "model.gguf".to_string();
+    let weights = snapshot.join(&identity.file);
+    write_test_metadata_gguf(&weights, 4096);
+    let digest = crate::package::file_sha256(&weights).unwrap();
+    let package = |status| {
+        super::super::synthetic_huggingface_gguf_package("model", &identity, &snapshot, || {
+            Ok(hub_answering(status).0)
+        })
+    };
+
+    let offline = package("503 Service Unavailable").unwrap();
+    assert_eq!(offline.source_files[0].sha256, digest);
+    let expected = huggingface_identity_sha256(
+        &identity,
+        &[HuggingFaceGgufIdentityFile {
+            path: identity.file.clone(),
+            bytes: weights.metadata().unwrap().len(),
+            sha256: digest,
+        }],
+    )
+    .unwrap();
+    assert_eq!(offline.source_model_sha256, expected);
+
+    let refused = package("404 Not Found").unwrap_err();
+    assert!(
+        format!("{refused:#}").contains("fetch Hugging Face file metadata"),
+        "{refused:#}"
+    );
+}
+
+/// FAT and exFAT keep no change time, so a file there has no fingerprint.
+#[test]
+fn an_offline_identity_without_fingerprint_is_checked_against_the_file() {
+    let cache = tempfile::tempdir().unwrap();
+    let repo = cache.path().join("models--owner--model");
+    // A revision of its own: the registry is shared with the other tests.
+    let snapshot = repo.join("snapshots").join("d".repeat(40));
+    std::fs::create_dir_all(&snapshot).unwrap();
+    std::fs::create_dir_all(repo.join("blobs")).unwrap();
+    let mut identity = hf_identity("owner/model", &"d".repeat(40));
+    identity.file = "model.gguf".to_string();
+    let weights = snapshot.join(&identity.file);
+    write_test_metadata_gguf(&weights, 4096);
+    let mut source = huggingface_source_files(&identity, &snapshot, || {
+        Ok(hub_answering("503 Service Unavailable").0)
+    })
+    .unwrap();
+    source.verified_fingerprint = None;
+    let package = super::super::huggingface_package_from_source_files(source).unwrap();
+    let reuse = || {
+        crate::source_registry::verify_registered_content_source(
+            "model",
+            &package.package_ref,
+            &package.manifest_sha256,
+            &package.source_model_sha256,
+        )
+    };
+
+    // The Hugging Face identity, not that of the same file outside a repository.
+    let reused = reuse().unwrap();
+    assert_eq!(reused.source_model_sha256, package.source_model_sha256);
+    assert_ne!(reused.source_model_sha256, reused.source_files[0].sha256);
+
+    let bytes = weights.metadata().unwrap().len();
+    write_test_metadata_gguf(&weights, 8192);
+    assert_eq!(weights.metadata().unwrap().len(), bytes);
+    assert!(reuse().is_err());
+}
+
+#[test]
+fn an_unreachable_hub_is_asked_once_for_all_shards() {
+    let cache = tempfile::tempdir().unwrap();
+    let repo = cache.path().join("models--owner--model");
+    let snapshot = repo.join("snapshots").join("c".repeat(40));
+    std::fs::create_dir_all(&snapshot).unwrap();
+    std::fs::create_dir_all(repo.join("blobs")).unwrap();
+    let identity = hf_identity("owner/model", &"c".repeat(40));
+    let digests = [1, 2].map(|part| {
+        let shard = snapshot.join(format!("model-{part:05}-of-00002.gguf"));
+        write_test_metadata_gguf(&shard, 4096 + part);
+        crate::package::file_sha256(&shard).unwrap()
+    });
+    let (client, requests) = hub_answering("503 Service Unavailable");
+    let mut client = Some(client);
+
+    let package =
+        super::super::synthetic_huggingface_gguf_package("model", &identity, &snapshot, || {
+            Ok(client.take().expect("one client for all shards"))
+        })
+        .unwrap();
+
+    let hashed: Vec<_> = package
+        .source_files
+        .iter()
+        .map(|file| &file.sha256)
+        .collect();
+    assert_eq!(hashed, digests.iter().collect::<Vec<_>>());
+    assert_eq!(requests.load(Ordering::SeqCst), 1);
 }
 
 #[cfg(unix)]

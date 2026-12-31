@@ -669,8 +669,8 @@ async fn structured_response_format_rewrites_to_synthetic_tool() {
     let seen = backend.seen_chat.lock().unwrap().clone().unwrap();
     assert!(seen.response_format.is_none());
     assert_eq!(
-        request.response_format,
-        Some(supported_json_schema_response_format())
+        request.response_format.as_deref(),
+        Some(&supported_json_schema_response_format())
     );
     let structured_tool = seen
         .tools
