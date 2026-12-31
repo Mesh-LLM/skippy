@@ -179,8 +179,10 @@ impl KvStageIntegration {
         let fill_started = Instant::now();
         let (fill, benefit) = match l3.load_bounded_for_restore(location, shape.bytes) {
             Ok(fill) => fill,
-            Err(_) => {
-                if let Some(l2) = &self.l2 {
+            Err(error) => {
+                if error.is::<skippy_cache::L3RestoreInvalidation>()
+                    && let Some(l2) = &self.l2
+                {
                     l2.invalidate_digest(&location.manifest_key);
                 }
                 return None;

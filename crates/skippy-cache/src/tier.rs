@@ -23,8 +23,8 @@ use anyhow::{Context, Result, bail, ensure};
 use serde::Serialize;
 
 use crate::l3::{
-    HandoffManifest, HandoffSegmentRef, HandoffSegmentStore, KvArchiveCodec, MANIFEST_VERSION,
-    ModelCharge, PayloadGeometry, StoreLimits, StoreUsage, segment_digest,
+    HandoffManifest, HandoffSegmentRef, HandoffSegmentStore, KvArchiveCodec, L3RestoreInvalidation,
+    MANIFEST_VERSION, ModelCharge, PayloadGeometry, StoreLimits, StoreUsage, segment_digest,
 };
 use crate::manager::{
     BenefitRestoreObservation, L3ActivitySnapshot, L3CacheManager, L3EffectiveStatus,
@@ -169,8 +169,8 @@ pub struct L3Fill {
 /// it saves, without reading a segment.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct L3RestoreShape {
-    /// Bytes the restore brings into memory: the assembled payload, or for
-    /// a lossy KV archive envelope the decoded KV plus the recurrent state.
+    /// The larger of the assembled payload and the decoded KV plus recurrent
+    /// state. Archive overhead can make a small page larger on disk.
     pub bytes: u64,
     /// How many records precede this one in its delta chain; zero for a
     /// complete write.
@@ -183,6 +183,7 @@ impl L3RestoreShape {
             manifest
                 .kv_decoded_bytes
                 .saturating_add(manifest.recurrent_bytes)
+                .max(manifest.total_bytes)
         } else {
             manifest.total_bytes
         };
@@ -1046,9 +1047,23 @@ impl L3Tier {
         location: &L3Location,
         max_bytes: u64,
     ) -> Result<(L3Fill, HandoffManifest)> {
-        let mut manifest = self.store().load_manifest(&location.manifest_key)?;
+        let mut manifest = self
+            .store()
+            .load_manifest(&location.manifest_key)
+            .map_err(|error| {
+                if error
+                    .downcast_ref::<std::io::Error>()
+                    .is_some_and(|io| io.kind() == std::io::ErrorKind::NotFound)
+                {
+                    L3RestoreInvalidation::MissingManifest(error).into()
+                } else if error.is::<serde_json::Error>() {
+                    L3RestoreInvalidation::corrupt(error)
+                } else {
+                    error
+                }
+            })?;
         self.check_identity(&manifest, &location.manifest_key)?;
-        if manifest.total_bytes > max_bytes || L3RestoreShape::of(&manifest).bytes > max_bytes {
+        if L3RestoreShape::of(&manifest).bytes > max_bytes {
             bail!("L3 restore exceeds its reserved payload size");
         }
         let mut wire = self.store().assemble(&manifest)?;
@@ -1062,10 +1077,10 @@ impl L3Tier {
                 // truncated one must be a recorded miss, not a panic on a
                 // serving thread.
                 if kv_bytes > wire.len() {
-                    bail!(
+                    return Err(L3RestoreInvalidation::corrupt(anyhow::anyhow!(
                         "L3 manifest claims {kv_bytes} kv bytes but the payload holds {}",
                         wire.len()
-                    );
+                    )));
                 }
                 let recurrent = wire.split_off(kv_bytes);
                 ExactStatePayload::kv_recurrent(wire, recurrent)
@@ -1383,6 +1398,60 @@ mod tests {
     }
 
     #[test]
+    fn bounded_load_distinguishes_corruption_and_missing_manifests_from_refusals() {
+        let tier = tier("bounded-restore-errors", "blake3:state");
+        let tokens = tokens(4);
+        let digest = tier
+            .spill(
+                "ns",
+                &tokens,
+                &ExactStatePayload::full_state(vec![1; 16]),
+                None,
+                None,
+            )
+            .unwrap();
+        let location = tier.locate_longest("ns", &tokens, 1).unwrap().unwrap();
+        let load_error = |limit| {
+            tier.load_bounded_for_restore(&location, limit)
+                .err()
+                .unwrap()
+        };
+        assert!(!load_error(15).is::<L3RestoreInvalidation>());
+        let manifest = tier
+            .store()
+            .root()
+            .join("manifests")
+            .join(format!("{digest}.json"));
+        let bytes = std::fs::read(&manifest).unwrap();
+        std::fs::remove_file(&manifest).unwrap();
+        assert!(matches!(
+            load_error(16).downcast_ref::<L3RestoreInvalidation>(),
+            Some(L3RestoreInvalidation::MissingManifest(_))
+        ));
+        std::fs::create_dir(&manifest).unwrap();
+        assert!(!load_error(16).is::<L3RestoreInvalidation>());
+        std::fs::remove_dir(&manifest).unwrap();
+        std::fs::write(&manifest, b"{").unwrap();
+        assert!(matches!(
+            load_error(16).downcast_ref::<L3RestoreInvalidation>(),
+            Some(L3RestoreInvalidation::Corrupt(_))
+        ));
+        std::fs::write(&manifest, bytes).unwrap();
+        let pack = tier
+            .store()
+            .root()
+            .join("packs")
+            .join(format!("{digest}.pack"));
+        std::fs::write(&pack, [2; 16]).unwrap();
+        let error = load_error(16);
+        assert!(matches!(
+            error.downcast_ref::<L3RestoreInvalidation>(),
+            Some(L3RestoreInvalidation::Corrupt(_))
+        ));
+        assert!(error.to_string().contains("failed digest verification"));
+    }
+
+    #[test]
     fn restore_shape_counts_the_assembled_payload_of_a_plain_record() {
         let root = temp_root("restore-shape");
         let tier =
@@ -1495,6 +1564,12 @@ mod tests {
             let rows = 4u64;
             let (raw, archive) = kv_archive(codec, rows);
             let archive_bytes = archive.archive.clone();
+            if codec == KvArchiveCodec::CacheGen {
+                assert!(
+                    archive_bytes.len() > raw.len(),
+                    "the small page must exercise archive overhead"
+                );
+            }
             let recurrent = vec![9u8; 17];
             let digest = tier
                 .spill_kv_archive_with_cost(
@@ -1527,12 +1602,15 @@ mod tests {
                 tier.restore_shape(&location)
                     .expect("shape from the manifest alone"),
                 L3RestoreShape {
-                    bytes: raw.len() as u64 + recurrent.len() as u64,
+                    bytes: raw.len().max(archive_bytes.len()) as u64 + recurrent.len() as u64,
                     chain_depth: 0
                 },
-                "an archive envelope counts its decoded KV plus the recurrent state"
+                "an archive must fit both its wire and decoded representations"
             );
-            let fill = tier.load(&location).expect("load");
+            let shape = tier.restore_shape(&location).unwrap();
+            let (fill, _) = tier
+                .load_bounded_for_restore(&location, shape.bytes)
+                .expect("load");
             assert_eq!(fill.kv_archive, Some(codec));
             assert_eq!(fill.kv_decoded_bytes, raw.len() as u64);
             assert_eq!(

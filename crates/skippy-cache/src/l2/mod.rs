@@ -2703,6 +2703,28 @@ mod tests {
     }
 
     #[test]
+    fn missing_single_segment_cannot_masquerade_as_contiguous_bytes() {
+        let tier = L2Tier::new(1 << 20);
+        let k = key("ns", &[5]);
+        let (wire, digest) = wire(64, 51);
+        tier.admit(
+            k.clone(),
+            1,
+            digest,
+            &wire,
+            single_segment_mirror(&wire),
+            L2Origin::FromL3,
+        )
+        .unwrap();
+        let mut hit = tier.get(&k).unwrap();
+        hit.segments.clear();
+        let bytes = hit.wire_view(0..hit.payload.byte_len());
+        assert_eq!(bytes.len(), 64);
+        assert!(bytes.as_cow().is_err());
+        assert!(bytes.shared_bytes().is_err());
+    }
+
+    #[test]
     fn get_with_missing_segment_handle_is_a_cold_miss_without_recency() {
         let tier = L2Tier::new(1 << 20);
         let k = key("ns", &[5]);

@@ -32,7 +32,7 @@ pub use l3::{
     CODEC_TURBOQUANT_KV_ENVELOPE, CODEC_TURBOQUANT_KV_ENVELOPE_VERSION, CacheRootInUse, CodecClass,
     GeometryBlock, GeometryKind, HandoffChain, HandoffManifest, HandoffSegmentRef,
     HandoffSegmentStore, KvArchiveCodec, L3EvictionCandidate, L3EvictionRanker,
-    LEGACY_MANIFEST_VERSION, LEGACY_PAYLOAD_CODEC_MANIFEST_VERSION,
+    L3RestoreInvalidation, LEGACY_MANIFEST_VERSION, LEGACY_PAYLOAD_CODEC_MANIFEST_VERSION,
     LEGACY_PER_SEGMENT_IDENTITY_MANIFEST_VERSION, LruEvictionRanker, MANIFEST_VERSION, ManifestPin,
     ModelCharge, ModelLimits, PayloadCodec, PayloadGeometry, Reservation, SegmentCodecIdentity,
     SegmentHold, SegmentPut, StoreLimits, StorePressure, StoreReconciliation, StoreUsage,

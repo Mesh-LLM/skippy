@@ -799,6 +799,10 @@ mod tests {
             )
             .unwrap();
         let location = stage.locate_longest("ns", &tokens, 1).unwrap().unwrap();
+        let guard = manager.lifecycle_guard();
+        let error = stage.load_bounded_for_restore(&location, 16).err().unwrap();
+        assert!(!error.is::<crate::L3RestoreInvalidation>());
+        drop(guard);
         let (_, busy) = stage.load_bounded_for_restore(&location, 16).unwrap();
         let (_, prepared) = stage.load_bounded_for_restore(&location, 16).unwrap();
         fs::remove_file(

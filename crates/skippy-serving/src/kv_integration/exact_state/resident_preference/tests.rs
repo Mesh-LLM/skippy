@@ -391,6 +391,51 @@ fn warm_radix_skips_keep_and_only_stages_a_whole_stride_extension() {
 }
 
 #[test]
+fn bounded_disk_refusal_keeps_a_valid_host_mirror_until_the_manifest_disappears() {
+    let root = tempfile::tempdir().unwrap();
+    let (mut kv, identity) = fixture(root.path());
+    spill(&kv, &identity);
+    let mut prepared = kv.prepare_local_restore(std::slice::from_ref(&identity));
+    drop(prepared.ready.take());
+    let location = prepared.locations[0].as_ref().unwrap();
+    let l3 = kv.l3.as_ref().unwrap();
+    kv.l2 = Some(crate::kv_integration::l2_serving::StageL2::new(
+        1024,
+        l3.model_identity().into(),
+        l3.state_identity().into(),
+    ));
+    let l2 = kv.l2.as_ref().unwrap();
+    // A different namespace can share the same digest without satisfying
+    // this request's L2 lookup.
+    assert!(l2.promote(
+        "other-namespace",
+        &identity.token_ids,
+        &location.manifest_key,
+        &ExactStatePayload::kv_recurrent(vec![1; 256], vec![2; 16]),
+        &ExactStateExtra {
+            kv_desc: Some(super::super::tests::native_desc())
+        },
+    ));
+    let shape = prepared.shapes[0].as_mut().unwrap();
+    let original = shape.bytes;
+    shape.bytes -= 1;
+    assert!(kv.stage_restore(&prepared, None).is_none());
+    assert_eq!(l2.stats().entries, 1);
+    prepared.shapes[0].as_mut().unwrap().bytes = original;
+    std::fs::remove_file(
+        root.path()
+            .join("manifests")
+            .join(format!("{}.json", location.manifest_key)),
+    )
+    .unwrap();
+    assert!(kv.stage_restore(&prepared, None).is_none());
+    assert_eq!(l2.stats().entries, 0);
+    assert!(kv.inflight_fills.lock().unwrap().is_empty());
+    drop(kv);
+    root.close().unwrap();
+}
+
+#[test]
 fn corrupt_host_descriptor_is_evicted_before_falling_back_to_disk() {
     let root = tempfile::tempdir().unwrap();
     let (mut kv, identity) = fixture(root.path());
@@ -477,8 +522,7 @@ struct PausedRead<T> {
 impl<T> PausedRead<T> {
     fn wait_for_reader(&mut self) {
         let deadline = Instant::now() + Duration::from_secs(30);
-        while self.writer.is_none() {
-            self.try_open_writer();
+        while !self.try_open_writer().expect("open paused checkpoint file") {
             assert!(
                 !self.lookup.as_ref().unwrap().is_finished(),
                 "lookup ended before opening checkpoint"
@@ -487,31 +531,60 @@ impl<T> PausedRead<T> {
                 Instant::now() < deadline,
                 "lookup never opened its checkpoint file"
             );
+            std::thread::yield_now();
         }
     }
 
-    fn try_open_writer(&mut self) {
+    fn try_open_writer(&mut self) -> std::io::Result<bool> {
         use std::os::unix::fs::OpenOptionsExt;
         match std::fs::OpenOptions::new()
             .write(true)
             .custom_flags(libc::O_NONBLOCK)
             .open(&self.path)
         {
-            Ok(writer) => self.writer = Some(writer),
-            Err(error) if error.raw_os_error() == Some(libc::ENXIO) => std::thread::yield_now(),
-            Err(error) => panic!("open paused checkpoint file: {error}"),
+            Ok(writer) => {
+                self.writer = Some(writer);
+                Ok(true)
+            }
+            Err(error) if error.raw_os_error() == Some(libc::ENXIO) => Ok(false),
+            Err(error) => Err(error),
         }
     }
 
-    fn finish(&mut self) -> std::thread::Result<T> {
-        // The reader may still be opening the FIFO if an assertion failed.
-        // Wait until it can see EOF or the lookup has already exited.
-        let lookup = self.lookup.take().unwrap();
-        while self.writer.is_none() && !lookup.is_finished() {
-            self.try_open_writer();
+    fn finish(&mut self) -> std::io::Result<T> {
+        self.finish_before(Instant::now() + Duration::from_secs(30))
+    }
+
+    fn finish_before(&mut self, deadline: Instant) -> std::io::Result<T> {
+        let lookup = self
+            .lookup
+            .take()
+            .ok_or_else(|| std::io::Error::other("lookup already joined"))?;
+        // A panic may precede the reader's open. Give it a writer so it can
+        // observe EOF, but never wait indefinitely for a missing reader or
+        // for a worker that remains blocked after the FIFO closes.
+        while self.writer.is_none() && !lookup.is_finished() && !self.try_open_writer()? {
+            if Instant::now() >= deadline {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    "lookup never opened checkpoint",
+                ));
+            }
+            std::thread::yield_now();
         }
         drop(self.writer.take());
-        lookup.join()
+        while !lookup.is_finished() {
+            if Instant::now() >= deadline {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    "lookup did not exit",
+                ));
+            }
+            std::thread::yield_now();
+        }
+        lookup
+            .join()
+            .map_err(|_| std::io::Error::other("lookup panicked"))
     }
 }
 
@@ -522,6 +595,44 @@ impl<T> Drop for PausedRead<T> {
             let _ = self.finish();
         }
     }
+}
+
+#[test]
+#[cfg(unix)]
+fn paused_read_teardown_bounds_missing_readers_and_stuck_workers() {
+    use std::sync::mpsc;
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("checkpoint");
+    std::fs::write(&path, b"checkpoint").unwrap();
+    let (path, _) = pause_file(path);
+    for opened in [false, true] {
+        let (release, wait) = mpsc::channel();
+        let lookup = std::thread::spawn(move || wait.recv().unwrap());
+        let mut paused = PausedRead {
+            path: path.clone(),
+            writer: opened.then(|| std::fs::File::open(root.path()).unwrap()),
+            lookup: Some(lookup),
+        };
+        assert_eq!(
+            paused.finish_before(Instant::now()).unwrap_err().kind(),
+            std::io::ErrorKind::TimedOut
+        );
+        release.send(()).unwrap();
+    }
+    std::fs::remove_file(&path).unwrap();
+    let (release, wait) = mpsc::channel();
+    let mut paused = PausedRead {
+        path,
+        writer: None,
+        lookup: Some(std::thread::spawn(move || wait.recv().unwrap())),
+    };
+    assert_eq!(
+        paused.try_open_writer().unwrap_err().kind(),
+        std::io::ErrorKind::NotFound
+    );
+    drop(paused);
+    release.send(()).unwrap();
+    root.close().unwrap();
 }
 
 #[test]
