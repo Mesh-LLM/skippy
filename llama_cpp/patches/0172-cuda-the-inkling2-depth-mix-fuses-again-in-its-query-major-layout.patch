@@ -1,26 +1,19 @@
-From 2fe4af97813f1e43517c57aa2c2d2458251e92d9 Mon Sep 17 00:00:00 2001
+From fa7e2983eee7a1078bb628a088e9851859bca296 Mon Sep 17 00:00:00 2001
 From: Skippy CI <ci@skippy.local>
 Date: Tue, 22 Dec 2026 13:56:56 +1100
-Subject: [PATCH] cuda: the inkling2 depth mix fuses again in its query-major
- layout
+Subject: [PATCH] cuda: fuse Inkling 2 query-major depth mixes
 
-Skippy's model patches lay inkling2 mix() out query-major ([n_embd,
-n_queries, n_tokens]): TRANSPOSE -> CONT come before the scores and the
-output is mul_mat(cont, softmax). The CUDA depth-mix matcher only knew the
-query-minor chain, so on Skippy main every mix ran as five to seven kernels
-(about 120 mixes per decode token). The matcher now takes either order and
-the depth_mix kernel stores query-major for the new one; the arithmetic is
-unchanged. GGML_CUDA_DEPTH_MIX_QM_OFF leaves the query-major chain unfused.
-Op test DEPTH_MIX_NORM_FUSE builds the chain as the model does.
+Support query-major stores alongside query-minor stores. The fused kernel writes one batch and has no inputs for matmul scales. Decline unsupported shapes and explicit scales. The Metal matcher also declines scaled products so both backends can run the same regression cases.
 ---
- ggml/src/ggml-cuda/fusion.cu    | 43 +++++++++++++++++++++++---------
- ggml/src/ggml-cuda/inkling2.cu  | 15 +++++++----
- ggml/src/ggml-cuda/inkling2.cuh |  2 +-
- tests/test-backend-ops.cpp      | 44 +++++++++++++++++++++++++++++++++
- 4 files changed, 86 insertions(+), 18 deletions(-)
+ ggml/src/ggml-cuda/fusion.cu              | 50 +++++++++++++++-----
+ ggml/src/ggml-cuda/inkling2.cu            | 15 ++++--
+ ggml/src/ggml-cuda/inkling2.cuh           |  2 +-
+ ggml/src/ggml-metal/ggml-metal-fusion.cpp |  5 ++
+ tests/test-backend-ops.cpp                | 56 +++++++++++++++++++++++
+ 5 files changed, 110 insertions(+), 18 deletions(-)
 
 diff --git a/ggml/src/ggml-cuda/fusion.cu b/ggml/src/ggml-cuda/fusion.cu
-index ca5ce4daa..16cf7cb89 100644
+index ca5ce4daa..9f47de1ba 100644
 --- a/ggml/src/ggml-cuda/fusion.cu
 +++ b/ggml/src/ggml-cuda/fusion.cu
 @@ -1542,6 +1542,8 @@ static int ggml_cuda_try_fuse_situ(ggml_backend_cuda_context * cuda_ctx, ggml_cg
@@ -65,7 +58,7 @@ index ca5ce4daa..16cf7cb89 100644
  
      if (i + n > cgraph->n_nodes) {
          return 0;
-@@ -1584,10 +1602,10 @@ static int ggml_cuda_try_fuse_depth_mix(ggml_backend_cuda_context * cuda_ctx, gg
+@@ -1584,18 +1602,25 @@ static int ggml_cuda_try_fuse_depth_mix(ggml_backend_cuda_context * cuda_ctx, gg
      }
  
      const ggml_tensor * rep = has_rep ? cgraph->nodes[j + 1] : nullptr;
@@ -80,9 +73,15 @@ index ca5ce4daa..16cf7cb89 100644
      ggml_tensor *       mm2 = cgraph->nodes[i + n - 1];
  
      const ggml_tensor * stack = cc->src[0];
-@@ -1595,7 +1613,8 @@ static int ggml_cuda_try_fuse_depth_mix(ggml_backend_cuda_context * cuda_ctx, gg
+     const ggml_tensor * cur   = has_norm ? node->src[0] : cc->src[1];
      const ggml_tensor * query = has_rep ? rep->src[0] : mm1->src[1];
  
++    // Neither layout applies explicit scales in the fused kernel.
++    if (ggml_get_src_scale(mm1, 0) || ggml_get_src_scale(mm1, 1) ||
++        ggml_get_src_scale(mm2, 0) || ggml_get_src_scale(mm2, 1)) {
++        return 0;
++    }
++
      if (mm1->src[0] != cc || mm1->src[1] != (has_rep ? rep : query) || sm->src[0] != mm1 || sm->src[1] || sm->src[2] ||
 -        ggml_get_op_params_f32(sm, 1) != 0.0f || tr->src[0] != cc || ct->src[0] != tr || mm2->src[0] != sm || mm2->src[1] != ct) {
 +        ggml_get_op_params_f32(sm, 1) != 0.0f || tr->src[0] != cc || ct->src[0] != tr ||
@@ -90,16 +89,17 @@ index ca5ce4daa..16cf7cb89 100644
          return 0;
      }
  
-@@ -1612,7 +1631,7 @@ static int ggml_cuda_try_fuse_depth_mix(ggml_backend_cuda_context * cuda_ctx, gg
+@@ -1612,7 +1637,8 @@ static int ggml_cuda_try_fuse_depth_mix(ggml_backend_cuda_context * cuda_ctx, gg
      if (cur->nb[0] != sizeof(float) || cur->ne[1] != 1 || cur->ne[3] != 1 || !ggml_is_contiguous(stack) ||
          stack->ne[0] != ne || stack->ne[2] != T || stack->ne[3] != 1 || B < 1 || B > GGML_CUDA_DEPTH_MIX_MAX_ROWS ||
          !ggml_is_contiguous(query) || query->ne[0] != ne || query->ne[2] != 1 || query->ne[3] != 1 || (!has_rep && T != 1) ||
 -        mm2->ne[0] != Q || mm2->ne[1] != ne || mm2->ne[2] != T || !ggml_is_contiguous(mm2)) {
-+        mm2->ne[0] != (query_major ? ne : Q) || mm2->ne[1] != (query_major ? Q : ne) || mm2->ne[2] != T || !ggml_is_contiguous(mm2)) {
++        mm2->ne[0] != (query_major ? ne : Q) || mm2->ne[1] != (query_major ? Q : ne) || mm2->ne[2] != T || mm2->ne[3] != 1 ||
++        !ggml_is_contiguous(mm2)) {
          return 0;
      }
  
-@@ -1622,7 +1641,7 @@ static int ggml_cuda_try_fuse_depth_mix(ggml_backend_cuda_context * cuda_ctx, gg
+@@ -1622,7 +1648,7 @@ static int ggml_cuda_try_fuse_depth_mix(ggml_backend_cuda_context * cuda_ctx, gg
      }
  
      const float eps = has_norm ? ggml_get_op_params_f32(node, 0) : 0.0f;
@@ -109,7 +109,7 @@ index ca5ce4daa..16cf7cb89 100644
  }
  
 diff --git a/ggml/src/ggml-cuda/inkling2.cu b/ggml/src/ggml-cuda/inkling2.cu
-index b96270396..7192d7be9 100644
+index b96270396..12c65780f 100644
 --- a/ggml/src/ggml-cuda/inkling2.cu
 +++ b/ggml/src/ggml-cuda/inkling2.cu
 @@ -167,7 +167,7 @@ template <int block_size>
@@ -145,7 +145,7 @@ index b96270396..7192d7be9 100644
      GGML_ASSERT(B >= 1 && B <= GGML_CUDA_DEPTH_MIX_MAX_ROWS);
      GGML_ASSERT(stack->nb[0] == sizeof(float) && cur->nb[0] == sizeof(float) && query->nb[0] == sizeof(float));
 -    GGML_ASSERT(ggml_is_contiguous(dst) && dst->ne[0] == Q && dst->ne[1] == n && dst->ne[2] == T);
-+    GGML_ASSERT(ggml_is_contiguous(dst) && dst->ne[2] == T &&
++    GGML_ASSERT(ggml_is_contiguous(dst) && dst->ne[2] == T && dst->ne[3] == 1 &&
 +                (query_major ? dst->ne[0] == n && dst->ne[1] == Q : dst->ne[0] == Q && dst->ne[1] == n));
      GGML_ASSERT(T <= 65535 && Q <= 65535);
  
@@ -172,11 +172,27 @@ index dcffe3e60..aedbbca9d 100644
  
  // loop controller: gate = w_down . [rms_norm(cur); rms_norm(msg)], dst = cur - tanh(w_forget . gate)*cur + tanh(w_gain . gate)*msg
  void ggml_cuda_op_loop_ctrl(ggml_backend_cuda_context & ctx, const ggml_tensor * cur, const ggml_tensor * msg, float eps,
+diff --git a/ggml/src/ggml-metal/ggml-metal-fusion.cpp b/ggml/src/ggml-metal/ggml-metal-fusion.cpp
+index 26a684e19..97b71997c 100644
+--- a/ggml/src/ggml-metal/ggml-metal-fusion.cpp
++++ b/ggml/src/ggml-metal/ggml-metal-fusion.cpp
+@@ -1366,6 +1366,11 @@ static bool ggml_metal_fusion_check_depth_mix(
+     if (!cont || !mm_s || sm->op != GGML_OP_SOFT_MAX || mm_o->op != GGML_OP_MUL_MAT || (n_core == 5 && !cat)) {
+         return false;
+     }
++    // The depth-mix kernel has no inputs for either matmul's scales.
++    if (ggml_get_src_scale(mm_s, 0) || ggml_get_src_scale(mm_s, 1) ||
++        ggml_get_src_scale(mm_o, 0) || ggml_get_src_scale(mm_o, 1)) {
++        return false;
++    }
+     if (rms) {
+         // one raw current-state row per token, normalized without a gain, read only by the concat
+         const ggml_tensor * x = rms->src[0];
 diff --git a/tests/test-backend-ops.cpp b/tests/test-backend-ops.cpp
-index 1ecf61594..09a840ae1 100644
+index 1ecf61594..4271c1d16 100644
 --- a/tests/test-backend-ops.cpp
 +++ b/tests/test-backend-ops.cpp
-@@ -5553,6 +5553,45 @@ struct test_ctl_gate : public test_case {
+@@ -5553,6 +5553,53 @@ struct test_ctl_gate : public test_case {
      }
  };
  
@@ -187,6 +203,8 @@ index 1ecf61594..09a840ae1 100644
 +    const int64_t n_embd;
 +    const int64_t n_stack;
 +    const int64_t n_queries;
++    const int64_t batches;
++    const int scaled_matmul;
 +
 +    std::string op_desc(ggml_tensor * t) override {
 +        GGML_UNUSED(t);
@@ -196,11 +214,12 @@ index 1ecf61594..09a840ae1 100644
 +    bool run_whole_graph() override { return true; }
 +
 +    std::string vars() override {
-+        return VARS_TO_STR3(n_embd, n_stack, n_queries);
++        return VARS_TO_STR5(n_embd, n_stack, n_queries, batches, scaled_matmul);
 +    }
 +
-+    test_depth_mix_norm_fuse(int64_t n_embd = 2304, int64_t n_stack = 4, int64_t n_queries = 1)
-+        : n_embd(n_embd), n_stack(n_stack), n_queries(n_queries) {}
++    test_depth_mix_norm_fuse(int64_t n_embd = 2304, int64_t n_stack = 4, int64_t n_queries = 1,
++                             int64_t batches = 1, int scaled_matmul = 0)
++        : n_embd(n_embd), n_stack(n_stack), n_queries(n_queries), batches(batches), scaled_matmul(scaled_matmul) {}
 +
 +    ggml_tensor * build_graph(ggml_context * ctx) override {
 +        ggml_tensor * cur = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, n_embd, 1, 1);
@@ -211,9 +230,14 @@ index 1ecf61594..09a840ae1 100644
 +        ggml_set_name(query, "query");
 +
 +        ggml_tensor * states = ggml_concat(ctx, stack, ggml_rms_norm(ctx, cur, 1e-6f), 1);
++        if (batches > 1) {
++            query = ggml_repeat_4d(ctx, query, n_embd, n_queries, 1, batches);
++        }
++        ggml_tensor * scale  = scaled_matmul ? ggml_new_tensor_1d(ctx, GGML_TYPE_F32, 1) : nullptr;
 +        ggml_tensor * ct     = ggml_cont(ctx, ggml_transpose(ctx, states));
-+        ggml_tensor * scores = ggml_soft_max_ext(ctx, ggml_mul_mat(ctx, states, query), nullptr, 1.0f/sqrtf((float) n_embd), 0.0f);
-+        ggml_tensor * out    = ggml_mul_mat(ctx, ct, scores);
++        ggml_tensor * mm1    = ggml_mul_mat_ext(ctx, states, query, scaled_matmul == 1 ? scale : nullptr, nullptr);
++        ggml_tensor * scores = ggml_soft_max_ext(ctx, mm1, nullptr, 1.0f/sqrtf((float) n_embd), 0.0f);
++        ggml_tensor * out    = ggml_mul_mat_ext(ctx, ct, scores, scaled_matmul == 2 ? scale : nullptr, nullptr);
 +        ggml_set_name(out, "out");
 +        return out;
 +    }
@@ -222,7 +246,7 @@ index 1ecf61594..09a840ae1 100644
  struct test_ctl_blend_fuse : public test_case {
      const std::array<int64_t, 3> ne;
  
-@@ -13124,6 +13163,11 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
+@@ -13124,6 +13171,15 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
      }
      test_cases.emplace_back(new test_ctl_gate(100, 8, 3));
      test_cases.emplace_back(new test_ctl_gate(2304, 64, 1, true));
@@ -231,9 +255,10 @@ index 1ecf61594..09a840ae1 100644
 +            test_cases.emplace_back(new test_depth_mix_norm_fuse(2304, n_stack, n_queries));
 +        }
 +    }
++    // The fused kernel handles one batch and unscaled weights only.
++    test_cases.emplace_back(new test_depth_mix_norm_fuse(2304, 4, 3, 2));
++    test_cases.emplace_back(new test_depth_mix_norm_fuse(2304, 4, 3, 1, 1));
++    test_cases.emplace_back(new test_depth_mix_norm_fuse(2304, 4, 3, 1, 2));
      test_cases.emplace_back(new test_ctl_blend_fuse({2304, 1, 1}));   // c1 shape
      test_cases.emplace_back(new test_ctl_blend_fuse({2304, 7, 1}));   // emission order B
      test_cases.emplace_back(new test_ctl_blend_fuse({2304, 1, 2}));   // ne[2] > 1: must not fuse
--- 
-2.54.0 (Apple Git-157)
-
