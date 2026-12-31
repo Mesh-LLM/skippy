@@ -533,7 +533,7 @@ impl KvStageIntegration {
                     // import, only a position to finalize.
                     runtime
                         .set_session_position(session_id, token_count)
-                        .map_err(ImportFailure::from_payload_import)?;
+                        .map_err(ImportFailure::transient)?;
                 } else {
                     runtime
                         .import_recurrent_state_for_token_count(
@@ -1083,6 +1083,12 @@ impl ImportFailure {
 
     /// Classify a payload/archive import failure raised on an already-acquired
     /// session lane with a loaded model.
+    ///
+    /// Only native `InvalidArgument` / `ModelError` failures indicate corrupt
+    /// payloads; other native statuses and non-`NativeError` Rust-level checks
+    /// (session/pool/context errors) default to `Transient` so healthy L2/radix
+    /// entries are never evicted. Explicit payload/archive decode validation
+    /// sites use [`Self::corrupt`] directly.
     pub(super) fn from_payload_import(error: anyhow::Error) -> Self {
         let kind = match skippy_runtime::NativeError::find(&error) {
             Some(native)
@@ -1093,8 +1099,7 @@ impl ImportFailure {
             {
                 ImportFailureKind::CorruptPayload
             }
-            Some(_) => ImportFailureKind::Transient,
-            None => ImportFailureKind::CorruptPayload,
+            Some(_) | None => ImportFailureKind::Transient,
         };
         Self { kind, error }
     }
@@ -1650,6 +1655,74 @@ mod restore_gate_tests {
             restore_beats_prefill(&cost, &TYPICAL_RESTORE, 32_768, 32_768),
             "a 32k prefill still costs more than the slow restore"
         );
+    }
+
+    #[test]
+    fn import_failure_from_payload_import_classifies_native_and_rust_errors() {
+        use super::{ImportFailure, ImportFailureKind};
+        use skippy_runtime::{NativeError, Status};
+
+        let cases: Vec<(&str, anyhow::Error, ImportFailureKind)> = vec![
+            (
+                "native invalid argument",
+                anyhow::Error::new(NativeError {
+                    status: Status::InvalidArgument,
+                    message: "bad header".to_string(),
+                }),
+                ImportFailureKind::CorruptPayload,
+            ),
+            (
+                "wrapped native invalid argument",
+                anyhow::Error::new(NativeError {
+                    status: Status::InvalidArgument,
+                    message: "bad header".to_string(),
+                })
+                .context("import_kv_page"),
+                ImportFailureKind::CorruptPayload,
+            ),
+            (
+                "native model error",
+                anyhow::Error::new(NativeError {
+                    status: Status::ModelError,
+                    message: "tensor shape mismatch".to_string(),
+                }),
+                ImportFailureKind::CorruptPayload,
+            ),
+            (
+                "native runtime error",
+                anyhow::Error::new(NativeError {
+                    status: Status::RuntimeError,
+                    message: "device busy".to_string(),
+                }),
+                ImportFailureKind::Transient,
+            ),
+            (
+                "native buffer too small",
+                anyhow::Error::new(NativeError {
+                    status: Status::BufferTooSmall,
+                    message: "buffer too small".to_string(),
+                }),
+                ImportFailureKind::Transient,
+            ),
+            (
+                "native unsupported",
+                anyhow::Error::new(NativeError {
+                    status: Status::Unsupported,
+                    message: "backend disabled".to_string(),
+                }),
+                ImportFailureKind::Transient,
+            ),
+            (
+                "plain anyhow rust error",
+                anyhow::anyhow!("corrupt payload mismatch in rust check"),
+                ImportFailureKind::Transient,
+            ),
+        ];
+
+        for (label, error, expected) in cases {
+            let failure = ImportFailure::from_payload_import(error);
+            assert_eq!(failure.kind, expected, "{label}");
+        }
     }
 }
 

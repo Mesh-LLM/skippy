@@ -338,7 +338,20 @@ mod tests {
         let closure_ran = Arc::new(AtomicBool::new(false));
         let ran_cancelled = Arc::clone(&closure_ran);
         let ran_expired = Arc::clone(&closure_ran);
-        let expired_deadline = Instant::now() + Duration::from_millis(250);
+        let expired_control = CacheRuntimeContext::new(
+            "op-expired".to_string(),
+            Instant::now()
+                .checked_sub(Duration::from_secs(1))
+                .unwrap_or_else(Instant::now),
+            None,
+        );
+        let expired_err = expired_control
+            .ensure_active()
+            .expect_err("already-expired context must fail deadline check");
+        assert!(
+            expired_err.to_string().contains("exceeded its deadline"),
+            "expected timeout, got: {expired_err}"
+        );
 
         std::thread::scope(|scope| {
             let sched_a = &scheduler;
@@ -347,7 +360,7 @@ mod tests {
                     "staged-cancelled",
                     CacheAwareRuntimeRequest {
                         operation_id: "op-cancelled".to_string(),
-                        deadline: Instant::now() + Duration::from_secs(1),
+                        deadline: Instant::now() + Duration::from_secs(30),
                         cancellation: Some(&cancel_for_caller),
                         prompt_tokens: Arc::from([1, 2, 3]),
                         priority: 0,
@@ -362,46 +375,38 @@ mod tests {
                 )
             });
 
-            let sched_b = &scheduler;
-            let caller_expired = scope.spawn(move || {
-                sched_b.execute_cache_aware_runtime_timed(
-                    "staged-expired",
-                    CacheAwareRuntimeRequest {
-                        operation_id: "op-expired".to_string(),
-                        deadline: expired_deadline,
-                        cancellation: None,
-                        prompt_tokens: Arc::from([4, 5, 6]),
-                        priority: 0,
-                        scheduling: CacheSchedulingPolicy::Cooperative,
-                        refresh_affinity: Box::new(skippy_scheduler::CacheAffinity::default),
-                        prepared: Some(prepared_expired),
-                    },
-                    move |_, _, _| {
+            // Receive the cancelled op on the worker side under a full decode wave,
+            // and enqueue the already-expired op directly with its expired context
+            // so there is zero wall-clock deadline race.
+            let cmd = worker
+                .commands
+                .recv_timeout(Duration::from_secs(2))
+                .expect("cancelled staged op enqueued");
+            worker.handle_command(cmd);
+            worker.cache_runtime_queue.enqueue_lazy(
+                CacheRuntimeOperation {
+                    kind: RuntimeOperationKind::Mutation,
+                    label: "staged-expired",
+                    control: Some(expired_control),
+                    fail: None,
+                    run: Box::new(move |_, _| {
                         ran_expired.store(true, Ordering::Release);
-                        Ok(())
-                    },
-                )
-            });
-
-            // Receive both enqueued ops on the worker side under a full decode wave.
-            for _ in 0..2 {
-                let cmd = worker
-                    .commands
-                    .recv_timeout(Duration::from_secs(2))
-                    .expect("staged op enqueued");
-                worker.handle_command(cmd);
-            }
+                        RuntimeOperationMetrics::from_compute(Duration::ZERO)
+                    }),
+                },
+                Arc::from([4, 5, 6]),
+                0,
+                CacheSchedulingPolicy::Cooperative,
+                Box::new(skippy_scheduler::CacheAffinity::default),
+                Some(prepared_expired),
+            );
             assert!(worker.should_defer_cache_runtime());
             assert_eq!(RESERVED.load(Ordering::Acquire), 6144);
             assert_eq!(claims.len(), 2);
 
-            // Cancel first op and wait past second op's deadline, then run
+            // Cancel first op (second op is already expired), then run
             // `refresh_cache_wave_sessions` while the decode wave is still full.
             cancel_token.cancel();
-            let now = Instant::now();
-            if expired_deadline > now {
-                std::thread::sleep(expired_deadline - now + Duration::from_millis(5));
-            }
             worker.refresh_cache_wave_sessions();
 
             // Both FillClaims and SnapshotReservations must be released synchronously
@@ -414,14 +419,9 @@ mod tests {
             worker.run_work_turn();
 
             let err_cancelled = caller_cancelled.join().unwrap().unwrap_err();
-            let err_expired = caller_expired.join().unwrap().unwrap_err();
             assert!(
                 err_cancelled.to_string().contains("cancelled"),
                 "expected cancelled, got: {err_cancelled}"
-            );
-            assert!(
-                err_expired.to_string().contains("exceeded its deadline"),
-                "expected timeout, got: {err_expired}"
             );
         });
 

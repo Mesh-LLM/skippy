@@ -357,7 +357,7 @@ impl StepPlan {
         stagings: Vec<PlannedStaging>,
         held_stagings: Vec<StagingHeld>,
     ) -> Result<Self, PlanError> {
-        if stagings.is_empty() {
+        if stagings.is_empty() && held_stagings.is_empty() {
             return Err(PlanError::Empty);
         }
         Self {
@@ -490,7 +490,11 @@ impl StepClass {
             (DecodeRows::All, false) => Self::PromptOnly,
             (DecodeRows::None, false) if generating => Self::Separate,
             (DecodeRows::None, false) => Self::PromptOnly,
-            (DecodeRows::None, true) if !plan.stagings().is_empty() => Self::CacheStaging,
+            (DecodeRows::None, true)
+                if !plan.stagings().is_empty() || !plan.held_stagings().is_empty() =>
+            {
+                Self::CacheStaging
+            }
             (DecodeRows::None, true) if generating => Self::Separate,
             (DecodeRows::None, true) => Self::PromptOnly,
         }

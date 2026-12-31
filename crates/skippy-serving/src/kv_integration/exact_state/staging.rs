@@ -732,8 +732,9 @@ impl StepCostModel for RestoreCostAdapter<'_> {
 /// Only corruption or missing-manifest/segment errors justify invalidating L2's
 /// digest mirror; size-bound refusals and transient lifecycle/IO errors do not.
 fn should_invalidate_l2_on_l3_load_error(error: &anyhow::Error) -> bool {
-    if error.downcast_ref::<L3LoadBoundExceeded>().is_some()
-        || error.downcast_ref::<L3LifecycleBusy>().is_some()
+    if error
+        .chain()
+        .any(|cause| cause.is::<L3LoadBoundExceeded>() || cause.is::<L3LifecycleBusy>())
     {
         return false;
     }
@@ -1249,7 +1250,7 @@ impl KvStageIntegration {
                 if recurrent.is_empty() {
                     runtime
                         .set_session_position(session_id, token_count)
-                        .map_err(ImportFailure::from_payload_import)?;
+                        .map_err(ImportFailure::transient)?;
                 } else {
                     runtime
                         .import_recurrent_state_for_token_count(
@@ -1353,7 +1354,7 @@ impl KvStageIntegration {
             };
             if view.radix_tokens == 0 {
                 if view.resident_tokens > 0 && self.records_resident_prefixes() {
-                    return Ok(None);
+                    return Err(last_error);
                 }
                 continue;
             }
@@ -1375,9 +1376,6 @@ impl KvStageIntegration {
                     last_error = fallback_error;
                 }
             }
-        }
-        if self.records_resident_prefixes() {
-            return Ok(None);
         }
         Err(last_error)
     }
@@ -1923,6 +1921,9 @@ mod tests {
 
     #[test]
     fn staging_lease_drop_and_transient_abort_preserve_l2_while_corrupt_payload_evicts() {
+        let _guard = super::super::TEST_HEADROOM_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let root = tempfile::tempdir().unwrap();
         let (kv, config, base) = fixture(root.path());
         let tokens = [1, 2, 3, 4, 5, 6, 7, 8];
@@ -1994,6 +1995,9 @@ mod tests {
 
     #[test]
     fn corrupt_l2_entry_is_evicted_and_falls_back_to_l3() {
+        let _guard = super::super::TEST_HEADROOM_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let root = tempfile::tempdir().unwrap();
         let (kv, config, base) = fixture(root.path());
         let tokens = [1, 2, 3, 4, 5, 6, 7, 8];
@@ -2093,6 +2097,7 @@ mod tests {
         rollbacks: usize,
         fail_lane_acquire: Option<String>,
         fail_kv_imports: std::collections::VecDeque<Result<()>>,
+        fail_set_session_positions: std::collections::VecDeque<Result<()>>,
         fail_token_history: Option<String>,
         restore_samples: Vec<(CacheRestoreShape, Duration, Duration)>,
         rewarm_resident_calls: usize,
@@ -2180,6 +2185,9 @@ mod tests {
         }
 
         fn set_session_position(&mut self, _session_id: &str, token_count: u64) -> Result<()> {
+            if let Some(outcome) = self.fail_set_session_positions.pop_front() {
+                outcome?;
+            }
             self.position = token_count;
             Ok(())
         }
@@ -2295,6 +2303,7 @@ mod tests {
                 .map(restore::PrefixRestoreHit::token_count),
             Some(4)
         );
+        assert!(outcome.recovered_exact_error.is_some());
         assert!(kv.inflight_fills.is_empty());
 
         // Non-zero (dirty) rollback still propagates an exact error.
@@ -2601,14 +2610,17 @@ mod tests {
         let mut payload_runtime = TestRestoreRuntime::default();
         payload_runtime
             .fail_kv_imports
-            .push_back(Err(anyhow::anyhow!("kv archive lane header truncated")));
+            .push_back(Err(anyhow::Error::new(skippy_runtime::NativeError {
+                status: skippy_runtime::Status::InvalidArgument,
+                message: "kv archive lane header truncated".to_string(),
+            })));
         let err = kv
             .restore_staged_exact_state_with(&mut payload_runtime, "sess", prepared, None)
             .expect_err("payload import failure must propagate");
         assert!(format!("{err:#}").contains("kv archive lane header truncated"));
         assert!(
             kv.l2.as_ref().unwrap().get(&identity, &loc).is_none(),
-            "payload import failure mentioning 'lane' must be CorruptPayload and evict L2"
+            "native InvalidArgument mentioning 'lane' must be CorruptPayload and evict L2"
         );
         root.close().unwrap();
     }
@@ -2865,6 +2877,9 @@ mod tests {
 
     #[test]
     fn sibling_coalescing_wakes_on_commit_abort_drop_and_sibling_cancel() {
+        let _guard = super::super::TEST_HEADROOM_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let root = tempfile::tempdir().unwrap();
         let (kv, config, base) = fixture(root.path());
         let kv = Arc::new(kv);
@@ -3047,6 +3062,241 @@ mod tests {
         assert!(kv.inflight_fills.is_empty());
 
         drop(kv);
+        root.close().unwrap();
+    }
+
+    #[test]
+    fn should_invalidate_l2_on_l3_load_error_table() {
+        let bound = L3LoadBoundExceeded {
+            total_bytes: 128,
+            restore_bytes: 128,
+            max_bytes: 64,
+        };
+        let cases: Vec<(&str, anyhow::Error, bool)> = vec![
+            ("direct bound exceeded", anyhow::Error::new(bound), false),
+            (
+                "wrapped bound exceeded",
+                anyhow::Error::new(bound).context("l3 load"),
+                false,
+            ),
+            (
+                "direct lifecycle busy",
+                anyhow::Error::new(L3LifecycleBusy),
+                false,
+            ),
+            (
+                "wrapped lifecycle busy",
+                anyhow::Error::new(L3LifecycleBusy).context("l3 load"),
+                false,
+            ),
+            (
+                "direct io interrupted",
+                anyhow::Error::new(std::io::Error::from(std::io::ErrorKind::Interrupted)),
+                false,
+            ),
+            (
+                "wrapped io interrupted",
+                anyhow::Error::new(std::io::Error::from(std::io::ErrorKind::Interrupted))
+                    .context("read segment"),
+                false,
+            ),
+            (
+                "direct io not found",
+                anyhow::Error::new(std::io::Error::from(std::io::ErrorKind::NotFound)),
+                true,
+            ),
+            (
+                "wrapped io not found",
+                anyhow::Error::new(std::io::Error::from(std::io::ErrorKind::NotFound))
+                    .context("open manifest"),
+                true,
+            ),
+            (
+                "manifest corruption",
+                anyhow::anyhow!("corrupt manifest checksum"),
+                true,
+            ),
+        ];
+
+        for (label, error, expected) in cases {
+            assert_eq!(
+                should_invalidate_l2_on_l3_load_error(&error),
+                expected,
+                "{label}"
+            );
+        }
+    }
+
+    #[test]
+    fn set_session_position_and_radix_quarantine_respect_import_failure_kind() {
+        let _guard = super::super::TEST_HEADROOM_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let root = tempfile::tempdir().unwrap();
+        let (mut kv, config, base) = fixture(root.path());
+        kv.dense_without_recurrent = true;
+        let tokens = [1, 2, 3, 4, 5, 6, 7, 8];
+        let identity = kv.prefill_identity(&config, &base, 0, &tokens);
+
+        // Dense KV-only spill + L2 mirror so set_session_position runs after KV import.
+        let desc = RuntimeKvPageDesc {
+            token_start: 0,
+            token_count: tokens.len() as u64,
+            ..super::super::tests::native_desc()
+        };
+        let dense_payload =
+            ExactStatePayload::kv_recurrent(vec![1u8; desc.payload_bytes as usize], Vec::new());
+        let manifest_key = kv
+            .l3
+            .as_ref()
+            .unwrap()
+            .spill(
+                &identity.namespace,
+                &tokens,
+                &dense_payload,
+                Some(serde_json::to_string(&desc).unwrap()),
+                None,
+            )
+            .unwrap();
+        let l3 = kv.l3.as_ref().unwrap();
+        let loc = l3
+            .locate_longest(&identity.namespace, &tokens, 8)
+            .unwrap()
+            .unwrap();
+        assert!(kv.l2.as_ref().unwrap().promote(
+            &identity.namespace,
+            &tokens,
+            &manifest_key,
+            &dense_payload,
+            &ExactStateExtra {
+                kv_desc: Some(desc.clone()),
+            },
+        ));
+
+        // 1. Staged set_session_position error (even with NativeError(InvalidArgument)) is Transient -> preserves L2.
+        let prepared = kv.stage_exact_state_restore(
+            std::slice::from_ref(&identity),
+            false,
+            RestorePolicy::SplitBoundary,
+        );
+        assert_eq!(
+            prepared.lease().expect("staged from L2").source(),
+            StagedSource::L2
+        );
+        let mut pos_runtime = TestRestoreRuntime::default();
+        pos_runtime
+            .fail_set_session_positions
+            .push_back(Err(anyhow::Error::new(skippy_runtime::NativeError {
+                status: skippy_runtime::Status::InvalidArgument,
+                message: "position rejected".to_string(),
+            })));
+        assert!(
+            kv.restore_staged_exact_state_with(&mut pos_runtime, "sess", prepared, None)
+                .is_err()
+        );
+        assert!(
+            kv.l2.as_ref().unwrap().get(&identity, &loc).is_some(),
+            "set_session_position failure must stay Transient and preserve L2"
+        );
+
+        // 2. Radix-path quarantine: Transient errors (RuntimeError, plain anyhow!, set_session_position)
+        // preserve the radix entry; CorruptPayload (InvalidArgument, ModelError) quarantines it.
+        let insert_dense_radix = |kv: &KvStageIntegration, page_id: &str| {
+            let payload =
+                ExactStatePayload::kv_recurrent(vec![3u8; desc.payload_bytes as usize], Vec::new());
+            kv.radix
+                .lock()
+                .unwrap()
+                .insert_recurrent(
+                    &identity.namespace,
+                    &tokens,
+                    payload.byte_len(),
+                    RadixExactEntry {
+                        page_id: page_id.to_string(),
+                        payload,
+                        extra: ExactStateExtra {
+                            kv_desc: Some(desc.clone()),
+                        },
+                        retention_priority: Default::default(),
+                        l3_promotion_eligible: false,
+                    },
+                )
+                .unwrap();
+        };
+
+        insert_dense_radix(&kv, "radix-dense");
+        let transient_cases: Vec<(&str, TestRestoreRuntime)> = vec![
+            ("native runtime error", {
+                let mut rt = TestRestoreRuntime::default();
+                rt.fail_kv_imports.push_back(Err(anyhow::Error::new(
+                    skippy_runtime::NativeError {
+                        status: skippy_runtime::Status::RuntimeError,
+                        message: "transient backend error".to_string(),
+                    },
+                )));
+                rt
+            }),
+            ("plain anyhow rust error", {
+                let mut rt = TestRestoreRuntime::default();
+                rt.fail_kv_imports
+                    .push_back(Err(anyhow::anyhow!("session pool busy")));
+                rt
+            }),
+            ("set_session_position error", {
+                let mut rt = TestRestoreRuntime::default();
+                rt.fail_set_session_positions
+                    .push_back(Err(anyhow::Error::new(skippy_runtime::NativeError {
+                        status: skippy_runtime::Status::InvalidArgument,
+                        message: "position rejected".to_string(),
+                    })));
+                rt
+            }),
+        ];
+        for (label, mut rt) in transient_cases {
+            assert!(
+                kv.restore_radix_candidate_in_transaction(&mut rt, "sess", &identity, None)
+                    .is_err(),
+                "{label} must return error"
+            );
+            assert!(
+                kv.radix
+                    .lock()
+                    .unwrap()
+                    .recurrent_exact(&identity.namespace, &tokens)
+                    .is_some(),
+                "{label} must NOT quarantine healthy radix entry"
+            );
+        }
+
+        for (label, status) in [
+            (
+                "native invalid argument",
+                skippy_runtime::Status::InvalidArgument,
+            ),
+            ("native model error", skippy_runtime::Status::ModelError),
+        ] {
+            insert_dense_radix(&kv, label);
+            let mut rt = TestRestoreRuntime::default();
+            rt.fail_kv_imports
+                .push_back(Err(anyhow::Error::new(skippy_runtime::NativeError {
+                    status,
+                    message: "corrupt page".to_string(),
+                })));
+            assert!(
+                kv.restore_radix_candidate_in_transaction(&mut rt, "sess", &identity, None)
+                    .is_err(),
+                "{label} must return error"
+            );
+            assert!(
+                kv.radix
+                    .lock()
+                    .unwrap()
+                    .recurrent_exact(&identity.namespace, &tokens)
+                    .is_none(),
+                "{label} must quarantine corrupt radix entry"
+            );
+        }
+
         root.close().unwrap();
     }
 }

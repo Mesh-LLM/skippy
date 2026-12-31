@@ -2313,6 +2313,36 @@ fn staging_only_idle_view_plans_cache_staging_step() {
 }
 
 #[test]
+fn staging_only_view_with_all_offers_held_plans_cache_staging_step() {
+    let cost = FixedStepCost::GB10_QWEN35_4B;
+    let stagings = [staging_offer(1, 500, 8)];
+    let active = [ActiveBusTransfer {
+        bytes_remaining: NonZeroU64::new(8 * 1_048_576).unwrap(),
+        direction: TransferDirection::L3ToHost,
+        prefix: None,
+    }];
+    let view =
+        StepView::new_with_transfers(&[], &[], &[], &stagings, &[], &active, limits()).unwrap();
+
+    let mut policy = SetupAwarePartition::new(PartitionParams::shortest_first())
+        .with_max_concurrent_stagings(n(1));
+    let decision = policy.plan(&view, &cost).unwrap();
+    assert_eq!(decision.class, StepClass::CacheStaging);
+    assert_eq!(
+        StepClass::of(&view, &decision.plan),
+        StepClass::CacheStaging
+    );
+    assert!(decision.plan.stagings().is_empty());
+    assert_eq!(
+        decision.plan.held_stagings(),
+        &[StagingHeld {
+            staging: 0,
+            reason: TransferHoldReason::BusContention,
+        }]
+    );
+}
+
+#[test]
 fn off_primary_cycling_without_verify_eta_falls_back_to_stall_cap_and_none_preserves_cap() {
     let cost = FixedStepCost::linear(StepCostTerms::GB10_QWEN35_4B, Ubatch::DEFAULT)
         .with_cache_io(CacheIoCostTerms::with_restore_split(1.0, 0.25, 10.0, 1.0, 0.5).unwrap());
