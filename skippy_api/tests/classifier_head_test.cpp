@@ -4,6 +4,8 @@
 #include <gtest/gtest.h>
 #include <initializer_list>
 #include <optional>
+#include <rapidcheck.h>
+#include <rapidcheck/gtest.h>
 #include <string>
 #include <utility>
 #include <vector>
@@ -44,6 +46,22 @@ TEST(ClassifierHead, AClsTensorIsAHeadOnlyWithOneOutput) {
     EXPECT_EQ(outputs({tensor("cls.weight", {384, 1})}), 1U);
     // A square cls.weight is a hidden layer, not a head.
     EXPECT_EQ(outputs({tensor("cls.weight", {384, 384})}), std::nullopt);
+}
+
+RC_GTEST_PROP(ClassifierHead, TheOutputTensorDecidesBeforeTheClsTensor, ()) {
+    const auto width = *rc::gen::inRange<std::int64_t>(1, 8192);
+    const auto count = *rc::gen::inRange<std::int64_t>(1, 1024);
+    // cls.weight could be a head by itself here.
+    const TensorInfo cls = tensor("cls.weight", {width, 1});
+    RC_ASSERT(outputs({tensor("cls.output.weight", {width, count}), cls}) ==
+              static_cast<std::uint32_t>(count));
+}
+
+RC_GTEST_PROP(ClassifierHead, AnOmittedTrailingOneChangesNothing, ()) {
+    const auto width = *rc::gen::inRange<std::int64_t>(1, 8192);
+    const std::string name = *rc::gen::element<std::string>("cls.output.weight", "cls.weight");
+    RC_ASSERT(outputs({tensor(name, {width})}) == 1U);
+    RC_ASSERT(outputs({tensor(name, {width, 1})}) == 1U);
 }
 
 TEST(ClassifierHead, NoHeadWithoutAUsableTensor) {
