@@ -46,23 +46,28 @@ fn integration(config: &StageConfig) -> Result<KvStageIntegration> {
     .context("resident KV integration required")
 }
 
+fn insert_prefix(kv: &KvStageIntegration, token_count: usize) -> Result<()> {
+    let seq_id = lock_resident_sequences(&kv.resident_sequences).allocate()?;
+    kv.radix.lock().unwrap().insert_resident(
+        "stage",
+        &vec![1; token_count],
+        token_count as u64,
+        RadixResidentEntry {
+            page_id: "prefix".into(),
+            seq_id,
+            token_count: token_count as u64,
+            recompute_cost: token_count as u64,
+            retention_priority: skippy_inference_api::InferenceRequestTier::Local.priority(),
+        },
+    )?;
+    Ok(())
+}
+
 #[test]
 fn prefill_keeps_a_healthy_resident_cache() -> Result<()> {
     let config = config(512);
     let kv = integration(&config)?;
-    let seq_id = lock_resident_sequences(&kv.resident_sequences).allocate()?;
-    kv.radix.lock().unwrap().insert_resident(
-        "stage",
-        &[1; 64],
-        64,
-        RadixResidentEntry {
-            page_id: "prefix".into(),
-            seq_id,
-            token_count: 64,
-            recompute_cost: 64,
-            retention_priority: skippy_inference_api::InferenceRequestTier::Local.priority(),
-        },
-    )?;
+    insert_prefix(&kv, 64)?;
     let mut runtime =
         crate::runtime_state::RuntimeState::new_modelless_with_capacity_for_test(1, 512);
     let result = kv.evict_resident_prefix_for_prefill(
@@ -72,6 +77,42 @@ fn prefill_keeps_a_healthy_resident_cache() -> Result<()> {
     )?;
     assert_eq!(result.evicted_entries, 0);
     assert_eq!(kv.radix.lock().unwrap().stats().resident_entries, 1);
+    Ok(())
+}
+
+#[test]
+fn stage0_chunks_keep_a_healthy_resident_cache() -> Result<()> {
+    let kv = integration(&config(512))?;
+    insert_prefix(&kv, 64)?;
+    let mut runtime =
+        crate::runtime_state::RuntimeState::new_modelless_with_capacity_for_test(1, 512);
+    for remaining in [128, 96, 64, 32] {
+        let result = kv.evict_resident_prefix_for_stage0(
+            &mut crate::frontend::iteration_scheduler::GlobalRuntimeMutation::for_test(
+                &mut runtime,
+            ),
+            "request",
+            remaining,
+        )?;
+        assert_eq!(result.evicted_entries, 0);
+    }
+    assert_eq!(kv.radix.lock().unwrap().stats().resident_entries, 1);
+    Ok(())
+}
+
+#[test]
+fn stage0_releases_every_prefix_in_a_short_pool_without_refusing() -> Result<()> {
+    let kv = integration(&config(512))?;
+    insert_prefix(&kv, 64)?;
+    let mut runtime =
+        crate::runtime_state::RuntimeState::new_modelless_with_capacity_for_test(1, 512);
+    let result = kv.evict_resident_prefix_for_stage0(
+        &mut crate::frontend::iteration_scheduler::GlobalRuntimeMutation::for_test(&mut runtime),
+        "request",
+        513,
+    )?;
+    assert_eq!(result.evicted_entries, 1);
+    assert_eq!(kv.radix.lock().unwrap().stats().resident_entries, 0);
     Ok(())
 }
 
