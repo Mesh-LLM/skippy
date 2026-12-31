@@ -24,7 +24,7 @@ impl SchedulerWorker {
             && !self.cache_runtime_queue.is_empty()
     }
 
-    pub(super) fn run_work_turn(&mut self) {
+    pub(super) fn run_work_turn(&mut self) -> bool {
         self.cache_runtime_queue.prune_inactive();
         let has_cache_runtime = !self.cache_runtime_queue.is_empty();
         let has_wave_aware_cache_runtime = self.cache_runtime_queue.has_wave_aware_operations();
@@ -32,7 +32,7 @@ impl SchedulerWorker {
         let has_planned = !self.requests.is_empty();
         let has_iteration = has_planned || has_direct;
         if !has_cache_runtime && !has_iteration {
-            return;
+            return false;
         }
         if has_wave_aware_cache_runtime
             && has_direct
@@ -61,12 +61,18 @@ impl SchedulerWorker {
                 ));
         self.cache_runtime_queue.advance_turn();
         if serve_cache_runtime {
-            self.last_served_cache_runtime = true;
-            self.run_cache_runtime_operation();
-        } else {
-            self.last_served_cache_runtime = false;
-            self.run_iteration();
+            if let Some((queued, telemetry)) = self.pop_admitted_cache_runtime_operation() {
+                self.last_served_cache_runtime = true;
+                self.execute_cache_runtime_operation(queued, telemetry);
+                return true;
+            }
+            if !has_iteration {
+                return false;
+            }
         }
+        self.last_served_cache_runtime = false;
+        self.run_iteration();
+        true
     }
 }
 
@@ -422,6 +428,277 @@ mod tests {
         });
 
         assert!(!closure_ran.load(Ordering::Acquire));
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn queue_staged_import(
+        worker: &mut SchedulerWorker,
+        label: &'static str,
+        prefix: u64,
+        kv_room_tokens: usize,
+        bytes: u64,
+        reserved: &'static Mutex<u64>,
+        claims: &Arc<Mutex<std::collections::BTreeSet<String>>>,
+        ran: Arc<AtomicBool>,
+    ) {
+        use crate::frontend::iteration_scheduler::cache_runtime::StagedRestoreSlot;
+        use crate::kv_integration::StagingLease;
+        use skippy_scheduler::step_plan::PrefixKey;
+        use std::num::NonZeroUsize;
+
+        let prepared = StagingLease::for_scheduler_test(
+            PrefixKey(prefix),
+            NonZeroUsize::new(kv_room_tokens).unwrap(),
+            kv_room_tokens,
+            bytes,
+            reserved,
+            claims,
+            label,
+        );
+        let (slot, handoff, _caller_release) = StagedRestoreSlot::new(prepared);
+        worker.cache_runtime_queue.enqueue_lazy(
+            RuntimeOperation {
+                kind: RuntimeOperationKind::Mutation,
+                label,
+                fail: None,
+                control: None,
+                run: Box::new(move |_| {
+                    let _prepared = handoff.take_for_execution();
+                    ran.store(true, Ordering::Release);
+                    RuntimeOperationMetrics::from_compute(Duration::ZERO)
+                }),
+            },
+            Arc::from([1, 2, 3]),
+            0,
+            CacheSchedulingPolicy::Cooperative,
+            Box::new(skippy_scheduler::CacheAffinity::default),
+            Some(slot),
+        );
+    }
+
+    fn assert_staged_import_pacing(
+        kind: skippy_protocol::BatchPolicyKind,
+        reserved: &'static Mutex<u64>,
+    ) {
+        use std::collections::BTreeSet;
+        use std::num::NonZeroU32;
+
+        let claims = Arc::new(Mutex::new(BTreeSet::new()));
+        let runtime = Arc::new(Mutex::new(
+            RuntimeState::new_modelless_with_capacity_for_test(4, 256),
+        ));
+        let mut worker = worker(runtime, 1);
+        worker.direct_wave_full = false;
+        worker.step_planner = Some(StepPlannerState::for_scheduler(
+            kind,
+            Some(512),
+            NonZeroU32::new(20),
+        ));
+
+        let mut decode = super::super::tests::direct_iteration("decode-0", 1);
+        decode.work = IterationWork::Generation;
+        worker.direct_iterations.push_back(decode);
+
+        let ran_first = Arc::new(AtomicBool::new(false));
+        let ran_second = Arc::new(AtomicBool::new(false));
+        let ran_non_staged = Arc::new(AtomicBool::new(false));
+        queue_staged_import(
+            &mut worker,
+            "staged-1",
+            10,
+            64,
+            4096,
+            reserved,
+            &claims,
+            Arc::clone(&ran_first),
+        );
+        queue_staged_import(
+            &mut worker,
+            "staged-2",
+            11,
+            64,
+            4096,
+            reserved,
+            &claims,
+            Arc::clone(&ran_second),
+        );
+        let non_staged_flag = Arc::clone(&ran_non_staged);
+        worker.cache_runtime_queue.enqueue_with_policy(
+            RuntimeOperation {
+                kind: RuntimeOperationKind::Mutation,
+                label: "non-staged-radix",
+                fail: None,
+                control: None,
+                run: Box::new(move |_| {
+                    non_staged_flag.store(true, Ordering::Release);
+                    RuntimeOperationMetrics::from_compute(Duration::ZERO)
+                }),
+            },
+            skippy_scheduler::CacheAffinity::default(),
+            Arc::from([7, 8, 9]),
+            0,
+            CacheSchedulingPolicy::Cooperative,
+            None,
+        );
+
+        // Turn 1: first staged import fits StallCap + pool_room_tokens -> admitted.
+        assert!(
+            worker.run_work_turn(),
+            "{kind:?}: turn 1 must make progress"
+        );
+        assert!(
+            ran_first.load(Ordering::Acquire),
+            "{kind:?}: staged-1 admitted"
+        );
+        assert!(
+            !ran_second.load(Ordering::Acquire),
+            "{kind:?}: staged-2 still queued"
+        );
+        assert!(!ran_non_staged.load(Ordering::Acquire));
+        assert!(
+            worker
+                .step_planner
+                .as_ref()
+                .unwrap()
+                .last_step_stalled_decode(),
+            "{kind:?}: admitting staged import during active decode sets stall guard"
+        );
+
+        // Turn 2: staged-2 is held behind active decode, so non-staged op runs instead.
+        assert!(
+            worker.run_work_turn(),
+            "{kind:?}: turn 2 must run non-staged op"
+        );
+        assert!(
+            ran_non_staged.load(Ordering::Acquire),
+            "{kind:?}: non-staged op must not block behind held staged import"
+        );
+        assert!(!ran_second.load(Ordering::Acquire));
+
+        // Coalescing admission must break cleanly when only a held staged import remains.
+        assert!(worker.admit_into_wave_while_coalescing().is_none());
+        assert!(!ran_second.load(Ordering::Acquire));
+
+        // Turn 3: only held staged-2 remains in cache queue -> fall through to decode.
+        assert!(
+            worker.run_work_turn(),
+            "{kind:?}: turn 3 must run direct decode"
+        );
+        assert!(worker.direct_iterations.is_empty());
+        assert!(!ran_second.load(Ordering::Acquire));
+
+        // Re-queue decode and record the completed decode step clearing the stall guard.
+        let mut next_decode = super::super::tests::direct_iteration("decode-0", 1);
+        next_decode.work = IterationWork::Generation;
+        worker.step_planner.as_mut().unwrap().observe_step(
+            [&next_decode],
+            64,
+            Duration::from_millis(5),
+            true,
+        );
+        assert!(
+            !worker
+                .step_planner
+                .as_ref()
+                .unwrap()
+                .last_step_stalled_decode(),
+            "{kind:?}: decode step clears stall guard"
+        );
+        worker.direct_iterations.push_back(next_decode);
+
+        // Turn 4: stall guard cleared -> staged-2 is admitted.
+        assert!(
+            worker.run_work_turn(),
+            "{kind:?}: turn 4 must admit staged-2"
+        );
+        assert!(
+            ran_second.load(Ordering::Acquire),
+            "{kind:?}: staged-2 admitted"
+        );
+        assert!(worker.cache_runtime_queue.is_empty());
+        assert_eq!(*reserved.lock().unwrap(), 0);
+        assert!(claims.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn staged_import_admits_under_stall_cap_holds_second_behind_decode_and_resumes() {
+        use skippy_protocol::BatchPolicyKind;
+
+        static RESERVED: Mutex<u64> = Mutex::new(0);
+        for kind in [
+            BatchPolicyKind::ShortestFirst,
+            BatchPolicyKind::ArrivalOrder,
+        ] {
+            assert_staged_import_pacing(kind, &RESERVED);
+        }
+    }
+
+    #[test]
+    fn idle_stage_deadlock_guard_drains_oversized_staged_import() {
+        use skippy_protocol::BatchPolicyKind;
+        use std::collections::BTreeSet;
+        use std::num::NonZeroU32;
+
+        static RESERVED: Mutex<u64> = Mutex::new(0);
+        let claims = Arc::new(Mutex::new(BTreeSet::new()));
+
+        // With an active session occupying the stage, an oversized staged import stays held.
+        let busy_runtime = Arc::new(Mutex::new(
+            RuntimeState::new_modelless_with_capacity_for_test(4, 128),
+        ));
+        lock_runtime(&busy_runtime).insert_detached_lane_for_test("busy");
+        let mut busy_worker = worker(busy_runtime, 0);
+        busy_worker.direct_wave_full = false;
+        busy_worker.step_planner = Some(StepPlannerState::for_scheduler(
+            BatchPolicyKind::ShortestFirst,
+            Some(512),
+            NonZeroU32::new(20),
+        ));
+        let busy_ran = Arc::new(AtomicBool::new(false));
+        queue_staged_import(
+            &mut busy_worker,
+            "oversized-busy",
+            20,
+            256,
+            4096,
+            &RESERVED,
+            &claims,
+            Arc::clone(&busy_ran),
+        );
+        assert!(!busy_worker.run_work_turn());
+        assert!(!busy_ran.load(Ordering::Acquire));
+        assert!(!busy_worker.cache_runtime_queue.is_empty());
+        busy_worker.cache_runtime_queue.clear();
+        assert_eq!(*RESERVED.lock().unwrap(), 0);
+        assert!(claims.lock().unwrap().is_empty());
+
+        // On an empty stage (active_session_count == 0), the deadlock guard pops it anyway.
+        let idle_runtime = Arc::new(Mutex::new(
+            RuntimeState::new_modelless_with_capacity_for_test(4, 128),
+        ));
+        let mut idle_worker = worker(idle_runtime, 0);
+        idle_worker.direct_wave_full = false;
+        idle_worker.step_planner = Some(StepPlannerState::for_scheduler(
+            BatchPolicyKind::ShortestFirst,
+            Some(512),
+            NonZeroU32::new(20),
+        ));
+        let idle_ran = Arc::new(AtomicBool::new(false));
+        queue_staged_import(
+            &mut idle_worker,
+            "oversized-idle",
+            21,
+            256,
+            4096,
+            &RESERVED,
+            &claims,
+            Arc::clone(&idle_ran),
+        );
+        assert!(idle_worker.run_work_turn());
+        assert!(idle_ran.load(Ordering::Acquire));
+        assert!(idle_worker.cache_runtime_queue.is_empty());
+        assert_eq!(*RESERVED.lock().unwrap(), 0);
+        assert!(claims.lock().unwrap().is_empty());
     }
 
     /// Partial prefill is already direct iteration work. A full nonempty wave

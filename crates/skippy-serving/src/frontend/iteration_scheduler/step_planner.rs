@@ -119,6 +119,7 @@ pub(super) struct StepPlannerState {
     /// against the prefill it saves.
     published: Option<Arc<RwLock<OnlineStepCost>>>,
     capture_offers: Vec<CacheCaptureOffer>,
+    import_offers: Vec<DeviceImportOffer>,
     last_token_at: BTreeMap<String, Instant>,
     /// Active shared-prefix checkpoint leaders across steps: `key -> (session_id, boundary, updated_at)`.
     in_flight_prefixes: BTreeMap<PrefixKey, (String, usize, Instant)>,
@@ -158,6 +159,7 @@ impl StepPlannerState {
             cost: OnlineStepCost::seeded(StepCostTerms::GB10_QWEN35_4B, ubatch),
             published: None,
             capture_offers: Vec::new(),
+            import_offers: Vec::new(),
             last_token_at: BTreeMap::new(),
             in_flight_prefixes: BTreeMap::new(),
         }
@@ -433,7 +435,6 @@ impl StepPlannerState {
     /// Plan a step-boundary `Host -> Device` import (and side-car staging
     /// offers) against live KV-pool room, decode stall caps, and active bus
     /// transfers.
-    #[allow(dead_code)] // Wired into scheduler work turns in Card 2.5.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn plan_import_step_with_engine(
         &mut self,
@@ -462,6 +463,47 @@ impl StepPlannerState {
             Ok(Some(decision)) if decision.class == StepClass::CacheImport => Some(decision),
             _ => None,
         }
+    }
+
+    /// Populate reusable import offers and select the next admitted staged
+    /// import's queue order under live KV-pool room, decode stall caps, and
+    /// active bus transfers.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn select_staged_import_order(
+        &mut self,
+        runtime: &mut RuntimeState,
+        queue: &VecDeque<DirectIteration>,
+        limits: BatchLimits,
+        engine: EngineFacts,
+        populate_imports: impl FnOnce(&mut Vec<DeviceImportOffer>),
+        active_transfers: &[ActiveBusTransfer],
+    ) -> Option<u64> {
+        let mut offers = std::mem::take(&mut self.import_offers);
+        populate_imports(&mut offers);
+        let selected_order = if offers.is_empty() {
+            None
+        } else {
+            self.plan_import_step_with_engine(
+                runtime,
+                queue,
+                limits,
+                engine,
+                &offers,
+                &[],
+                active_transfers,
+            )
+            .and_then(|decision| {
+                decision
+                    .plan
+                    .imports()
+                    .first()
+                    .map(|planned| planned.import)
+            })
+            .and_then(|idx| offers.get(idx).map(|offer| offer.order))
+        };
+        offers.clear();
+        self.import_offers = offers;
+        selected_order
     }
 
     /// Choose and remove the next direct batch from `queue` using the active
@@ -701,6 +743,11 @@ impl StepPlannerState {
                 gate.note_compute_step(decode_rows == 0 && had_queued_decode);
             }
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn last_step_stalled_decode(&self) -> bool {
+        self.policy.last_step_stalled_decode()
     }
 
     #[cfg(test)]

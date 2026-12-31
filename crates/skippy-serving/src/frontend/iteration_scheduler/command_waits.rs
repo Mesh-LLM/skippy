@@ -363,7 +363,7 @@ impl SchedulerWorker {
     /// Run the cache operations that admit sessions into the wave being
     /// coalesced, while it still has room. Each is a few hundred
     /// microseconds; its request then submits the prefill the wave waits for.
-    fn admit_into_wave_while_coalescing(&mut self) -> Option<Duration> {
+    pub(super) fn admit_into_wave_while_coalescing(&mut self) -> Option<Duration> {
         self.refresh_cache_wave_sessions();
         let mut first_operation = None;
         while should_fill_cache_runtime_wave(
@@ -372,9 +372,12 @@ impl SchedulerWorker {
             self.cache_wave_sessions,
             self.max_direct_batch_size,
         ) {
+            let Some((queued, telemetry)) = self.pop_admitted_cache_runtime_operation() else {
+                break;
+            };
             self.cache_runtime_queue.advance_turn();
             let started = Instant::now();
-            self.run_cache_runtime_operation();
+            self.execute_cache_runtime_operation(queued, telemetry);
             first_operation.get_or_insert_with(|| started.elapsed());
             self.refresh_cache_wave_sessions();
         }

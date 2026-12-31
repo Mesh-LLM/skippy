@@ -59,7 +59,18 @@ impl StagedRestoreSlot {
         )
     }
 
-    #[allow(dead_code)] // Wired into scheduler step pacing in Card 2.5.
+    pub(super) fn has_import_offer(&self) -> bool {
+        let guard = self
+            .inner
+            .prepared
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard
+            .as_ref()
+            .and_then(PreparedStagedRestore::lease)
+            .is_some()
+    }
+
     pub(super) fn import_offer(&self, order: u64) -> Option<DeviceImportOffer> {
         let guard = self
             .inner
@@ -125,6 +136,14 @@ pub(super) struct CacheAwareRuntimeOperation {
     refresh_affinity: Option<CacheAffinityRefresh>,
     affinity_initialized: bool,
     stale_affinity_fallback: bool,
+}
+
+impl CacheAwareRuntimeOperation {
+    fn has_staged_import(&self) -> bool {
+        self.staged
+            .as_ref()
+            .is_some_and(StagedRestoreSlot::has_import_offer)
+    }
 }
 
 pub(super) struct CacheRuntimeTelemetry {
@@ -292,7 +311,26 @@ impl CacheRuntimeQueue {
         removed
     }
 
-    #[allow(dead_code)] // Wired into scheduler step pacing in Card 2.5.
+    pub(super) fn has_staged_imports(&self) -> bool {
+        self.operations
+            .iter()
+            .any(CacheAwareRuntimeOperation::has_staged_import)
+    }
+
+    pub(super) fn has_non_staged(&self) -> bool {
+        self.operations
+            .iter()
+            .any(|queued| !queued.has_staged_import())
+    }
+
+    pub(super) fn oldest_staged_order(&self) -> Option<u64> {
+        self.operations
+            .iter()
+            .filter(|queued| queued.has_staged_import())
+            .map(|queued| queued.order)
+            .min()
+    }
+
     pub(super) fn device_import_offers_into(&self, out: &mut Vec<DeviceImportOffer>) {
         out.clear();
         for queued in &self.operations {
@@ -330,6 +368,39 @@ impl CacheRuntimeQueue {
         self.refresh_affinities();
         self.reorder_if_dirty();
         let queued = self.operations.pop()?;
+        Some(self.finish_pop(queued))
+    }
+
+    pub(super) fn pop_by_order(
+        &mut self,
+        order: u64,
+    ) -> Option<(CacheAwareRuntimeOperation, CacheRuntimeTelemetry)> {
+        self.refresh_affinities();
+        let index = self
+            .operations
+            .iter()
+            .position(|queued| queued.order == order)?;
+        let queued = self.operations.remove(index);
+        Some(self.finish_pop(queued))
+    }
+
+    pub(super) fn pop_next_non_staged(
+        &mut self,
+    ) -> Option<(CacheAwareRuntimeOperation, CacheRuntimeTelemetry)> {
+        self.refresh_affinities();
+        self.reorder_if_dirty();
+        let index = self
+            .operations
+            .iter()
+            .rposition(|queued| !queued.has_staged_import())?;
+        let queued = self.operations.remove(index);
+        Some(self.finish_pop(queued))
+    }
+
+    fn finish_pop(
+        &mut self,
+        queued: CacheAwareRuntimeOperation,
+    ) -> (CacheAwareRuntimeOperation, CacheRuntimeTelemetry) {
         self.passovers.record_selection(queued.priority);
         // Passing lower priorities over can age them past another level.
         self.order_dirty |= self
@@ -355,7 +426,7 @@ impl CacheRuntimeQueue {
             wave_aware: cache_runtime_wave_enabled(queued.scheduling),
             stale_affinity_fallback: queued.stale_affinity_fallback,
         };
-        Some((queued, telemetry))
+        (queued, telemetry)
     }
 
     fn refresh_affinities(&mut self) {

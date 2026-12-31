@@ -2516,16 +2516,32 @@ impl SchedulerWorker {
             if !yield_to_direct && (!self.drafts.is_empty() || !self.verifications.is_empty()) {
                 continue;
             }
-            {
+            let made_progress = {
                 let clock = self.local_execution.clone();
                 let _turn = clock.turn();
                 #[cfg(feature = "fault-injection")]
                 crate::local_execution::injected_stall(&self.stage_id);
-                self.run_work_turn();
-            }
+                self.run_work_turn()
+            };
             speculative_passes = 0;
             if !self.run_prefix_capture_after_work() {
                 return;
+            }
+            if !made_progress
+                && self.requests.is_empty()
+                && self.direct_iterations.is_empty()
+                && self.verifications.is_empty()
+                && self.drafts.is_empty()
+                && self.deferred_commands.is_empty()
+                && !self.cache_runtime_queue.is_empty()
+            {
+                if !self.wait_for_scheduler_command(
+                    "stage.scheduler_cache_defer",
+                    DIRECT_ITERATION_COALESCE_WINDOW,
+                ) {
+                    return;
+                }
+                continue;
             }
             if self.verifications.is_empty()
                 && self.drafts.is_empty()
@@ -2615,10 +2631,60 @@ impl SchedulerWorker {
         passes > 0 && has_runnable_work_turn
     }
 
-    fn run_cache_runtime_operation(&mut self) {
-        let Some((queued, telemetry)) = self.cache_runtime_queue.pop_next() else {
-            return;
+    pub(super) fn pop_admitted_cache_runtime_operation(
+        &mut self,
+    ) -> Option<(
+        cache_runtime::CacheAwareRuntimeOperation,
+        CacheRuntimeTelemetry,
+    )> {
+        self.cache_runtime_queue.prune_inactive();
+        if self.cache_runtime_queue.is_empty() || self.should_defer_cache_runtime() {
+            return None;
+        }
+        if self.step_planner.is_none() || !self.cache_runtime_queue.has_staged_imports() {
+            return self.cache_runtime_queue.pop_next();
+        }
+        let limits = self.batch_limits();
+        let (admitted_order, runtime_idle) = {
+            let mut runtime = lock_runtime(&self.runtime);
+            let engine = self.capture_engine_facts(&runtime);
+            let runtime_idle = runtime.active_session_count() == 0;
+            let admitted = self
+                .step_planner
+                .as_mut()
+                .expect("checked step_planner.is_some()")
+                .select_staged_import_order(
+                    &mut runtime,
+                    &self.direct_iterations,
+                    limits,
+                    engine,
+                    |offers| self.cache_runtime_queue.device_import_offers_into(offers),
+                    &[],
+                );
+            (admitted, runtime_idle)
         };
+        if let Some(order) = admitted_order {
+            return self.cache_runtime_queue.pop_by_order(order);
+        }
+        if let Some(non_staged) = self.cache_runtime_queue.pop_next_non_staged() {
+            return Some(non_staged);
+        }
+        if self.direct_iterations.is_empty()
+            && self.requests.is_empty()
+            && runtime_idle
+            && !self.cache_runtime_queue.has_non_staged()
+            && let Some(oldest_order) = self.cache_runtime_queue.oldest_staged_order()
+        {
+            return self.cache_runtime_queue.pop_by_order(oldest_order);
+        }
+        None
+    }
+
+    pub(super) fn execute_cache_runtime_operation(
+        &mut self,
+        queued: cache_runtime::CacheAwareRuntimeOperation,
+        telemetry: CacheRuntimeTelemetry,
+    ) {
         let cache_runtime::CacheAwareRuntimeOperation {
             operation,
             staged: _staged,
@@ -2631,6 +2697,14 @@ impl SchedulerWorker {
             self.run_verification_batch();
         }
         self.run_runtime_operation(operation, Some(telemetry));
+    }
+
+    #[cfg(test)]
+    fn run_cache_runtime_operation(&mut self) {
+        let Some((queued, telemetry)) = self.pop_admitted_cache_runtime_operation() else {
+            return;
+        };
+        self.execute_cache_runtime_operation(queued, telemetry);
     }
 
     fn run_runtime_operation(
