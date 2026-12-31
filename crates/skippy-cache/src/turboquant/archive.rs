@@ -345,7 +345,9 @@ struct StoredComponent {
     token_count: usize,
     layer_count: usize,
     k_row: usize,
+    v_row: usize,
     k_channels: usize,
+    v_channels: usize,
     payload_offset: usize,
     payload_bytes: usize,
     k_idx_row: usize,
@@ -378,6 +380,10 @@ fn validate_archive_components(
         archive[5] as usize == ARCHIVE_HEADER_BYTES,
         "TurboQuant archive header length is unsupported"
     );
+    ensure!(
+        archive[7] == 0,
+        "TurboQuant archive header is not zero-filled"
+    );
     let payload_bytes = read_u64(archive, 8) as usize;
     ensure!(
         payload_bytes == expected_raw_len,
@@ -409,7 +415,9 @@ fn validate_archive_components(
             token_count: read_u32(header, 0) as usize,
             layer_count: read_u32(header, 4) as usize,
             k_row: read_u32(header, 8) as usize,
+            v_row: read_u32(header, 12) as usize,
             k_channels,
+            v_channels: read_u32(header, 56) as usize,
             k_idx_row,
             key_bytes,
             value_bytes,
@@ -488,6 +496,10 @@ fn stored_geometry(component: &StoredComponent) -> Result<Geometry> {
         .context("TurboQuant component is shorter than its key stream")?;
 
     let v_channels = if component.has_values {
+        ensure!(
+            remaining.is_multiple_of(rows),
+            "TurboQuant value stream is not whole rows"
+        );
         let v_row = remaining / rows;
         ensure!(
             v_row.is_multiple_of(element_bytes(component.v_type)),
@@ -495,11 +507,25 @@ fn stored_geometry(component: &StoredComponent) -> Result<Geometry> {
         );
         let channels = v_row / element_bytes(component.v_type);
         validate_value_channels(channels)?;
+        ensure!(
+            component.v_channels == channels,
+            "TurboQuant component value channels disagree with its stream"
+        );
+        if !component.v_transposed {
+            ensure!(
+                component.v_row == v_row,
+                "TurboQuant component value row disagrees with its stream"
+            );
+        }
         channels
     } else {
         ensure!(
             remaining == 0,
             "TurboQuant component has bytes beyond its key stream"
+        );
+        ensure!(
+            component.v_row == 0 && component.v_channels == 0,
+            "TurboQuant key-only component declares value geometry"
         );
         0
     };
@@ -529,6 +555,55 @@ fn stored_geometry(component: &StoredComponent) -> Result<Geometry> {
 /// `expected_raw_len` bytes, without decoding it.
 pub fn validate_archive(archive: &[u8], expected_raw_len: usize) -> Result<()> {
     validate_archive_components(archive, expected_raw_len).map(|_| ())
+}
+
+/// Validates a TurboQuant archive against both its internal framing and the
+/// target runtime [`PageLayout`] (component counts, dimensions, dtypes, and
+/// transpose flags) so a descriptor-mismatched archive with the same byte
+/// length cannot import silently.
+pub fn validate_archive_layout(archive: &[u8], layout: &PageLayout) -> Result<()> {
+    let expected_raw_len =
+        usize::try_from(layout.payload_bytes).context("TurboQuant page length exceeds usize")?;
+    let components = validate_archive_components(archive, expected_raw_len)?;
+    ensure!(
+        components.len() == layout.components.len(),
+        "TurboQuant archive component count {} disagrees with layout {}",
+        components.len(),
+        layout.components.len()
+    );
+    for (stored, expected) in components.iter().zip(&layout.components) {
+        let expected_tokens =
+            usize::try_from(expected.token_count).context("component token_count exceeds usize")?;
+        let expected_offset = usize::try_from(expected.payload_offset)
+            .context("component payload_offset exceeds usize")?;
+        let expected_bytes = usize::try_from(expected.payload_bytes)
+            .context("component payload_bytes exceeds usize")?;
+        ensure!(
+            stored.token_count == expected_tokens
+                && stored.layer_count == expected.layer_count as usize
+                && stored.k_row == expected.k_row_bytes as usize
+                && stored.v_row == expected.v_row_bytes as usize
+                && stored.k_idx_row == expected.k_idx_row_bytes as usize
+                && stored.v_transposed == expected.v_transposed
+                && stored.payload_offset == expected_offset
+                && stored.payload_bytes == expected_bytes
+                && stored.k_type == expected.k_type,
+            "TurboQuant archive component disagrees with runtime KV page descriptor"
+        );
+        if stored.has_values {
+            ensure!(
+                stored.v_type == expected.v_type,
+                "TurboQuant archive value dtype disagrees with runtime KV page descriptor"
+            );
+            if stored.v_transposed {
+                ensure!(
+                    expected.v_element_bytes as usize == element_bytes(expected.v_type),
+                    "TurboQuant transposed value element size disagrees with descriptor"
+                );
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Decodes a valid archive into the page bytes of the layout it was encoded

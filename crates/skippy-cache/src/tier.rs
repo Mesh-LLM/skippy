@@ -172,6 +172,8 @@ pub struct L3RestoreShape {
     /// The larger of the assembled payload and the decoded KV plus recurrent
     /// state. Archive overhead can make a small page larger on disk.
     pub bytes: u64,
+    /// Compressed/raw wire bytes read from disk for staging and bus pricing.
+    pub wire_bytes: u64,
     /// How many records precede this one in its delta chain; zero for a
     /// complete write.
     pub chain_depth: u16,
@@ -189,6 +191,7 @@ impl L3RestoreShape {
         };
         Self {
             bytes,
+            wire_bytes: manifest.total_bytes,
             chain_depth: manifest.chain_depth(),
         }
     }
@@ -1018,6 +1021,18 @@ impl L3Tier {
         result
     }
 
+    /// Unlink a single corrupt manifest and its packed index without running
+    /// synchronous full-store segment GC on the restore path. Unreferenced
+    /// segments are reclaimed lazily by normal eviction/reconciliation.
+    /// Returns `Ok(true)` if unlinked, `Ok(false)` if missing, pinned, or
+    /// lifecycle maintenance is active.
+    pub fn invalidate_manifest(&self, manifest_key: &str) -> Result<bool> {
+        let Some(_operation) = self.manager.try_operation_guard() else {
+            return Ok(false);
+        };
+        self.store().unlink_manifest_if_unpinned(manifest_key)
+    }
+
     /// The shape of the record at `location`, from its manifest alone: no
     /// segment is read, so a caller can price the restore before paying for
     /// it. As for [`Self::load`], the manifest must belong to this model and
@@ -1470,6 +1485,7 @@ mod tests {
             tier.restore_shape(&location).expect("shape"),
             L3RestoreShape {
                 bytes,
+                wire_bytes: bytes,
                 chain_depth: 0
             }
         );
@@ -1603,6 +1619,7 @@ mod tests {
                     .expect("shape from the manifest alone"),
                 L3RestoreShape {
                     bytes: raw.len().max(archive_bytes.len()) as u64 + recurrent.len() as u64,
+                    wire_bytes: archive_bytes.len() as u64 + recurrent.len() as u64,
                     chain_depth: 0
                 },
                 "an archive must fit both its wire and decoded representations"
