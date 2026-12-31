@@ -8,7 +8,9 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
+from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import patch
 
@@ -58,7 +60,7 @@ class Repair(unittest.TestCase):
                     "GOOSE_PROVIDER": "custom_llama-upgrade", "GOOSE_THINKING_EFFORT": "",
                     "SKIPPY_UPGRADE_REPAIR_COMMAND": '["goose","run","--text"]',
                 }), patch("lib.upgrade_repair.command", side_effect=agent), \
-                        patch("lib.upgrade_repair.time.sleep") as sleep:
+                        self.retry_sleep() as sleep:
                     if status == 500:
                         repair(root, root, session=session)
                     else:
@@ -81,7 +83,7 @@ class Repair(unittest.TestCase):
                 "GOOSE_PROVIDER": "custom_llama-upgrade", "GOOSE_THINKING_EFFORT": "",
                 "SKIPPY_UPGRADE_REPAIR_COMMAND": '["goose","run","--text"]',
             }), patch("lib.upgrade_repair._run_goose", return_value=False) as run, \
-                    patch("lib.upgrade_repair.time.sleep") as sleep:
+                    self.retry_sleep() as sleep:
                 with self.assertRaises(TimeoutError):
                     repair(root, root, session={"name": "upgrade-test", "started": True}, timeout=4)
                 run.assert_called_once()
@@ -225,6 +227,13 @@ class Repair(unittest.TestCase):
                 self.assertEqual(result["llama_upstream_sha"], SHA)
                 self.assertRegex(result["patch_queue_sha256"], r"^[0-9a-f]{64}$")
                 self.assertNotEqual(recipe.read_bytes(), before)
+
+    @contextmanager
+    def retry_sleep(self):
+        """Mock the sleep of the retry loop alone. Waiting for a Git child sleeps too."""
+        with patch("lib.upgrade_repair.time", wraps=time) as clock:
+            clock.sleep.return_value = None
+            yield clock.sleep
 
     def checkout(self, root):
         git(root, "init", "--initial-branch=main")
