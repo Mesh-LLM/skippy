@@ -120,9 +120,9 @@ fn topology_for(
     input.context_length_override = Some(args.ctx_size);
     input.parallel_lanes_override = Some(usize::try_from(args.lanes)?);
     let plan = if locked.is_empty() {
-        plan_topology(&input)?
+        plan_topology(input.as_ref())?
     } else {
-        plan_locked_topology(&input, locked)?
+        plan_locked_topology(input.as_ref(), locked)?
     };
     request.nodes = plan
         .stages
