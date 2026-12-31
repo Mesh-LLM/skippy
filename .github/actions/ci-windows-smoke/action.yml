@@ -24,7 +24,7 @@ runs:
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         repository: Mesh-LLM/mesh-llm-runner-images
-        ref: 9452125b19b3406ca25df6263290f482d2bad50a
+        ref: 6d887045041bc4bae55a20771251433ae2c0a648
         path: target/windows-recipe
         persist-credentials: false
     - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -50,7 +50,7 @@ runs:
       shell: bash
       env:
         WINDOWS_BACKEND: ${{ inputs.backend }}
-        WINDOWS_RECIPE_SHA: 9452125b19b3406ca25df6263290f482d2bad50a
+        WINDOWS_RECIPE_SHA: 6d887045041bc4bae55a20771251433ae2c0a648
     - name: Upload CUDA 12 inference evidence
       if: inputs.backend == 'cuda'
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

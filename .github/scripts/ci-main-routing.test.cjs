@@ -30,7 +30,7 @@ function selection(github, files, { force = false, verified = false } = {}) {
     .map(name => [name, String(matches(name, files))]));
   const steps = { paths: { outputs: paths }, release: { outputs: { verified: String(verified) } },
     main_base: { outputs: { force: String(force) } } };
-  return Object.fromEntries(['automation', 'code', 'packages', 'native'].map(name => {
+  return Object.fromEntries(['automation', 'code', 'packages', 'native_tests', 'native'].map(name => {
     const expression = changes.match(new RegExp(`^      ${name}: \\$\\{\\{ (.+) \\}\\}$`, 'm'))[1];
     return [name, new Function('github', 'steps', `return (${expression});`)(github, steps)];
   }));
@@ -53,6 +53,7 @@ test('main runs device smokes for inference and packaging changes, Graph Contrac
     ['llama_cpp/patches/core/0001.patch', true, true],
     ['skippy_api/src/api.cpp', true, true],
     ['crates/skippy-ffi/src/lib.rs', true, true],
+    ['crates/skippy-quantize/src/compose_mtp.rs', true, true],
     ['scripts/tools/skippy-stage-rewriter/main.cpp', true, true],
     ['scripts/tools/skippy-stage-rewriter/tests/rewriter_fixture.cpp', true, true],
     ['scripts/check-skippy-generated-family-patch.sh', true, true],
@@ -69,18 +70,31 @@ test('main runs device smokes for inference and packaging changes, Graph Contrac
     assert.equal(actual.native, native, file);
   }
   assert.deepEqual(selection(main, ['scripts/tests/inference_contracts.py'], { force: true }),
-    { automation: true, code: true, packages: true, native: true });
+    { automation: true, code: true, packages: true, native_tests: false, native: true });
   assert.deepEqual(selection(main, ['llama_cpp/upstream.txt'], { verified: true }),
-    { automation: false, code: false, packages: false, native: false });
+    { automation: false, code: false, packages: false, native_tests: false, native: false });
 });
 
 test('PR hardware selection and full nightly/release profile selection stay unchanged', () => {
   const pr = event_name => ({ event_name,
     event: { repository: { id: 42 }, pull_request: { head: { repo: { id: 42 } } } } });
   assert.deepEqual(selection(pr('pull_request_target'), ['crates/skippy-cli/src/main.rs']),
-    { automation: true, code: true, packages: true, native: false });
+    { automation: true, code: true, packages: true, native_tests: false, native: false });
   assert.deepEqual(selection(pr('pull_request'), ['crates/skippy-cli/src/main.rs']),
-    { automation: true, code: true, packages: false, native: false });
+    { automation: true, code: true, packages: false, native_tests: false, native: false });
+  for (const file of [
+    'crates/skippy-quantize/src/compose_mtp.rs',
+    'crates/skippy-quantize/tests/compose_mtp_native_load.rs',
+  ]) {
+    assert.deepEqual(selection(pr('pull_request_target'), [file]),
+      { automation: true, code: true, packages: false, native_tests: true, native: false }, file);
+  }
+  for (const job of ['quality', 'native_contracts']) {
+    const body = workflow.split(`\n  ${job}:\n`)[1].split(/\n  \w+:\n/)[0];
+    assert.match(body, /crates\/skippy-quantize\/tests\/compose_mtp_native_load\.rs/);
+    assert.match(body, /just test-compose-mtp-native/);
+    assert.doesNotMatch(body, /just --show test-compose-mtp-native/);
+  }
   assert.equal(selection(pr('pull_request_target'), ['scripts/tests/inference_contracts.py']).packages, false);
   assert.equal(selection(pr('pull_request_target'), ['crates/skippy-package-builder/src/lib.rs']).packages, false);
   const profile = workflow.match(/SKIPPY_CI_PROFILE: \$\{\{ (.+) \}\}/)[1];
@@ -89,7 +103,35 @@ test('PR hardware selection and full nightly/release profile selection stay unch
   assert.equal(selectProfile({ ...main, event_name: 'schedule' }, {}), 'full');
   assert.equal(selectProfile({ ...main, event_name: 'workflow_call' }, { profile: 'full' }), 'full');
   const inference = readFileSync(join(__dirname, '../workflows/inference.yml'), 'utf8');
-  assert.doesNotMatch(inference, /^  push:/m);
+  const pushBlock = inference.match(/^  push:\n((?:    .*\n)+)/m)?.[1] ?? '';
+  const pushKeys = [...pushBlock.matchAll(/^    ([a-z-]+):/gm)].map(([, key]) => key).sort();
+  assert.deepEqual(pushKeys, ['branches', 'paths']);
+  assert.match(pushBlock, /^    branches: \[main\]$/m);
+  const pushPaths = [...pushBlock.matchAll(/^      - '([^']+)'$/gm)].map(([, path]) => path).sort();
+  const baselineScript = readFileSync(join(__dirname, '../../scripts/lib/inference-report-baseline.sh'), 'utf8');
+  const baselineInputs = JSON.parse(baselineScript.match(/inputs='(\[[\s\S]*?\])'/)[1]).sort();
+  assert.deepEqual(pushPaths, baselineInputs);
+  const inferenceConfigs = filters.match(/^inference:\n((?:  .*\n|\n)*)/m)[1].trim().split('\n')
+    .map(line => line.match(/^  - '([^']+)'$/)?.[1])
+    .filter(rule => rule && !rule.startsWith('!') && !rule.includes('*') &&
+      (rule.startsWith('ci/') || rule.startsWith('.gi/')))
+    .sort();
+  assert.ok(inferenceConfigs.length > 0);
+  for (const config of inferenceConfigs) {
+    assert.ok(baselineInputs.includes(config), `baseline inputs missing ${config}`);
+  }
+  const allCheckouts = [...inference.matchAll(/uses: actions\/checkout@/g)];
+  const checkoutRefs = [...inference.matchAll(/uses: actions\/checkout@[^\n]+\n(?: +if: [^\n]+\n)? +with:\n +ref: ([^\n]+)/g)]
+    .map(([, ref]) => ref);
+  assert.equal(checkoutRefs.length, allCheckouts.length);
+  assert.deepEqual(checkoutRefs, [
+    'main',
+    "${{ (github.event_name == 'schedule' || github.event_name == 'push') && github.sha || 'main' }}",
+    "${{ (github.event_name == 'schedule' || github.event_name == 'push') && github.sha || 'main' }}",
+    '${{ github.sha }}',
+    "${{ (github.event_name == 'schedule' || github.event_name == 'push') && github.sha || 'main' }}",
+    'main',
+  ]);
 });
 
 test('main path selection and package jobs remain bound to the exact merged SHA', () => {

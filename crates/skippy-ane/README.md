@@ -13,7 +13,7 @@ flowchart LR
     subgraph ane[skippy-ane]
         subgraph dflash[DFlash workload]
             convert[conversion library] --> package[Core ML package + compiled model]
-            convert --> embeddings[Target embeddings + manifest]
+            convert --> embeddings[Token embeddings + manifest]
             runtime[Stateful draft runtime] --> coreml[Core ML adapter]
         end
     end
@@ -58,22 +58,35 @@ at the crate level only when more than one workload uses it.
 Convert from the workspace root with `just dflash-ane-convert`. The executable
 is `skippy-ane-convert`; it accepts `--draft`, `--target`, `--out`,
 `--embeddings-out`, `--context`, and `--rows`. Rust callers can use the same
-conversion without a child process:
+conversion in process. This example keeps the source package and writes a separate FP16 embedding table.
 
 ```rust,no_run
 use skippy_ane::dflash::conversion::{ConversionOptions, convert};
+use skippy_ane::{DFlashHeadMode, WeightQuant};
 
 let options = ConversionOptions {
     draft: "draft.gguf".into(),
     target: "target.gguf".into(),
     out: "draft.mlpackage".into(),
-    embeddings_out: "embeddings.f16".into(),
+    embeddings_out: Some("embeddings.f16".into()),
     context: 512,
     rows: 7,
+    extra_propose_rows: Vec::new(),
+    batch_lanes: Vec::new(),
+    head_mode: DFlashHeadMode::Baked(WeightQuant::Int8PerChannel),
+    body_quant: WeightQuant::Int8PerChannel,
+    keep_package: true,
 };
 convert(&options)?;
 # Ok::<(), anyhow::Error>(())
 ```
+
+With `embeddings_out: None`, the manifest records which GGUF owns the
+token embeddings. A package using draft embeddings needs the original draft
+GGUF at load time. For standalone use, export the FP16 table during conversion
+and set `SKIPPY_DFLASH_ANE_EMBEDDINGS` to that file. Target-owned embeddings
+can be read directly from the target GGUF. Older packages without an embedding
+owner or an exported table need the original draft GGUF or a fresh conversion.
 
 The `conversion` feature is enabled by default. On macOS, `skippy-runtime`
 uses it to convert the paired GGUFs during model load.

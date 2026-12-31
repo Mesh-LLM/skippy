@@ -68,6 +68,11 @@ pub struct EmbeddedRuntimeStatus {
 
 #[derive(Clone, Debug)]
 pub struct EmbeddedServerStatus {
+    /// How long the stage has been inside its current turn of local
+    /// execution; `None` while idle or for a server without a scheduler.
+    /// Time spent waiting on another stage is not counted, so a host can
+    /// attribute a stall to this stage alone.
+    pub local_execution_busy_for: Option<std::time::Duration>,
     pub name: &'static str,
     pub bind_addr: SocketAddr,
     pub state: EmbeddedState,
@@ -91,8 +96,8 @@ pub struct EmbeddedServerStatus {
     pub receipts_backend: Option<String>,
 }
 
-/// Embedded runtime configuration. Set `local_stream_mode` to
-/// `Default::default()` to leave experimental pressure reporting disabled.
+/// Embedded runtime configuration. Construct with [`EmbeddedRuntimeOptions::new`]
+/// and override any fields that differ from the defaults.
 #[derive(Clone)]
 pub struct EmbeddedRuntimeOptions {
     pub config: StageConfig,
@@ -115,6 +120,34 @@ pub struct EmbeddedRuntimeOptions {
     /// Enable pressure reporting independently of the chat transport.
     #[doc(hidden)]
     pub local_stream_mode: LocalStreamMode,
+}
+
+impl EmbeddedRuntimeOptions {
+    #[must_use]
+    pub fn new(config: StageConfig) -> Self {
+        Self {
+            config,
+            topology: None,
+            n_threads: None,
+            n_threads_batch: None,
+            mtp_source: MtpSource::Disabled,
+            recurrent_rollback_tokens: 0,
+            metrics_otlp_grpc: None,
+            trace: crate::telemetry::TraceOptions::default(),
+            telemetry_queue_capacity: 0,
+            telemetry_level: TelemetryLevel::Off,
+            session_lifecycle_observer: None,
+            receipts: None,
+            local_stream_mode: LocalStreamMode::Legacy,
+        }
+    }
+
+    #[doc(hidden)]
+    #[must_use]
+    pub fn with_local_stream_mode(mut self, mode: LocalStreamMode) -> Self {
+        self.local_stream_mode = mode;
+        self
+    }
 }
 
 pub struct SkippyRuntimeHandle {
@@ -473,6 +506,7 @@ struct ServerHandleState {
     split_dflash_context_window: Option<u32>,
     split_dflash_feature_encodings: Vec<String>,
     receipts_backend: Option<String>,
+    local_execution: Option<crate::local_execution::LocalExecutionClock>,
 }
 
 impl EmbeddedServerHandle {
@@ -491,6 +525,10 @@ impl EmbeddedServerHandle {
             split_dflash_context_window: status.split_dflash_context_window,
             split_dflash_feature_encodings: status.split_dflash_feature_encodings.clone(),
             receipts_backend: status.receipts_backend.clone(),
+            local_execution_busy_for: status
+                .local_execution
+                .as_ref()
+                .and_then(crate::local_execution::LocalExecutionClock::busy_for),
         }
     }
 
@@ -586,6 +624,7 @@ pub fn start_inference_router(bind_addr: SocketAddr, router: Router) -> Embedded
         split_dflash_context_window: None,
         split_dflash_feature_encodings: Vec::new(),
         receipts_backend: None,
+        local_execution: None,
     }));
     let (shutdown_tx, shutdown_rx) = oneshot::channel();
     let task_status = status.clone();
@@ -728,6 +767,7 @@ pub fn start_binary_stage_with_sessions(
         split_dflash_context_window: None,
         split_dflash_feature_encodings: Vec::new(),
         receipts_backend: None,
+        local_execution: None,
     }));
     let (shutdown_tx, shutdown_rx) = oneshot::channel();
     let task_status = status.clone();
@@ -741,7 +781,11 @@ pub fn start_binary_stage_with_sessions(
                 async move {
                     let _ = shutdown_rx.await;
                 },
-                move |input, output, split_dflash_attached, receipts_backend| {
+                move |input, output, split_dflash_attached, receipts_backend, local_execution| {
+                    boundary_status
+                        .lock()
+                        .expect("server status lock poisoned")
+                        .local_execution = Some(local_execution);
                     publish_binary_stage_boundaries(
                         &boundary_status,
                         input,
@@ -815,6 +859,7 @@ where
         split_dflash_context_window: None,
         split_dflash_feature_encodings: Vec::new(),
         receipts_backend: None,
+        local_execution: None,
     }));
     let (shutdown_tx, shutdown_rx) = oneshot::channel();
     let task_status = status.clone();
@@ -1039,6 +1084,7 @@ mod tests {
             split_dflash_context_window: None,
             split_dflash_feature_encodings: Vec::new(),
             receipts_backend: None,
+            local_execution: None,
         }));
         let boundary = crate::test_activation::boundary_f32(1024);
 

@@ -163,6 +163,7 @@ fn head_with(logits_ok: Option<bool>, token_ok: bool) -> HeadOutput {
             rounding_flips: None,
             draw: None,
             forced: None,
+            masked: false,
             token_ok,
             pass: false,
         }],
@@ -221,6 +222,27 @@ fn a_head_failure_is_shown_by_the_evidence_when_the_token_is_wrong() {
     assert_eq!(output.outcome, Outcome::Fail);
     assert!(output.failures[0].provable);
     assert!(output.render_text().contains("error over every row"));
+}
+
+#[test]
+fn a_token_the_reasoning_budget_took_out_is_named_as_such() {
+    let mut head = head_with(None, false);
+    let position = &mut head.positions[0];
+    (position.best, position.margin, position.masked) = (3, 4.0, true);
+    head.reasoning = Some(ReasoningOutput {
+        budget: 0,
+        start: "<think>".into(),
+        ends: vec!["</think>".into()],
+        prefill: String::new(),
+        forced: 0,
+    });
+    let text = finished(|o| o.head = Some(Check::Verdict(head))).render_text();
+    assert!(
+        text.contains("position 4: the turn sampled token 3, which the reasoning budget rules out"),
+        "{text}"
+    );
+    // it has the best logit, so the usual line would show nothing wrong
+    assert!(!text.contains("margin"), "{text}");
 }
 
 #[test]

@@ -12,8 +12,10 @@ use crate::{Error, Model, Opaque, RuntimeConfig, SkippyRuntimeEventReporterV1, S
 #[cfg(not(feature = "dynamic-runtime"))]
 use crate::{
     LlamaPerfContextData, LlamaPerfContextFn, SkippyDecodeStepSampledMtpFn,
-    SkippyModelAttachMtpDraftModelFn, SkippySessionExportResidentFullStateFn,
-    SkippySetGpuCommandTimingCallbackFn, SkippySetNativeSpanCallbackFn, SkippySetTraceTagFn,
+    SkippyModelAttachMtpDraftModelFn, SkippyModelLlamaContextFn, SkippyOutputHeadProjectorArgmaxFn,
+    SkippyOutputHeadProjectorCreateFn, SkippyOutputHeadProjectorFreeFn,
+    SkippySessionExportResidentFullStateFn, SkippySetGpuCommandTimingCallbackFn,
+    SkippySetNativeSpanCallbackFn, SkippySetTraceTagFn, SkippyVerifyBatchSampledFn,
 };
 
 #[cfg(not(feature = "dynamic-runtime"))]
@@ -50,9 +52,12 @@ where
     Ok(())
 }
 
-#[derive(Debug)]
+#[derive(Debug, Eq, PartialEq)]
 pub enum NativeRuntimeLoadError {
     Load(String),
+    /// The runtime is compiled for these CPU features, and this machine lacks
+    /// them. Unlike [`Self::Load`], another attempt can't succeed.
+    CpuFeaturesMissing(Vec<&'static str>),
     AlreadyLoaded,
 }
 
@@ -177,6 +182,11 @@ impl std::fmt::Display for NativeRuntimeLoadError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Load(message) => write!(f, "{message}"),
+            Self::CpuFeaturesMissing(missing) => write!(
+                f,
+                "the native runtime is compiled for CPU features this machine lacks: {}",
+                missing.join(", "),
+            ),
             Self::AlreadyLoaded => write!(f, "native runtime library is already loaded"),
         }
     }
@@ -400,6 +410,31 @@ pub fn skippy_decode_step_sampled_mtp_fn() -> Option<SkippyDecodeStepSampledMtpF
 pub fn skippy_session_export_resident_full_state_fn()
 -> Option<SkippySessionExportResidentFullStateFn> {
     Some(static_bindings::skippy_session_export_resident_full_state)
+}
+
+#[cfg(not(feature = "dynamic-runtime"))]
+pub fn skippy_verify_batch_sampled_fn() -> Option<SkippyVerifyBatchSampledFn> {
+    Some(static_bindings::skippy_verify_batch_sampled)
+}
+
+#[cfg(not(feature = "dynamic-runtime"))]
+pub fn skippy_model_llama_context_fn() -> Option<SkippyModelLlamaContextFn> {
+    Some(static_bindings::skippy_model_llama_context)
+}
+
+#[cfg(not(feature = "dynamic-runtime"))]
+pub fn skippy_output_head_projector_create_fn() -> Option<SkippyOutputHeadProjectorCreateFn> {
+    Some(static_bindings::skippy_output_head_projector_create)
+}
+
+#[cfg(not(feature = "dynamic-runtime"))]
+pub fn skippy_output_head_projector_free_fn() -> Option<SkippyOutputHeadProjectorFreeFn> {
+    Some(static_bindings::skippy_output_head_projector_free)
+}
+
+#[cfg(not(feature = "dynamic-runtime"))]
+pub fn skippy_output_head_projector_argmax_fn() -> Option<SkippyOutputHeadProjectorArgmaxFn> {
+    Some(static_bindings::skippy_output_head_projector_argmax)
 }
 
 pub(crate) type SkippyModelOpenWithEventsFn = unsafe extern "C" fn(
