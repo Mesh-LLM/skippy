@@ -502,6 +502,13 @@ impl DFlashDecodeState {
         }
     }
 
+    fn sync_history_capture(&mut self, execution: &LinearProposalExecution) {
+        // Shared verification can reactivate capture even during a drafting pause.
+        if let Some(mode) = execution.capture_after_verify {
+            self.capture_mode_sent = mode;
+        }
+    }
+
     pub(super) fn take_capture_mode_update(&mut self) -> Option<CaptureModeUpdate> {
         let paused = self
             .adaptive
@@ -1251,6 +1258,7 @@ impl StageOpenAiBackend {
             // History has no neural confidence and can run much wider.
             // Record its tokens above, but keep it out of neural calibration.
             if from_history {
+                dflash.sync_history_capture(&execution);
                 if let Some(window) = dflash.history.as_mut() {
                     window.record_verification(state.decoded_tokens, &execution);
                 }
@@ -1892,6 +1900,18 @@ mod tests {
         ));
         assert!(state.take_capture_mode_update().is_none());
 
+        let mut history = execution(1, false, false);
+        history.capture_after_verify = Some(DFlashCaptureState::SuspendedClearDraftKv);
+        state.sync_history_capture(&history);
+        assert!(state.take_capture_mode_update().is_none());
+
+        history.capture_after_verify = Some(DFlashCaptureState::Active);
+        state.sync_history_capture(&history);
+        assert!(matches!(
+            state.take_capture_mode_update(),
+            Some(CaptureModeUpdate::Suspend(_))
+        ));
+
         let pre_probe_step = ADAPTIVE_PROBE_INTERVAL as usize - 1;
         for _ in 1..pre_probe_step {
             assert_eq!(
@@ -2015,6 +2035,7 @@ mod tests {
 
     fn execution(accepted: usize, rejected: bool, reached_stop: bool) -> LinearProposalExecution {
         LinearProposalExecution {
+            capture_after_verify: None,
             decision: NativeMtpVerifyWindowDecision {
                 accepted_proposal_tokens: accepted,
                 commit_count: accepted + 1,

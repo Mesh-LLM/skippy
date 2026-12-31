@@ -17,6 +17,7 @@ use super::{LinearProposalReceipt, QueriedLinearProposal};
 
 /// Internal per-window verify/commit payload produced under `&mut RuntimeState`.
 pub(crate) struct LinearProposalVerifyValue {
+    capture_after_verify: Option<skippy_runtime::DFlashCaptureState>,
     verify_inputs_len: usize,
     predictions: Vec<i32>,
     decision: NativeMtpVerifyWindowDecision,
@@ -32,6 +33,7 @@ pub(crate) struct LinearProposalVerifyValue {
 
 /// A verified, committed, and repaired linear proposal span.
 pub(crate) struct LinearProposalExecution {
+    pub(crate) capture_after_verify: Option<skippy_runtime::DFlashCaptureState>,
     pub(crate) decision: NativeMtpVerifyWindowDecision,
     pub(crate) predictions: Vec<i32>,
     pub(crate) committed_tokens: Vec<i32>,
@@ -288,6 +290,7 @@ fn finish_linear_proposal_verification(
     };
     let own_finish_us = elapsed_us(finish_started);
     Ok(LinearProposalVerifyValue {
+        capture_after_verify: runtime.dflash_capture_mode(&ctx.session_id),
         verify_inputs_len,
         predictions,
         decision,
@@ -514,6 +517,7 @@ impl StageOpenAiBackend {
         let verification_lock_wait_us = millis_to_micros(verification.runtime_lock_wait_ms);
         let verification_lock_hold_us = millis_to_micros(verification.runtime_lock_hold_ms);
         let Some(LinearProposalVerifyValue {
+            capture_after_verify,
             verify_inputs_len,
             predictions,
             decision,
@@ -601,6 +605,7 @@ impl StageOpenAiBackend {
             verification_lock_hold_us.saturating_add(repair.runtime_lock_hold_us);
         let finish_repair_us = own_finish_us.saturating_add(repair.runtime_lock_hold_us);
         Ok(Some(LinearProposalExecution {
+            capture_after_verify,
             decision,
             predictions,
             committed_tokens,
