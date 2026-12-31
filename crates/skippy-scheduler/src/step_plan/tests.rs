@@ -1746,10 +1746,7 @@ fn cache_io_predictions_saturate_on_positive_overflow() {
             Duration::MAX
         );
         assert_eq!(
-            terms.predict_restore(&CacheRestoreShape {
-                bytes,
-                chain_depth: 0,
-            }),
+            terms.predict_restore(&CacheRestoreShape::uniform(bytes, 0)),
             Duration::MAX
         );
     }
@@ -1782,10 +1779,7 @@ fn online_step_cost_learns_cache_io_and_compares_restore_against_prefill() {
         Duration::from_millis(25),
     );
     online.observe_restore(
-        &CacheRestoreShape {
-            bytes: 4_096,
-            chain_depth: 1,
-        },
+        &CacheRestoreShape::uniform(4_096, 1),
         Duration::from_millis(25),
     );
     assert_eq!(online.cache_io(), initial);
@@ -1794,10 +1788,7 @@ fn online_step_cost_learns_cache_io_and_compares_restore_against_prefill() {
     let cap_shape = CacheCaptureShape {
         bytes: 20 * 1_048_576,
     };
-    let rest_shape = CacheRestoreShape {
-        bytes: 10 * 1_048_576,
-        chain_depth: 2,
-    };
+    let rest_shape = CacheRestoreShape::uniform(10 * 1_048_576, 2);
     // True capture rate: (61 - 1) / 20 = 3.0 ms/MiB. True restore rate: (12 - 1 - 2*0.5) / 10 = 1.0 ms/MiB.
     online.observe_capture(&cap_shape, Duration::from_millis(61));
     online.observe_restore(&rest_shape, Duration::from_millis(12));
@@ -1814,14 +1805,8 @@ fn online_step_cost_learns_cache_io_and_compares_restore_against_prefill() {
     assert!((online.cache_io().restore_per_mib_ms() - 1.0).abs() < 1e-6);
 
     let fixed = FixedStepCost::GB10_QWEN35_4B;
-    let fast_restore = CacheRestoreShape {
-        bytes: 8 * 1_048_576,
-        chain_depth: 1,
-    };
-    let slow_restore = CacheRestoreShape {
-        bytes: 2_048 * 1_048_576,
-        chain_depth: 20,
-    };
+    let fast_restore = CacheRestoreShape::uniform(8 * 1_048_576, 1);
+    let slow_restore = CacheRestoreShape::uniform(2_048 * 1_048_576, 20);
     assert!(fixed.restore_beats_prefill(&fast_restore, 512, 512));
     assert!(!fixed.restore_beats_prefill(&slow_restore, 512, 512));
     assert!(!fixed.restore_beats_prefill(&fast_restore, 0, 0));
@@ -2067,6 +2052,390 @@ fn auto_stall_cap_without_decode_rows_stays_at_the_minimum_once_decode_is_observ
     assert!(policy.effective_stall_cap() > DynamicStallConfig::DEFAULT.min_step_cap());
 }
 
+fn import_offer(order: u64, prefix: u64, mib: u64, kv_room_tokens: usize) -> DeviceImportOffer {
+    DeviceImportOffer {
+        order,
+        prefix: PrefixKey(prefix),
+        tokens: n(512),
+        kv_room_tokens,
+        shape: CacheRestoreShape::uniform(mib * 1_048_576, 0),
+    }
+}
+
+fn staging_offer(order: u64, prefix: u64, mib: u64) -> StagingOffer {
+    StagingOffer {
+        order,
+        prefix: PrefixKey(prefix),
+        tokens: n(512),
+        shape: CacheRestoreShape::uniform(mib * 1_048_576, 0),
+    }
+}
+
+#[test]
+fn device_import_respects_stall_cap_bus_contention_and_kv_headroom() {
+    // Slow staging (10 ms/MiB) with fast import (1 ms/MiB): device import uses predict_import.
+    let cost = FixedStepCost::linear(StepCostTerms::GB10_QWEN35_4B, Ubatch::DEFAULT)
+        .with_cache_io(CacheIoCostTerms::with_restore_split(1.0, 0.25, 10.0, 1.0, 0.5).unwrap());
+    let gens = generating(2, 256);
+
+    // Duplicate order validation on staging and import slices.
+    let dup_imports = [import_offer(1, 10, 4, 256), import_offer(1, 11, 4, 256)];
+    assert_eq!(
+        StepView::new_with_transfers(&gens, &[], &[], &[], &dup_imports, &[], limits())
+            .unwrap_err(),
+        ViewError::ImportOrderTwice
+    );
+    let dup_stagings = [staging_offer(2, 10, 4), staging_offer(2, 11, 4)];
+    assert_eq!(
+        StepView::new_with_transfers(&gens, &[], &[], &dup_stagings, &[], &[], limits())
+            .unwrap_err(),
+        ViewError::StagingOrderTwice
+    );
+
+    // KV pool headroom enforcement at both StepPlan and policy level.
+    let tight_limits = StepLimits {
+        pool_room_tokens: Some(300),
+        ..limits()
+    };
+    let offers = [
+        import_offer(1, 10, 10, 512), // exceeds pool_room_tokens (KvHeadroom)
+        import_offer(2, 11, 10, 200), // fits (10 ms <= 25 ms cap)
+        import_offer(3, 12, 40, 200), // exceeds 25 ms stall cap (StallCap)
+        import_offer(4, 13, 10, 200), // admissible, held for StepFull
+    ];
+    let view =
+        StepView::new_with_transfers(&gens, &[], &[], &[], &offers, &[], tight_limits).unwrap();
+    assert_eq!(
+        StepPlan::import(&view, vec![PlannedImport { import: 0 }], Vec::new()).unwrap_err(),
+        PlanError::ImportOverPoolRoom
+    );
+
+    let mut policy = SetupAwarePartition::new(PartitionParams {
+        stall_cap: StallCap::Fixed(NonZeroU32::new(25).unwrap()),
+        ..PartitionParams::shortest_first()
+    });
+    let decision = policy.plan(&view, &cost).unwrap();
+    assert_eq!(decision.class, StepClass::CacheImport);
+    assert_eq!(decision.plan.imports(), &[PlannedImport { import: 1 }]);
+    assert_eq!(
+        decision.plan.held_imports(),
+        &[
+            ImportHeld {
+                import: 0,
+                reason: TransferHoldReason::KvHeadroom,
+            },
+            ImportHeld {
+                import: 2,
+                reason: TransferHoldReason::StallCap,
+            },
+            ImportHeld {
+                import: 3,
+                reason: TransferHoldReason::StepFull,
+            },
+        ]
+    );
+
+    // Active UMA bus transfer (20 MiB = 20 ms contention) pushes a 10 ms import past the 25 ms cap.
+    let mut fresh = SetupAwarePartition::new(PartitionParams {
+        stall_cap: StallCap::Fixed(NonZeroU32::new(25).unwrap()),
+        ..PartitionParams::shortest_first()
+    });
+    let active = [ActiveBusTransfer {
+        bytes_remaining: NonZeroU64::new(20 * 1_048_576).unwrap(),
+        direction: TransferDirection::HostToDevice,
+        prefix: Some(PrefixKey(99)),
+    }];
+    let single = [import_offer(1, 11, 10, 200)];
+    let contended =
+        StepView::new_with_transfers(&gens, &[], &[], &[], &single, &active, tight_limits).unwrap();
+    let fallback_decode = fresh.plan(&contended, &cost).unwrap();
+    assert_eq!(fallback_decode.class, StepClass::DecodeOnly);
+}
+
+#[test]
+fn staging_offers_coalesce_siblings_and_enforce_concurrency_cap() {
+    let cost = FixedStepCost::GB10_QWEN35_4B;
+    let gens = generating(1, 256);
+    let active = [ActiveBusTransfer {
+        bytes_remaining: NonZeroU64::new(8 * 1_048_576).unwrap(),
+        direction: TransferDirection::L3ToHost,
+        prefix: Some(PrefixKey(100)),
+    }];
+    let stagings = [
+        staging_offer(1, 100, 8), // coalesced with active L3ToHost transfer
+        staging_offer(2, 200, 8), // admitted (slot 2 of 2)
+        staging_offer(3, 200, 8), // coalesced with offer 2
+        staging_offer(4, 300, 8), // exceeds max_concurrent_stagings = 2
+    ];
+    let view =
+        StepView::new_with_transfers(&gens, &[], &[], &stagings, &[], &active, limits()).unwrap();
+    let mut policy = SetupAwarePartition::new(PartitionParams::shortest_first())
+        .with_max_concurrent_stagings(n(2));
+    let decision = policy.plan(&view, &cost).unwrap();
+    assert_eq!(decision.class, StepClass::DecodeOnly);
+    assert_eq!(decision.plan.stagings(), &[PlannedStaging { staging: 1 }]);
+    assert_eq!(
+        decision.plan.held_stagings(),
+        &[
+            StagingHeld {
+                staging: 0,
+                reason: TransferHoldReason::Coalesced,
+            },
+            StagingHeld {
+                staging: 2,
+                reason: TransferHoldReason::Coalesced,
+            },
+            StagingHeld {
+                staging: 3,
+                reason: TransferHoldReason::BusContention,
+            },
+        ]
+    );
+}
+
+#[test]
+fn cache_capture_policy_admits_imports_and_respects_back_to_back_stall_guard() {
+    let cost = FixedStepCost::linear(StepCostTerms::GB10_QWEN35_4B, Ubatch::DEFAULT)
+        .with_cache_io(CacheIoCostTerms::with_restore_split(1.0, 0.25, 2.0, 1.0, 0.5).unwrap());
+    let gens = generating(2, 256);
+    let offers = [import_offer(1, 42, 10, 256)];
+    let view = StepView::new_with_transfers(&gens, &[], &[], &[], &offers, &[], limits()).unwrap();
+    let mut policy = CacheCapturePolicy::new(StallCap::Fixed(NonZeroU32::new(25).unwrap()));
+
+    let first = policy.plan_import(&view, &cost).unwrap().unwrap();
+    assert_eq!(first.class, StepClass::CacheImport);
+    assert!(policy.last_step_stalled_decode());
+
+    // Back-to-back import is suppressed until a compute step runs without stalling decode.
+    assert!(policy.plan_import(&view, &cost).unwrap().is_none());
+    policy.note_compute_step(false);
+    let second = policy.plan_import(&view, &cost).unwrap().unwrap();
+    assert_eq!(second.class, StepClass::CacheImport);
+}
+
+#[test]
+fn held_staging_offer_does_not_coalesce_later_siblings() {
+    let gens = generating(1, 256);
+    let active = [ActiveBusTransfer {
+        bytes_remaining: NonZeroU64::new(8 * 1_048_576).unwrap(),
+        direction: TransferDirection::L3ToHost,
+        prefix: None,
+    }];
+    let stagings = [staging_offer(1, 777, 8), staging_offer(2, 777, 8)];
+    let view =
+        StepView::new_with_transfers(&gens, &[], &[], &stagings, &[], &active, limits()).unwrap();
+    let (admitted, held) = plan_staging_offers(&view, n(1));
+    assert!(admitted.is_empty());
+    assert_eq!(
+        held,
+        vec![
+            StagingHeld {
+                staging: 0,
+                reason: TransferHoldReason::BusContention,
+            },
+            StagingHeld {
+                staging: 1,
+                reason: TransferHoldReason::BusContention,
+            },
+        ]
+    );
+}
+
+#[test]
+fn l3_to_host_transfers_do_not_starve_device_imports() {
+    let cost = FixedStepCost::linear(StepCostTerms::GB10_QWEN35_4B, Ubatch::DEFAULT)
+        .with_cache_io(CacheIoCostTerms::with_restore_split(1.0, 0.25, 10.0, 1.0, 0.5).unwrap());
+    let gens = generating(2, 256);
+    let active = [ActiveBusTransfer {
+        bytes_remaining: NonZeroU64::new(1 << 30).unwrap(),
+        direction: TransferDirection::L3ToHost,
+        prefix: None,
+    }; 4];
+    let offers = [import_offer(1, 42, 1, 200)];
+    let view =
+        StepView::new_with_transfers(&gens, &[], &[], &[], &offers, &active, limits()).unwrap();
+    assert_eq!(view.active_bus_bytes(), 4 << 30);
+    assert_eq!(view.active_device_bus_bytes(), 0);
+
+    let mut policy = SetupAwarePartition::new(PartitionParams {
+        stall_cap: StallCap::Fixed(NonZeroU32::new(25).unwrap()),
+        ..PartitionParams::shortest_first()
+    });
+    let decision = policy.plan(&view, &cost).unwrap();
+    assert_eq!(decision.class, StepClass::CacheImport);
+    assert_eq!(decision.plan.imports(), &[PlannedImport { import: 0 }]);
+}
+
+#[test]
+fn staging_only_idle_view_plans_cache_staging_step() {
+    let cost = FixedStepCost::GB10_QWEN35_4B;
+    let stagings = [staging_offer(1, 500, 8)];
+    let view = StepView::new_with_transfers(&[], &[], &[], &stagings, &[], &[], limits()).unwrap();
+    assert_eq!(
+        StepPlan::staging(&view, Vec::new(), Vec::new()).unwrap_err(),
+        PlanError::Empty
+    );
+
+    let mut policy = SetupAwarePartition::new(PartitionParams::shortest_first());
+    let decision = policy.plan(&view, &cost).unwrap();
+    assert_eq!(decision.class, StepClass::CacheStaging);
+    assert_eq!(decision.class.as_str(), "cache_staging");
+    assert_eq!(
+        StepClass::of(&view, &decision.plan),
+        StepClass::CacheStaging
+    );
+    assert_eq!(decision.predicted, Duration::ZERO);
+    assert_eq!(decision.predicted_stall, Duration::ZERO);
+    assert!(!decision.shrunk);
+    assert_eq!(decision.plan.stagings(), &[PlannedStaging { staging: 0 }]);
+    assert!(decision.plan.held_stagings().is_empty());
+}
+
+#[test]
+fn staging_only_view_with_all_offers_held_plans_cache_staging_step() {
+    let cost = FixedStepCost::GB10_QWEN35_4B;
+    let stagings = [staging_offer(1, 500, 8)];
+    let active = [ActiveBusTransfer {
+        bytes_remaining: NonZeroU64::new(8 * 1_048_576).unwrap(),
+        direction: TransferDirection::L3ToHost,
+        prefix: None,
+    }];
+    let view =
+        StepView::new_with_transfers(&[], &[], &[], &stagings, &[], &active, limits()).unwrap();
+
+    let mut policy = SetupAwarePartition::new(PartitionParams::shortest_first())
+        .with_max_concurrent_stagings(n(1));
+    let decision = policy.plan(&view, &cost).unwrap();
+    assert_eq!(decision.class, StepClass::CacheStaging);
+    assert_eq!(
+        StepClass::of(&view, &decision.plan),
+        StepClass::CacheStaging
+    );
+    assert!(decision.plan.stagings().is_empty());
+    assert_eq!(
+        decision.plan.held_stagings(),
+        &[StagingHeld {
+            staging: 0,
+            reason: TransferHoldReason::BusContention,
+        }]
+    );
+}
+
+#[test]
+fn off_primary_cycling_without_verify_eta_falls_back_to_stall_cap_and_none_preserves_cap() {
+    let cost = FixedStepCost::linear(StepCostTerms::GB10_QWEN35_4B, Ubatch::DEFAULT)
+        .with_cache_io(CacheIoCostTerms::with_restore_split(1.0, 0.25, 10.0, 1.0, 0.5).unwrap());
+    let engine = EngineFacts {
+        off_primary_cycling: true,
+        next_verify_wave_eta: None,
+        ..EngineFacts::default()
+    };
+    let fitting = [import_offer(1, 10, 10, 128)];
+    let fitting_view = StepView::new_with_transfers(&[], &[], &[], &[], &fitting, &[], limits())
+        .unwrap()
+        .with_engine(engine);
+    let mut policy = SetupAwarePartition::new(PartitionParams {
+        stall_cap: StallCap::Fixed(NonZeroU32::new(25).unwrap()),
+        ..PartitionParams::shortest_first()
+    });
+    let decision = policy.plan(&fitting_view, &cost).unwrap();
+    assert_eq!(decision.class, StepClass::CacheImport);
+    assert_eq!(decision.plan.imports(), &[PlannedImport { import: 0 }]);
+
+    let gens = generating(1, 4_096);
+    let oversized = [import_offer(1, 11, 10_000, 128)];
+    let oversized_view =
+        StepView::new_with_transfers(&gens, &[], &[], &[], &oversized, &[], limits()).unwrap();
+    let dynamic_cap = StallCap::Auto(
+        DynamicStallConfig::new(20.0, Duration::from_millis(5), Duration::from_millis(750))
+            .unwrap(),
+    );
+    let mut capture_policy = CacheCapturePolicy::new(dynamic_cap);
+    let initial_cap = capture_policy.effective_stall_cap();
+    assert_eq!(initial_cap, Duration::from_millis(5));
+    assert!(
+        capture_policy
+            .plan_import(&oversized_view, &cost)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(capture_policy.effective_stall_cap(), initial_cap);
+    let small = [import_offer(2, 12, 1, 128)];
+    let small_view =
+        StepView::new_with_transfers(&gens, &[], &[], &[], &small, &[], limits()).unwrap();
+    assert!(
+        capture_policy
+            .plan_import(&small_view, &cost)
+            .unwrap()
+            .is_some()
+    );
+    assert!(capture_policy.effective_stall_cap() > initial_cap);
+}
+
+#[test]
+fn bus_topology_separates_full_duplex_pcie_from_unified_memory_contention() {
+    let cost = FixedStepCost::linear(StepCostTerms::GB10_QWEN35_4B, Ubatch::DEFAULT).with_cache_io(
+        CacheIoCostTerms::with_restore_split(1.0, 1.0, 1.0, 1.0, 0.5)
+            .unwrap()
+            .with_import_fixed_ms(0.25)
+            .unwrap(),
+    );
+    let gens = generating(1, 256);
+    let d2h_active = [ActiveBusTransfer {
+        bytes_remaining: NonZeroU64::new(32 * 1_048_576).unwrap(),
+        direction: TransferDirection::DeviceToHost,
+        prefix: None,
+    }];
+    let imports = [import_offer(1, 50, 4, 128)];
+    let mut policy = SetupAwarePartition::new(PartitionParams {
+        stall_cap: StallCap::Fixed(NonZeroU32::new(10).unwrap()),
+        ..PartitionParams::shortest_first()
+    });
+
+    // UnifiedMemory: 32 MiB D2H contends with 4 MiB H2D -> held behind decode.
+    let uma_view =
+        StepView::new_with_transfers(&gens, &[], &[], &[], &imports, &d2h_active, limits())
+            .unwrap()
+            .with_bus_topology(BusTopology::UnifiedMemory);
+    assert_eq!(uma_view.contending_import_bytes(), 32 * 1_048_576);
+    assert_eq!(
+        policy.plan(&uma_view, &cost).unwrap().class,
+        StepClass::DecodeOnly
+    );
+
+    // DiscretePcie: full-duplex D2H does not serialize H2D -> import admitted.
+    let pcie_view = uma_view.with_bus_topology(BusTopology::DiscretePcie);
+    assert_eq!(pcie_view.contending_import_bytes(), 0);
+    assert_eq!(
+        policy.plan(&pcie_view, &cost).unwrap().class,
+        StepClass::CacheImport
+    );
+}
+
+#[test]
+fn idle_view_with_all_held_imports_returns_held_import_plan_instead_of_empty() {
+    let cost = FixedStepCost::GB10_QWEN35_4B;
+    let imports = [import_offer(1, 90, 4, 512)];
+    let tight_limits = StepLimits {
+        pool_room_tokens: Some(64),
+        ..limits()
+    };
+    let view =
+        StepView::new_with_transfers(&[], &[], &[], &[], &imports, &[], tight_limits).unwrap();
+    let mut policy = SetupAwarePartition::new(PartitionParams::shortest_first());
+    let decision = policy.plan(&view, &cost).unwrap();
+    assert_eq!(decision.class, StepClass::CacheImport);
+    assert_eq!(StepClass::of(&view, &decision.plan), StepClass::CacheImport);
+    assert!(decision.plan.imports().is_empty());
+    assert_eq!(
+        decision.plan.held_imports(),
+        &[ImportHeld {
+            import: 0,
+            reason: TransferHoldReason::KvHeadroom,
+        }]
+    );
+}
+
 #[test]
 fn cache_capture_policy_held_plan_does_not_mutate_effective_stall_cap() {
     let mut online = OnlineStepCost::seeded(StepCostTerms::GB10_QWEN35_4B, Ubatch::DEFAULT);
@@ -2092,4 +2461,150 @@ fn cache_capture_policy_held_plan_does_not_mutate_effective_stall_cap() {
     let admitted_cap = policy.effective_stall_cap();
     assert_ne!(admitted_cap, initial_cap);
     assert!(policy.last_step_stalled_decode());
+}
+
+#[test]
+fn verify_window_observe_clears_stalled_decode_for_import_alternation() {
+    let cost = FixedStepCost::linear(StepCostTerms::GB10_QWEN35_4B, Ubatch::DEFAULT)
+        .with_cache_io(CacheIoCostTerms::with_restore_split(1.0, 0.25, 2.0, 1.0, 0.5).unwrap());
+    let gens = generating(2, 256);
+    let imports = [import_offer(1, 42, 4, 256)];
+    let view = StepView::new_with_transfers(&gens, &[], &[], &[], &imports, &[], limits()).unwrap();
+    let mut policy = SetupAwarePartition::new(PartitionParams {
+        stall_cap: StallCap::Fixed(NonZeroU32::new(25).unwrap()),
+        ..PartitionParams::shortest_first()
+    });
+
+    let first = policy.plan(&view, &cost).unwrap();
+    assert_eq!(first.class, StepClass::CacheImport);
+
+    let second = policy.plan(&view, &cost).unwrap();
+    assert_eq!(second.class, StepClass::DecodeOnly);
+
+    let verify_only = StepShape::decode_only(0, 256).with_verify(2, 8);
+    assert_eq!(verify_only.decode_rows, 0);
+    assert_eq!(verify_only.total_generation_rows(), 8);
+    policy.observe(&verify_only, Duration::from_millis(6));
+
+    let third = policy.plan(&view, &cost).unwrap();
+    assert_eq!(third.class, StepClass::CacheImport);
+}
+
+#[test]
+fn idle_view_with_held_imports_and_stagings_preserves_held_imports_and_attaches_stagings() {
+    let cost = FixedStepCost::GB10_QWEN35_4B;
+    let imports = [import_offer(1, 90, 4, 512)];
+    let stagings = [staging_offer(2, 91, 8)];
+    let tight_limits = StepLimits {
+        pool_room_tokens: Some(64),
+        ..limits()
+    };
+    let view = StepView::new_with_transfers(&[], &[], &[], &stagings, &imports, &[], tight_limits)
+        .unwrap();
+    let mut policy = SetupAwarePartition::new(PartitionParams::shortest_first());
+    let decision = policy.plan(&view, &cost).unwrap();
+    assert_eq!(decision.class, StepClass::CacheImport);
+    assert_eq!(StepClass::of(&view, &decision.plan), StepClass::CacheImport);
+    assert!(decision.plan.imports().is_empty());
+    assert_eq!(
+        decision.plan.held_imports(),
+        &[ImportHeld {
+            import: 0,
+            reason: TransferHoldReason::KvHeadroom,
+        }]
+    );
+    assert_eq!(decision.plan.stagings(), &[PlannedStaging { staging: 0 }]);
+    assert!(decision.plan.held_stagings().is_empty());
+}
+
+#[test]
+fn step_plan_import_overflow_and_empty_with_stagings_are_rejected() {
+    let imports = [
+        import_offer(1, 10, 4, usize::MAX),
+        import_offer(2, 11, 4, 1),
+    ];
+    let stagings = [staging_offer(3, 12, 4)];
+    let view =
+        StepView::new_with_transfers(&[], &[], &[], &stagings, &imports, &[], limits()).unwrap();
+    assert_eq!(
+        StepPlan::import(
+            &view,
+            vec![PlannedImport { import: 0 }, PlannedImport { import: 1 }],
+            Vec::new(),
+        )
+        .unwrap_err(),
+        PlanError::ImportOverPoolRoom
+    );
+
+    let staging_plan =
+        StepPlan::staging(&view, vec![PlannedStaging { staging: 0 }], Vec::new()).unwrap();
+    assert_eq!(
+        staging_plan
+            .with_stagings(&view, Vec::new(), Vec::new())
+            .unwrap_err(),
+        PlanError::Empty
+    );
+}
+
+#[test]
+fn unfit_offered_prompt_falls_back_to_eligible_staging_read() {
+    let mut waiting = [prompt(1, 4096, 4096)];
+    waiting[0].offer = Some(ChunkOffer::whole(n(4096)));
+    let stagings = [staging_offer(2, 10, 4)];
+    let mut lim = limits();
+    lim.pool_room_tokens = Some(128);
+    let view = StepView::new_with_transfers(&[], &waiting, &[], &stagings, &[], &[], lim).unwrap();
+    let mut policy = SetupAwarePartition::new(PartitionParams::shortest_first());
+    let cost = FixedStepCost::GB10_QWEN35_4B;
+    let decision = policy
+        .plan(&view, &cost)
+        .expect("unfit prompt must not block eligible staging read");
+    assert_eq!(decision.class, StepClass::CacheStaging);
+    assert_eq!(decision.plan.stagings(), &[PlannedStaging { staging: 0 }]);
+}
+
+#[test]
+fn shorter_identity_candidate_prices_against_request_wide_prompt_length() {
+    let base_cost = FixedStepCost::GB10_QWEN35_4B;
+    let marginal_saved = base_cost.saved_prefill_duration(4000, 3900, 4000);
+    let whole_step_saved = base_cost.saved_prefill_duration(100, 0, 4000);
+    assert!(
+        whole_step_saved > marginal_saved + Duration::from_millis(2),
+        "test requires fixed-overhead gap between whole-step ({whole_step_saved:?}) and marginal ({marginal_saved:?}) savings"
+    );
+    let midpoint_ms = (marginal_saved.as_secs_f64() + whole_step_saved.as_secs_f64()) * 500.0;
+    let io = CacheIoCostTerms::new(midpoint_ms, 0.0, 0.0, 0.0).unwrap();
+    let cost = base_cost.with_cache_io(io);
+    let candidates = [
+        RestoreCandidateView {
+            index: 0,
+            prompt_tokens: 4000,
+            radix_tokens: 0,
+            resident_tokens: 0,
+            durable: None,
+        },
+        RestoreCandidateView {
+            index: 1,
+            prompt_tokens: 100,
+            radix_tokens: 0,
+            resident_tokens: 0,
+            durable: Some(DurableCandidate {
+                token_count: n(100),
+                shape: CacheRestoreShape::uniform(1 << 20, 0),
+            }),
+        },
+    ];
+    let plan = plan_restore_candidates(
+        &candidates,
+        RestorePolicy::LocalExtend {
+            stride_tokens: n(64),
+        },
+        RestorePricingPhase::PreStage,
+        4000,
+        &cost,
+    );
+    assert_eq!(
+        plan.primary, None,
+        "restore priced above marginal savings must not be admitted by crediting fixed launch overhead"
+    );
 }

@@ -1580,6 +1580,7 @@ mod restore_gate_tests {
     /// state, written as one delta of a shorter record.
     const TYPICAL_RESTORE: CacheRestoreShape = CacheRestoreShape {
         bytes: 20 << 20,
+        staging_bytes: 20 << 20,
         chain_depth: 1,
     };
 

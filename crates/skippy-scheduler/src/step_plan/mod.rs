@@ -9,6 +9,7 @@
 mod cost;
 mod partition;
 mod plan;
+mod restore;
 mod sources;
 mod view;
 
@@ -21,17 +22,25 @@ pub use cost::{
 };
 pub use partition::{
     CacheCapturePolicy, DynamicStallConfig, Exchange, FinishOrder, MaxHold, OutputBoundHint,
-    PLANNED_PROMPTS, PartitionParams, SetupAwarePartition, StallCap,
+    PLANNED_PROMPTS, PartitionParams, SetupAwarePartition, StallCap, StepImportOutcome,
+    plan_staging_offers,
 };
 pub use plan::{
-    CaptureHeld, DecodeRows, Held, HoldReason, PlanError, PlannedCapture, PlannedChunk, StepClass,
-    StepDecision, StepPlan,
+    CaptureHeld, DecodeRows, Held, HoldReason, ImportHeld, PlanError, PlannedCapture, PlannedChunk,
+    PlannedImport, PlannedStaging, StagingHeld, StepClass, StepDecision, StepPlan,
+    TransferHoldReason,
+};
+pub use restore::{
+    DurableCandidate, DurableProbePlan, FallbackCandidate, RestoreCandidatePlan,
+    RestoreCandidateView, RestoreChoice, RestorePolicy, RestorePricingPhase, StagingOutcome,
+    plan_durable_probes, plan_durable_probes_with_min_tokens, plan_restore_candidates,
 };
 pub use sources::{HostMetrics, HostSample, NoHostMetrics, PublishedTerms, SharedCostTerms};
 pub use view::{
-    CacheCaptureKind, CacheCaptureOffer, CacheCaptureUrgency, CaptureMode, ChunkGrid, ChunkOffer,
-    CohortAlignGroup, EngineFacts, GeneratingRequest, GenerationMode, MinChunk, OfferBelowFloor,
-    PrefixKey, PrefixReuse, Share, StepLimits, StepMixing, StepTokens, StepView,
+    ActiveBusTransfer, BusTopology, CacheCaptureKind, CacheCaptureOffer, CacheCaptureUrgency,
+    CaptureMode, ChunkGrid, ChunkOffer, CohortAlignGroup, DeviceImportOffer, EngineFacts,
+    GeneratingRequest, GenerationMode, MinChunk, OfferBelowFloor, PrefixKey, PrefixReuse, Share,
+    StagingOffer, StepLimits, StepMixing, StepTokens, StepView, TransferDirection,
     VerifyBatchCapability, VerifyWidthCapacity, VerifyWindow, ViewError, WaitingPrompt,
 };
 
