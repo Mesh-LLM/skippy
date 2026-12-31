@@ -72,15 +72,15 @@ pub use draft::{
     AttachedDFlashProposer, DraftBatchOutput, DraftBatchRequest, DraftKind, DraftProposal,
     DraftProposer,
 };
-pub use error::NativeError;
 pub(crate) use error::ensure_ok;
+pub use error::{KvArchiveCodecKind, KvArchiveDecodeError, NativeError};
 pub use gguf_writer::{
     ModelInfo, write_gguf_from_parts, write_gguf_from_parts_consuming,
     write_gguf_metadata_from_parts,
 };
 pub use kv_pages::{
     CheckpointParts, decode_cachegen_kv_page, decode_turboquant_kv_page, encode_cachegen_kv_page,
-    encode_turboquant_kv_page,
+    encode_turboquant_kv_page, validate_turboquant_kv_page,
 };
 pub use laya::{LayaMemory, LayaModel, LayaModelInfo};
 pub use logging::{
