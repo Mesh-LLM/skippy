@@ -115,6 +115,7 @@ pub struct RuntimeState {
     prefix_captures: VecDeque<resident_prefix::PrefixCaptureJob>,
     /// The next capture's place in the order captures were offered.
     prefix_capture_order: u64,
+    prefix_capture_epoch: u64,
     /// Restores finished since the step planner last read their timings.
     restore_samples: VecDeque<resident_prefix::RestoreSample>,
     #[cfg(test)]
@@ -380,6 +381,7 @@ impl RuntimeState {
             receipts: None,
             prefix_captures: VecDeque::new(),
             prefix_capture_order: 0,
+            prefix_capture_epoch: 0,
             restore_samples: VecDeque::new(),
             session_resident_prefixes: BTreeMap::new(),
             session_lifecycle_observer: None,
@@ -559,6 +561,7 @@ fn runtime_from_loaded_model(
         receipts: None,
         prefix_captures: VecDeque::new(),
         prefix_capture_order: 0,
+        prefix_capture_epoch: 0,
         restore_samples: VecDeque::new(),
         session_resident_prefixes: BTreeMap::new(),
         session_lifecycle_observer,
