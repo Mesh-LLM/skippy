@@ -186,8 +186,8 @@ impl KvStageIntegration {
         bytes: u64,
         tokens: u64,
     ) -> anyhow::Result<SnapshotReservation> {
-        // Export, contiguous admission wire and newly interned L2 segments
-        // can all be live until the write-through transaction completes.
+        // Keep the conservative restore bound. Splitting off the recurrent
+        // tail can overlap the original allocation and the new L2 segments.
         reserve_copies(&RESERVED_BYTES, bytes, 3, None, current_host_memory).map_err(|skip| {
             self.skip_for_headroom(skip, bytes, tokens);
             anyhow::anyhow!("insufficient host memory for branch transfer")

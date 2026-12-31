@@ -1644,6 +1644,14 @@ impl HandoffSegmentStore {
                 self.append_packed(&packed_requests, &mut payload, payload_hasher.as_mut())?;
                 packed_requests.clear();
                 let bytes = self.read_segment(&segment.digest)?;
+                // Each digest must identify its declared range, even if two
+                // loose segments have compensating errors in their lengths.
+                if bytes.len() as u64 != segment.bytes {
+                    return Err(L3RestoreInvalidation::corrupt(anyhow::anyhow!(
+                        "segment {} length does not match manifest",
+                        segment.index
+                    )));
+                }
                 if let Some(hasher) = payload_hasher.as_mut() {
                     hasher.update(&bytes);
                 }

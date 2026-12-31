@@ -312,8 +312,7 @@ impl ResidentLane {
             desc: page.desc,
             payload: ExactStatePayload::kv_recurrent(page.payload, recurrent),
         };
-        let image = BranchImage::save(disk, tokens.clone(), &staged)?;
-        let _ = image.mirror(&self.host, &staged.payload);
+        let image = BranchImage::save(disk, tokens.clone(), &staged, &self.host)?;
         self.release_sequence(sequence)?;
         self.slots[index].state = Backing::Stored(image.clone());
         Ok(image)

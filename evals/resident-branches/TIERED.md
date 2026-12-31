@@ -92,3 +92,54 @@ xychart-beta
     y-axis "Decimal MB" 0 --> 350
     bar [329.09, 213.22, 213.47]
 ```
+
+## Verified L2 admission for private branches
+
+The baseline at `7919ba32` built a second wire buffer and repeated the same whole-image and per-segment BLAKE3 passes when filling L2 from L3. The candidate admits the verified immutable slices through the ordinary L2 pool transaction. Each disk read still verifies every range and the whole image. Saving takes the durable pin while the commit pin is live, using the computed identity. The packed file layout, disk keys, cache budgets, native code and L1 and L2 hit paths are unchanged.
+
+### Matched timing results
+
+Use the workload and audit commands above, adding `--profile ci-perf` to the Cargo test command for each build. Run baseline, candidate, candidate, baseline on each device. These direct calls bypass server scheduling. The 65,536-token lane holds a 4,096-token prefix with a 164,267,156-byte parent image. Each row includes ten timed switches per build, five in each run. L3 clears the RAM mirror before every sample and leaves the OS file cache warm. The first save has only two observations per build. Times are milliseconds. Negative changes mean lower latency.
+
+| Device | Operation | Baseline medians by run | Candidate medians by run | Baseline pooled | Candidate pooled | Change | Baseline range | Candidate range |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| GB10 CUDA | L1 switch | 1.42, 2.29 | 2.01, 2.33 | 2.02 | 2.18 | +7.8% | 1.37–2.56 | 1.53–3.01 |
+| GB10 CUDA | L2 switch | 51.77, 87.70 | 65.28, 102.87 | 56.71 | 93.77 | +65.3% | 49.83–311.98 | 52.94–275.82 |
+| GB10 CUDA | L3 switch | 440.99, 609.59 | 243.07, 240.60 | 444.39 | 242.46 | -45.4% | 431.66–944.68 | 239.92–301.06 |
+| GB10 CUDA | First save | 1819.62, 2352.53 | 1536.48, 1628.93 | 2086.08 | 1582.71 | -24.1% | 1819.62–2352.53 | 1536.48–1628.93 |
+| M5 Pro 48 GiB Metal | L1 switch | 0.65, 0.66 | 0.65, 0.66 | 0.65 | 0.65 | 0.0% | 0.63–0.90 | 0.62–0.90 |
+| M5 Pro 48 GiB Metal | L2 switch | 10.36, 10.42 | 10.61, 10.36 | 10.40 | 10.52 | +1.2% | 10.20–11.93 | 10.22–12.26 |
+| M5 Pro 48 GiB Metal | L3 switch | 298.63, 298.61 | 175.38, 171.02 | 298.62 | 172.41 | -42.3% | 297.05–301.19 | 169.64–179.77 |
+| M5 Pro 48 GiB Metal | First save | 544.74, 552.51 | 356.99, 352.77 | 548.62 | 354.88 | -35.3% | 544.74–552.51 | 352.77–356.99 |
+
+```mermaid
+flowchart LR
+    A["Same stored branch"] --> B["Baseline · verify L3, rebuild buffer, verify L2"]
+    A --> C["Candidate · verify L3 and admit its slices"]
+    B --> D["Same native import and prediction checks"]
+    C --> D
+```
+
+```mermaid
+xychart-beta
+    title "Median L3 switch · lower is better"
+    x-axis ["CUDA base", "CUDA candidate", "Metal base", "Metal candidate"]
+    y-axis "ms" 0 --> 500
+    bar [444.39, 242.46, 298.62, 172.41]
+```
+
+### Where the time went
+
+A separate optimized GB10 trace of the baseline measured five L3 switches. The median L3 read including integrity checks took 200.32 ms. Preparing a second contiguous buffer and layout took 37.86 ms. Verifying its whole digest took 80.38 ms and verifying its segment digests took 80.81 ms. The median combined avoidable time was 198.95 ms, compared with a pre-change estimate of 180 ms. Reset and native import took 5.52 ms at the median. The five RAM hits took 37.57 ms at the median to reconstruct and validate the components.
+
+One separately instrumented candidate first save on CUDA measured sizing and reservation 0.82 ms, attention export 1287.91 ms, recurrent copy 10.77 ms, persistence and L2 fill 729.71 ms, sequence release 0.22 ms. The original GB10 estimates were 180 ms saved per L3 switch and 260 ms per first save. The measured pooled differences were 202 ms and 503 ms respectively. Baseline first saves alone varied by 533 ms. The small sample and host load limit attribution.
+
+Both devices had disjoint baseline and candidate L3 timing ranges. RAM switches on CUDA had a higher median in both candidate runs and overlapping ranges. The RAM-hit path did not change, but placement, allocation history and other activity on this shared host could affect it. The measurements do not isolate those factors. Metal showed little change for either resident or RAM switches.
+
+### Integrity and limits
+
+GB10 CUDA matched 1,024/1,024 predictions between builds and 1,024/1,024 against the paired direct control. Against uninterrupted execution the candidate matched 990/1,024 positions and 12/32 full sequences. The baseline matched 990/1,024 positions.
+
+M5 Pro 48 GiB Metal matched 1,024/1,024 predictions between builds and 1,024/1,024 against the paired direct control. Against uninterrupted execution the candidate matched 1,002/1,024 positions and 12/32 full sequences. The baseline matched 1,002/1,024 positions.
+
+Every cold restore and fresh attach re-exported the original descriptor, KV and recurrent bytes exactly. Host storage for the pair remained 213,223,720 bytes, with 115,867,648 bytes shared. The uninterrupted comparison still fails. The GB10 shared the host with other GPU work and builds. The CUDA measurement order also had separate diagnostics between the first baseline and first candidate. No samples were excluded. The two runs per build reuse the same synthetic sequence and cannot establish tail latency, independence of samples, speculative decoding behavior or 64K-prefix performance.

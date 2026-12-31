@@ -523,10 +523,6 @@ fn is_valid_digest(digest: &str) -> bool {
     hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-/// One validated layout segment: its claimed digest and the exact verified
-/// slice of the wire it describes.
-type ValidatedSegment<'a> = (&'a str, &'a [u8]);
-
 /// Fully validate a mirror's layout against the verified wire *before* any
 /// pool mutation:
 ///
@@ -538,9 +534,9 @@ type ValidatedSegment<'a> = (&'a str, &'a [u8]);
 /// `SegmentDigestMismatch`): the pool is content-addressed, so a handle's
 /// digest must describe the bytes it serves.
 fn validate_layout<'a>(
-    mirror: &'a ExactStatePayloadMirror,
+    mirror: &ExactStatePayloadMirror,
     wire: &'a [u8],
-) -> Result<Vec<ValidatedSegment<'a>>, L2InsertRefusal> {
+) -> Result<Vec<&'a [u8]>, L2InsertRefusal> {
     let layout = mirror.layout();
     if layout.segments.is_empty() {
         return Err(L2InsertRefusal::MalformedManifest(
@@ -587,7 +583,7 @@ fn validate_layout<'a>(
                 actual,
             });
         }
-        validated.push((digest.as_str(), slice));
+        validated.push(slice);
     }
     if expected_start != layout.total_bytes {
         return Err(L2InsertRefusal::MalformedManifest(format!(
@@ -764,6 +760,43 @@ impl L2Tier {
         // Every segment slice is hashed against its claimed digest before
         // any pool mutation: pool reuse trusts content, not digest text.
         let segments = validate_layout(&mirror, wire)?;
+        self.install(
+            cache_key,
+            token_count,
+            payload_digest,
+            mirror,
+            origin,
+            &segments,
+        )
+    }
+
+    pub(crate) fn admit_branch(
+        &self,
+        key: String,
+        branch: crate::tier::branch::VerifiedMirror<'_>,
+    ) -> Result<Vec<L2Eviction>, L2InsertRefusal> {
+        let manifest = branch.manifest();
+        let mirror = ExactStatePayloadMirror::from_manifest(manifest)?;
+        self.install(
+            key,
+            manifest.token_count,
+            manifest.payload_digest.clone(),
+            mirror,
+            L2Origin::FromL3,
+            branch.slices(),
+        )
+    }
+
+    fn install(
+        &self,
+        cache_key: String,
+        token_count: u64,
+        payload_digest: String,
+        mirror: ExactStatePayloadMirror,
+        origin: L2Origin,
+        segments: &[&[u8]],
+    ) -> Result<Vec<L2Eviction>, L2InsertRefusal> {
+        let payload_bytes = mirror.byte_len();
 
         let mut inner = self.inner.lock().expect("L2 map lock poisoned");
         // Distinct-byte charge: segments the pool already holds with
@@ -776,7 +809,8 @@ impl L2Tier {
         let mut new_segments: Vec<(String, SegmentHandle)> = Vec::new();
         let mut new_bytes = 0u64;
         let mut shared_bytes = 0u64;
-        for &(digest, slice) in segments.iter() {
+        for ((digest, _), &slice) in mirror.layout().segments.iter().zip(segments) {
+            let digest = digest.as_str();
             if new_segments.iter().any(|(d, _)| d == digest) {
                 // Within-admission duplicate digest: the validation pass
                 // already proved both slices have identical content, so

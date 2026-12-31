@@ -2,8 +2,8 @@
 //! Its exact disk manifest is pinned even when the L2 mirror is evicted.
 use super::*;
 use skippy_cache::{
-    ExactStatePayload, ExactStatePayloadMirror, L2Origin, L2Tier, L3Location, L3Tier, ManifestPin,
-    PayloadGeometry,
+    ExactStatePayload, L2Tier, L3Location, L3Tier, ManifestPin, PayloadGeometry,
+    tier::branch::BranchGeometry,
 };
 use skippy_runtime::{KvPageComponentRole, RuntimeKvPageDesc};
 
@@ -48,45 +48,24 @@ impl BranchImage {
             && source.model_identity() == disk.model_identity()
     }
 
-    pub(super) fn save(disk: Arc<L3Tier>, tokens: Arc<[i32]>, staged: &Staged) -> Result<Self> {
+    pub(super) fn save(
+        disk: Arc<L3Tier>,
+        tokens: Arc<[i32]>,
+        staged: &Staged,
+        host: &L2Tier,
+    ) -> Result<Self> {
         let namespace = format!("branch/{}", uuid::Uuid::new_v4());
         let desc = serde_json::to_string(&staged.desc)?;
         let size = staged.payload.byte_len();
         use super::super::config::kv_page_geometry;
-        let kv = staged.payload.kv_bytes()?.context("missing branch KV")?;
-        let recurrent = staged.payload.recurrent_state_bytes()?;
-        let digest = blake3::Hasher::new()
-            .update(&kv)
-            .update(&recurrent)
-            .finalize()
-            .to_hex()
-            .to_string();
-        // Pin before the commit so a concurrent prune cannot reclaim the
-        // just-published record between spill and acquisition.
-        let pin = disk.pin_manifest(digest.clone());
-        let key = if let Some(parts) = components(&staged.desc) {
-            disk.spill_composite(&namespace, &tokens, &staged.payload, desc.clone(), &parts)?
-        } else {
-            let geometry = kv_page_geometry(&staged.desc, size);
-            disk.spill(
-                &namespace,
-                &tokens,
-                &staged.payload,
-                Some(desc.clone()),
-                geometry.as_ref(),
-            )?
+        let parts = components(&staged.desc);
+        let page = kv_page_geometry(&staged.desc, size);
+        let layout = match &parts {
+            Some(parts) => BranchGeometry::Composite(parts),
+            None => BranchGeometry::Page(page.as_ref()),
         };
-        let location = disk
-            .locate_longest_at_least(&namespace, &tokens, 1, tokens.len() as u64)?
-            .context("missing branch manifest")?;
-        ensure!(
-            key == digest
-                && location.manifest_key == digest
-                && location.token_count == tokens.len() as u64
-                && location.kv_archive.is_none()
-                && location.kv_desc_json.as_ref() == Some(&desc),
-            "incompatible branch manifest"
-        );
+        let (location, pin) =
+            disk.spill_branch(&namespace, &tokens, &staged.payload, desc, layout, host)?;
         Ok(Self(Arc::new(Image {
             _pin: pin,
             disk,
@@ -95,31 +74,6 @@ impl BranchImage {
             desc: staged.desc.clone(),
             size,
         })))
-    }
-
-    pub(super) fn mirror(&self, host: &L2Tier, payload: &ExactStatePayload) -> Result<()> {
-        let image = &self.0;
-        ensure!(
-            host.budget_bytes() >= image.size,
-            "branch exceeds host tier budget"
-        );
-        let key = &image.location.manifest_key;
-        let manifest = image.disk.store().load_manifest(key)?;
-        let layout = ExactStatePayloadMirror::from_manifest(&manifest)
-            .map_err(|e| anyhow::anyhow!("invalid branch layout: {e:?}"))?;
-        let mut wire = Vec::with_capacity(usize::try_from(image.size)?);
-        wire.extend_from_slice(&payload.kv_bytes()?.context("missing KV")?);
-        wire.extend_from_slice(&payload.recurrent_state_bytes()?);
-        host.admit(
-            self.key().to_owned(),
-            image.location.token_count,
-            key.clone(),
-            &wire,
-            layout,
-            L2Origin::FromL3,
-        )
-        .map_err(|e| anyhow::anyhow!("branch host admission failed: {e:?}"))?;
-        Ok(())
     }
 
     pub(super) fn stage(&self, host: &L2Tier) -> Result<Staged> {
@@ -132,18 +86,10 @@ impl BranchImage {
             );
             hit.to_payload()
         } else {
-            let fill = image.disk.load_bounded(&image.location, image.size)?;
-            ensure!(
-                fill.token_count == image.location.token_count
-                    && fill.kv_desc_json == image.location.kv_desc_json
-                    && fill.payload_bytes == image.size
-                    && fill.kv_archive.is_none()
-                    && !fill.chained,
-                "wrong branch fill"
-            );
-            // L2 is optional. Its rejection cannot invalidate an exact L3 fill.
-            let _ = self.mirror(host, &fill.payload);
-            fill.payload
+            image
+                .disk
+                .load_branch(&image.location, image.size, host)?
+                .payload
         };
         Ok(Staged {
             payload,
@@ -172,7 +118,7 @@ fn components(desc: &RuntimeKvPageDesc) -> Option<[PayloadGeometry; 2]> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use skippy_cache::StoreLimits;
+    use skippy_cache::{L2Origin, StoreLimits};
 
     fn snapshot(tokens: usize) -> Staged {
         let kv = (0..tokens * 8).map(|i| (i % 251) as u8).collect::<Vec<_>>();
@@ -206,11 +152,11 @@ mod tests {
         let manager = L3CacheManager::acquire(root.path(), StoreLimits::new(128, 0))?;
         let disk = Arc::new(manager.tier("branch-state".into(), 1024));
         let input = snapshot(128);
-        let tokens = Arc::<[i32]>::from([1; 128]);
-        assert!(BranchImage::save(disk.clone(), tokens.clone(), &input).is_err());
-        manager.update_limits(StoreLimits::new(1 << 24, 0))?;
-        let image = BranchImage::save(disk, tokens, &input)?;
         let host = L2Tier::new(4096);
+        let tokens = Arc::<[i32]>::from([1; 128]);
+        assert!(BranchImage::save(disk.clone(), tokens.clone(), &input, &host).is_err());
+        manager.update_limits(StoreLimits::new(1 << 24, 0))?;
+        let image = BranchImage::save(disk, tokens, &input, &host)?;
         let wrong = vec![9; 1024];
         let digest = skippy_cache::segment_digest(&wrong);
         host.admit_payload(
@@ -235,14 +181,52 @@ mod tests {
     }
 
     #[test]
+    fn branch_mirror_requires_the_committed_shape_and_verified_bytes() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let manager = L3CacheManager::acquire(root.path(), StoreLimits::new(1 << 24, 0))?;
+        let disk = Arc::new(manager.tier("branch-state".into(), 1024));
+        let host = L2Tier::new(4096);
+        let input = snapshot(129);
+        let image = BranchImage::save(disk.clone(), vec![1; 129].into(), &input, &host)?;
+        let hit = host
+            .get(image.key())
+            .context("missing write-through mirror")?;
+        let restored = hit.to_payload();
+        assert_eq!(restored.kv_bytes()?, input.payload.kv_bytes()?);
+        assert_eq!(
+            restored.recurrent_state_bytes()?,
+            input.payload.recurrent_state_bytes()?
+        );
+        host.clear();
+        let mut wrong = image.0.location.clone();
+        wrong.kv_bytes += 1;
+        assert!(disk.load_branch(&wrong, image.size(), &host).is_err());
+        assert!(host.is_empty());
+        let disk_copy = image.stage(&host)?;
+        assert_eq!(disk_copy.payload.kv_bytes()?, input.payload.kv_bytes()?);
+        assert_eq!(host.stats().bytes, image.size());
+        host.clear();
+        let pack = std::fs::read_dir(root.path().join("packs"))?
+            .next()
+            .context("missing pack")??
+            .path();
+        let mut bytes = std::fs::read(&pack)?;
+        bytes[0] ^= 1;
+        std::fs::write(pack, bytes)?;
+        assert!(image.stage(&host).is_err());
+        assert!(host.is_empty());
+        Ok(())
+    }
+
+    #[test]
     fn evict_reload_and_prune_shared_windows() -> Result<()> {
         let root = tempfile::tempdir()?;
         let manager = L3CacheManager::acquire(root.path(), StoreLimits::new(1 << 24, 0))?;
         let disk = Arc::new(manager.tier("branch-state".into(), 1024));
         let host = L2Tier::new(4096);
-        let first = BranchImage::save(disk.clone(), vec![1; 128].into(), &snapshot(128))?;
+        let first = BranchImage::save(disk.clone(), vec![1; 128].into(), &snapshot(128), &host)?;
         let last = first.clone();
-        let child = BranchImage::save(disk.clone(), vec![1; 129].into(), &snapshot(129))?;
+        let child = BranchImage::save(disk.clone(), vec![1; 129].into(), &snapshot(129), &host)?;
         assert!(!child.compatible(&manager.tier("other-state".into(), 1024)));
         assert!(disk.locate_longest("public", &[1; 129], 1)?.is_none());
         first.stage(&host)?;

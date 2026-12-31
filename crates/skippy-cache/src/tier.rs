@@ -10,6 +10,7 @@
 
 use std::sync::atomic::Ordering;
 
+pub mod branch;
 mod chained;
 mod spill_payload;
 mod spill_segments;
@@ -123,6 +124,27 @@ pub struct L3Location {
     /// an exact native KV page.
     pub kv_archive: Option<KvArchiveCodec>,
     pub kv_decoded_bytes: u64,
+}
+
+impl L3Location {
+    fn from_manifest(
+        namespace_key: String,
+        prefix_key: String,
+        manifest: &HandoffManifest,
+    ) -> Self {
+        Self {
+            namespace_key,
+            prefix_key,
+            token_count: manifest.token_count,
+            manifest_key: manifest.payload_digest.clone(),
+            manifest_version: manifest.version,
+            kv_desc_json: manifest.kv_desc_json.clone(),
+            kv_bytes: manifest.kv_bytes,
+            native_kv_passthrough: manifest.uses_native_kv_passthrough(),
+            kv_archive: manifest.kv_archive_codec(),
+            kv_decoded_bytes: manifest.kv_decoded_bytes,
+        }
+    }
 }
 
 /// In-memory metadata for a completed import. The caller can submit this
@@ -440,36 +462,6 @@ impl L3Tier {
             .context("LRU fallback unexpectedly declined an L3 spill")
     }
 
-    /// Cut the base and sliding-window components in their own row spaces.
-    /// The recurrent tail follows both components in the existing wire format.
-    pub fn spill_composite(
-        &self,
-        namespace: &str,
-        tokens: &[i32],
-        payload: &ExactStatePayload,
-        descriptor: String,
-        components: &[PayloadGeometry; 2],
-    ) -> Result<String> {
-        let _operation = self.manager.operation_guard();
-        let result = self.spill_inner(
-            namespace,
-            tokens,
-            payload,
-            SpillOptions {
-                kv_desc_json: Some(descriptor),
-                geometry: None,
-                components: Some(components),
-                cost: None,
-                archive: None,
-                chain: None,
-            },
-        );
-        if let Err(error) = &result {
-            self.manager.activity_counters().record_error(error);
-        }
-        result?.context("composite branch spill declined")
-    }
-
     /// Offer a serving-path spill to benefit admission. A measured cost keeps
     /// a first-seen entry in RAM probation and returns `None`; recurrence can
     /// promote it. Missing measurements preserve the established LRU
@@ -574,6 +566,19 @@ impl L3Tier {
         payload: &ExactStatePayload,
         options: SpillOptions<'_>,
     ) -> Result<Option<String>> {
+        self.spill_committed(namespace, token_ids, payload, options, |manifest, _| {
+            manifest.payload_digest.clone()
+        })
+    }
+
+    fn spill_committed<T>(
+        &self,
+        namespace: &str,
+        token_ids: &[i32],
+        payload: &ExactStatePayload,
+        options: SpillOptions<'_>,
+        committed: impl FnOnce(&HandoffManifest, &[&[u8]]) -> T,
+    ) -> Result<Option<T>> {
         let SpillOptions {
             components,
             kv_desc_json,
@@ -745,6 +750,7 @@ impl L3Tier {
             self.manager.record_storage_error();
             return Err(error);
         }
+        let receipt = committed(&manifest, &segment_slices);
         drop(manifest_pin);
         drop(held);
         drop(chained);
@@ -759,7 +765,7 @@ impl L3Tier {
         self.manager.record_successful_write();
         self.manager
             .benefit_record_manifest(benefit_key, manifest.payload_digest.clone());
-        Ok(Some(manifest.payload_digest))
+        Ok(Some(receipt))
     }
 
     /// The caller's geometry when it describes exactly the bytes being
@@ -984,20 +990,11 @@ impl L3Tier {
                     manifest.token_count
                 );
             }
-            let native_kv_passthrough = manifest.uses_native_kv_passthrough();
-            let kv_archive = manifest.kv_archive_codec();
-            return Ok(Some(L3Location {
+            return Ok(Some(L3Location::from_manifest(
                 namespace_key,
                 prefix_key,
-                token_count: length,
-                manifest_key: manifest.payload_digest,
-                manifest_version: manifest.version,
-                kv_desc_json: manifest.kv_desc_json.clone(),
-                kv_bytes: manifest.kv_bytes,
-                native_kv_passthrough,
-                kv_archive,
-                kv_decoded_bytes: manifest.kv_decoded_bytes,
-            }));
+                &manifest,
+            )));
         }
         Ok(None)
     }
@@ -1014,7 +1011,7 @@ impl L3Tier {
     /// Recheck the assembly size on the manifest actually used for the read.
     /// A concurrent replacement must not outgrow the caller's reservation.
     pub fn load_bounded(&self, location: &L3Location, max_bytes: u64) -> Result<L3Fill> {
-        self.load_with_manifest(location, max_bytes)
+        self.load_with_manifest(location, max_bytes, None)
             .map(|(fill, _)| fill)
     }
 
@@ -1025,7 +1022,7 @@ impl L3Tier {
         location: &L3Location,
         max_bytes: u64,
     ) -> Result<(L3Fill, L3RestoreBenefit)> {
-        let (fill, manifest) = self.load_with_manifest(location, max_bytes)?;
+        let (fill, manifest) = self.load_with_manifest(location, max_bytes, None)?;
         let benefit = L3RestoreBenefit {
             manager: self.manager.clone(),
             observation: self
@@ -1038,6 +1035,7 @@ impl L3Tier {
         &self,
         location: &L3Location,
         max_bytes: u64,
+        mirror: Option<&crate::L2Tier>,
     ) -> Result<(L3Fill, HandoffManifest)> {
         let Some(_operation) = self.manager.try_operation_guard() else {
             bail!("disk cache lifecycle operation in progress");
@@ -1045,7 +1043,7 @@ impl L3Tier {
         // Pinned for the whole load: eviction under a concurrent spill must
         // not remove the segments this fill is assembling.
         let _pin = self.store().pin(&location.manifest_key);
-        let result = self.load_inner(location, max_bytes);
+        let result = self.load_inner(location, max_bytes, mirror);
         match &result {
             Ok((fill, _)) => {
                 self.manager
@@ -1090,6 +1088,7 @@ impl L3Tier {
         &self,
         location: &L3Location,
         max_bytes: u64,
+        mirror: Option<&crate::L2Tier>,
     ) -> Result<(L3Fill, HandoffManifest)> {
         let mut manifest = self
             .store()
@@ -1110,7 +1109,13 @@ impl L3Tier {
         if L3RestoreShape::of(&manifest).bytes > max_bytes {
             bail!("L3 restore exceeds its reserved payload size");
         }
+        if mirror.is_some() {
+            branch::check_record(location, max_bytes, &manifest)?;
+        }
         let mut wire = self.store().assemble(&manifest)?;
+        if let Some(host) = mirror {
+            branch::mirror_fill(host, &location.prefix_key, &manifest, &wire);
+        }
         let payload_bytes = wire.len() as u64;
         let kv_bytes = usize::try_from(manifest.kv_bytes).context("kv bytes exceed usize")?;
         let payload = match manifest.payload_kind.as_str() {
