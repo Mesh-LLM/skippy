@@ -2,7 +2,7 @@ use crate::{
     HostCudaProfile, HostRuntimeProfile, NativeRuntimeArtifact, NativeRuntimeBackendKind,
     NativeRuntimeCache, NativeRuntimeReleaseManifest,
 };
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 use std::{cmp::Ordering, path::PathBuf};
 
@@ -379,14 +379,19 @@ impl NativeRuntimeResolver {
             }
         }
         let id = artifact.native_runtime_id();
+        let release = artifact.release_version_or(&self.release_version);
+        let damaged = || {
+            format!("installed native runtime {id} is damaged: remove it, then install it again")
+        };
         let installed = self
             .cache
-            .find_installed(artifact.release_version_or(&self.release_version), id)
-            .with_context(|| {
-                format!(
-                    "installed native runtime {id} is damaged: remove it, then install it again"
-                )
-            })?;
+            .find_installed(release, id)
+            .with_context(damaged)?;
+        // An entry that lost its manifest still blocks a new install.
+        let entry = self.cache.runtime_dir(release, id);
+        if entry.exists() && !entry.join(crate::NATIVE_RUNTIME_MANIFEST_FILE).exists() {
+            return Err(anyhow!("manifest.json is missing")).with_context(damaged);
+        }
         if let Some(installed) = installed
             && installed.manifest.runtime.same_runtime_contract(artifact)
         {
@@ -1882,6 +1887,45 @@ mod tests {
             .resolve(&RuntimeSelection::Recommended)
             .unwrap_err();
         assert!(format!("{error:#}").contains("is damaged"), "{error:#}");
+    }
+
+    #[test]
+    fn an_entry_without_a_manifest_gives_way_to_an_equally_ranked_download() {
+        let temp = tempfile::tempdir().unwrap();
+        let cache = NativeRuntimeCache::new(temp.path());
+        let mut manifest = cuda12_and_13_catalog(0);
+        for artifact in &mut manifest.artifacts {
+            artifact.url = Some(format!("https://example.com/{}.tar.gz", artifact.id));
+        }
+        let resolve = |manifest: &NativeRuntimeReleaseManifest| {
+            NativeRuntimeResolver::new(
+                manifest.release_version.clone(),
+                cuda12_and_13_host(),
+                manifest.clone(),
+                cache.clone(),
+            )
+            .resolve(&RuntimeSelection::Recommended)
+        };
+        let preferred = resolve(&manifest).unwrap().selected.id;
+        let damaged = cache.runtime_dir(&manifest.release_version, &preferred);
+        std::fs::create_dir_all(damaged.join("lib")).unwrap();
+
+        let resolution = resolve(&manifest).unwrap();
+        assert_ne!(resolution.selected.id, preferred);
+        assert!(matches!(
+            resolution.source,
+            NativeRuntimeSource::Download { .. }
+        ));
+
+        // Downloading it again would end in a cache collision.
+        manifest
+            .artifacts
+            .retain(|artifact| artifact.id == preferred);
+        let error = resolve(&manifest).unwrap_err();
+        assert!(
+            format!("{error:#}").contains("manifest.json is missing"),
+            "{error:#}"
+        );
     }
 
     #[test]

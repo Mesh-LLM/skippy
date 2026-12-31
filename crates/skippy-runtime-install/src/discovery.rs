@@ -301,7 +301,12 @@ fn append_candidate(
                 .filter(|file_type| file_type.is_dir())
                 .map(|_| entry.path())
         })
-        .filter(|path| path.join(NATIVE_RUNTIME_MANIFEST_FILE).is_file())
+        // Beside the program, a directory with only a `lib` is a runtime that
+        // lost its manifest: it is reported, not ignored.
+        .filter(|path| {
+            path.join(NATIVE_RUNTIME_MANIFEST_FILE).is_file()
+                || (!required && path.join("lib").is_dir())
+        })
         .collect::<Vec<_>>();
     runtime_dirs.sort();
     if runtime_dirs.is_empty() && required {
@@ -483,6 +488,30 @@ mod tests {
                 "{error:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_bundle_beside_the_program_that_lost_its_manifest_is_named() {
+        let temp = tempfile::tempdir().unwrap();
+        let executable = temp.path().join("bin/skippy");
+        let bundles = temp.path().join("bin/native-runtimes");
+        let damaged = bundles.join("damaged");
+        write_runtime(&damaged, "damaged");
+        fs::write(&executable, b"host").unwrap();
+        fs::remove_file(damaged.join(NATIVE_RUNTIME_MANIFEST_FILE)).unwrap();
+        fs::create_dir_all(bundles.join("notes")).unwrap();
+
+        let discovered = discover_bundles_with_policy(
+            &[],
+            &[],
+            Some(&executable),
+            "0.75.0",
+            InvalidManifestPolicy::Reject,
+        )
+        .unwrap();
+        assert!(discovered.dirs.is_empty());
+        let skipped = discovered.skipped.iter().map(|entry| &entry.path);
+        assert!(skipped.eq([&damaged.canonicalize().unwrap()]));
     }
 
     #[test]
