@@ -93,7 +93,12 @@ pub(super) async fn prepare_default_draft(
         None => DraftAcquisition::CacheOnly { cache: &cache },
     };
     match plan.prepare(Some(&target_path), policy).await {
-        Ok(draft) => Some(draft),
+        Ok(draft) => {
+            if !inspect_only {
+                crate::model_source::record_file_use(&draft.config().draft_model_path);
+            }
+            Some(draft)
+        }
         Err(error) => {
             if !inspect_only {
                 let _ = console::status(&format!("Default draft skipped: {error}"));
