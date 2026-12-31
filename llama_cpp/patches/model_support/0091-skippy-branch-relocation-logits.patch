@@ -1,0 +1,70 @@
+From 4039c9714579ef22a7e8015c36e7e7798a61df52 Mon Sep 17 00:00:00 2001
+From: Skippy <skippy@localhost>
+Date: Thu, 31 Dec 2026 15:38:26 +0000
+Subject: [PATCH] test(attention): compare relocated branch logits across the
+ vocabulary
+
+---
+ src/skippy/tests/recurrent_retention.cpp | 32 +++++++++++++++++++++---
+ 1 file changed, 29 insertions(+), 3 deletions(-)
+
+diff --git a/src/skippy/tests/recurrent_retention.cpp b/src/skippy/tests/recurrent_retention.cpp
+index 894f675be..d1a874740 100644
+--- a/src/skippy/tests/recurrent_retention.cpp
++++ b/src/skippy/tests/recurrent_retention.cpp
+@@ -227,16 +227,16 @@ struct Snapshot {
+         }
+     }
+ 
+-    void restore(skippy_session * session) const {
++    void restore(skippy_session * session, const std::vector<llama_token> & tokens = prefix) const {
+         ok([&](auto error) { return skippy_import_kv_page(session, &page, kv.data(), kv.size(), error); });
+         if (!state.empty()) {
+             ok([&](auto error) {
+                 return skippy_import_recurrent_state(session, state.data(), state.size(), error);
+             });
+         }
+-        ok([&](auto error) { return skippy_session_set_position(session, prefix.size(), error); });
++        ok([&](auto error) { return skippy_session_set_position(session, tokens.size(), error); });
+         ok([&](auto error) {
+-            return skippy_session_restore_token_history(session, prefix.data(), prefix.size(), error);
++            return skippy_session_restore_token_history(session, tokens.data(), tokens.size(), error);
+         });
+     }
+ };
+@@ -543,6 +543,32 @@ void check_branches(const char * path) {
+     const auto release = [&](int id) {
+         ok([&](auto e) { return skippy_session_drop_sequence(live.value, id, e); });
+     };
++    if (std::getenv("SKIPPY_TEST_BRANCH_RELOCATION")) {
++        // Pin a descendant during import so a byte-identical prefix must
++        // occupy different cells. Compare every logit without a noise budget.
++        std::vector<llama_token> tokens;
++        for (int batch = 0; batch < 2; ++batch) {
++            std::vector<llama_token> chunk;
++            for (int i = 0; i < 2048; ++i) {
++                chunk.push_back(1 + (17 * (2048 * batch + i)) % 131);
++            }
++            prefill(live.value, chunk);
++            tokens.insert(tokens.end(), chunk.begin(), chunk.end());
++        }
++        const Snapshot saved(live.value);
++        CHECK(saved.page.layer_end == 48);
++        const auto expected = teacher_trace(live.value);
++        save(2);
++        ok([&](auto e) { return skippy_session_reset(live.value, e); });
++        saved.restore(live.value, tokens);
++        uint64_t used = 0;
++        ok([&](auto e) { return skippy_session_memory_used_cells(live.value, &used, e); });
++        CHECK(used >= 2 * tokens.size());
++        same_snapshot(saved, Snapshot(live.value));
++        release(2);
++        compare(expected, teacher_trace(live.value), "relocated-page");
++        return;
++    }
+     prefill(live.value, prefix);
+     save(2);
+     prefill(live.value, {12, 13});
+-- 
+2.43.0
+

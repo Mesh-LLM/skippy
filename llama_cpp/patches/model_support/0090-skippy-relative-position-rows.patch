@@ -1,0 +1,327 @@
+From f5ec2fadd823964702f6a13a00f67c0956887c9e Mon Sep 17 00:00:00 2001
+From: Skippy <skippy@localhost>
+Date: Thu, 31 Dec 2026 15:30:23 +0000
+Subject: [PATCH] fix(attention): preserve logical reduction order for
+ relocated relative keys
+
+Keep mask and bias columns aligned to token positions for single-sequence unified attention. Reject duplicate positions and keep the existing dense fallback for other layouts.
+---
+ src/llama-graph.cpp                   | 68 ++++++++++++++++++++-------
+ src/llama-graph.h                     |  1 +
+ src/llama-kv-cache.cpp                | 39 +++++++++++++--
+ src/llama-kv-cache.h                  |  2 +
+ src/llama-kv-cells.h                  | 19 ++++++++
+ tests/test-skippy-kv-rows-aligned.cpp | 16 +++++++
+ 6 files changed, 123 insertions(+), 22 deletions(-)
+
+diff --git a/src/llama-graph.cpp b/src/llama-graph.cpp
+index f0dfc4d1a..141c24569 100644
+--- a/src/llama-graph.cpp
++++ b/src/llama-graph.cpp
+@@ -1625,6 +1625,48 @@ bool llm_graph_input_mem_hybrid_iswa::can_reuse(const llm_graph_params & params)
+     return res;
+ }
+ 
++static uint32_t relative_rows(const llama_kv_cache_context * kv, const llama_cparams & cp) {
++    if (!cp.fused_kv_rows || !cp.flash_attn || !cp.kv_unified || !cp.causal_attn || cp.receipt_capture) {
++        return 0;
++    }
++    return kv->get_n_position_rows();
++}
++
++static llm_attn_mask build_relative_mask(ggml_context * ctx, const llama_kv_cache_context * kv,
++        const llama_ubatch & batch, const llama_cparams & cp) {
++    auto mask = build_attn_inp_attn_mask(ctx, kv, batch, cp, relative_rows(kv, cp));
++    mask.position_rows = mask.rows != nullptr;
++    return mask;
++}
++
++static bool can_reuse_relative_mask(const llm_attn_mask & mask, const llama_kv_cache_context * kv,
++        const llm_graph_params & params) {
++    const uint32_t rows = relative_rows(kv, params.cparams);
++    if (!rows) {
++        return !mask.rows && can_reuse_kq_mask(mask.raw, kv, params.ubatch, params.cparams);
++    }
++    return mask.position_rows && mask.n_kv == kv->get_n_kv() &&
++           mask.rows->ne[0] == rows && mask.raw->ne[1] == params.ubatch.n_tokens;
++}
++
++// A restored sequence may occupy different cells. Keep the row list, mask
++// and bias in the same logical order so attention reduces the same columns.
++static void relative_positions(const llama_kv_cache_context * kv, ggml_tensor * dst,
++        const llama_ubatch * batch, uint32_t extent, const llm_attn_mask & mask) {
++    if (!mask.rows) {
++        kv->set_input_relative_pos(dst, batch, extent);
++        return;
++    }
++    GGML_ASSERT(ggml_backend_buffer_is_host(dst->buffer));
++    auto * data = (int32_t *) dst->data;
++    for (uint32_t i = 0; i < batch->n_tokens; ++i) {
++        for (int64_t j = 0; j < dst->ne[0]; ++j) {
++            const auto distance = (int64_t)batch->pos[i] - j;
++            *data++ = distance >= 0 && distance < extent ? distance : extent;
++        }
++    }
++}
++
+ void llm_graph_input_mem_hybrid_iswa_rel::set_input(const llama_ubatch * ubatch) {
+     const auto * attn_ctx = mctx->get_attn();
+ 
+@@ -1639,7 +1681,7 @@ void llm_graph_input_mem_hybrid_iswa_rel::set_input(const llama_ubatch * ubatch)
+     }
+ 
+     if (self_rel_pos->buffer) {
+-        attn_ctx->get_base()->set_input_relative_pos(self_rel_pos, ubatch, extent);
++        relative_positions(attn_ctx->get_base(), self_rel_pos, ubatch, extent, inp_attn->self_attn_mask);
+     }
+ 
+     // swa tensors may not be allocated if there are no SWA attention layers
+@@ -1653,7 +1695,7 @@ void llm_graph_input_mem_hybrid_iswa_rel::set_input(const llama_ubatch * ubatch)
+     }
+ 
+     if (self_rel_pos_swa->buffer) {
+-        attn_ctx->get_swa()->set_input_relative_pos(self_rel_pos_swa, ubatch, extent_swa);
++        relative_positions(attn_ctx->get_swa(), self_rel_pos_swa, ubatch, extent_swa, inp_attn->self_attn_mask_swa);
+     }
+ 
+     const int64_t n_rs = mctx->get_recr()->get_n_rs();
+@@ -1681,16 +1723,12 @@ bool llm_graph_input_mem_hybrid_iswa_rel::can_reuse(const llm_graph_params & par
+ 
+     const auto * attn_ctx = mctx->get_attn();
+ 
+-    // the masks are always dense, see build_inp_mem_hybrid_iswa_rel()
+-
+     // base tensors may not be allocated if there are no non-SWA attention layers
+     if (inp_attn->self_k_idxs && inp_attn->self_k_idxs->buffer) {
+         res &= inp_attn->self_k_idxs->ne[0] == params.ubatch.n_tokens;
+     }
+ 
+-    res &= can_reuse_kq_mask(inp_attn->self_attn_mask.raw, attn_ctx->get_base(), params.ubatch, params.cparams);
+-
+-    res &= self_rel_pos->ne[0] == attn_ctx->get_base()->get_n_kv();
++    res &= can_reuse_relative_mask(inp_attn->self_attn_mask, attn_ctx->get_base(), params);
+     res &= self_rel_pos->ne[1] == params.ubatch.n_tokens;
+ 
+     // swa tensors may not be allocated if there are no SWA attention layers
+@@ -1698,9 +1736,7 @@ bool llm_graph_input_mem_hybrid_iswa_rel::can_reuse(const llm_graph_params & par
+         res &= inp_attn->self_k_idxs_swa->ne[0] == params.ubatch.n_tokens;
+     }
+ 
+-    res &= can_reuse_kq_mask(inp_attn->self_attn_mask_swa.raw, attn_ctx->get_swa(), params.ubatch, params.cparams);
+-
+-    res &= self_rel_pos_swa->ne[0] == attn_ctx->get_swa()->get_n_kv();
++    res &= can_reuse_relative_mask(inp_attn->self_attn_mask_swa, attn_ctx->get_swa(), params);
+     res &= self_rel_pos_swa->ne[1] == params.ubatch.n_tokens;
+ 
+     res &= inp_rs->s_copy->ne[0] == mctx->get_recr()->get_n_rs();
+@@ -5630,19 +5666,18 @@ llm_graph_input_mem_hybrid_iswa_rel * llm_graph_context::build_inp_mem_hybrid_is
+ 
+     auto inp_attn = std::make_unique<llm_graph_input_attn_kv_iswa>(hparams, cparams, attn_ctx);
+ 
+-    // dense masks: the bias is gathered by the distance to each cell of the K/V view
+     {
+         inp_attn->self_k_idxs = attn_ctx->get_base()->build_input_k_idxs(ctx0, ubatch);
+         inp_attn->self_v_idxs = attn_ctx->get_base()->build_input_v_idxs(ctx0, ubatch);
+ 
+-        inp_attn->self_attn_mask.raw = build_attn_inp_kq_mask(ctx0, attn_ctx->get_base(), ubatch, cparams);
++        inp_attn->self_attn_mask = build_relative_mask(ctx0, attn_ctx->get_base(), ubatch, cparams);
+     }
+ 
+     {
+         inp_attn->self_k_idxs_swa = attn_ctx->get_swa()->build_input_k_idxs(ctx0, ubatch);
+         inp_attn->self_v_idxs_swa = attn_ctx->get_swa()->build_input_v_idxs(ctx0, ubatch);
+ 
+-        inp_attn->self_attn_mask_swa.raw = build_attn_inp_kq_mask(ctx0, attn_ctx->get_swa(), ubatch, cparams);
++        inp_attn->self_attn_mask_swa = build_relative_mask(ctx0, attn_ctx->get_swa(), ubatch, cparams);
+     }
+ 
+     inp_attn->self_k_rot = attn_ctx->get_base()->get_k_rot();
+@@ -5654,11 +5689,11 @@ llm_graph_input_mem_hybrid_iswa_rel * llm_graph_context::build_inp_mem_hybrid_is
+     auto inp = std::make_unique<llm_graph_input_mem_hybrid_iswa_rel>(cparams, std::move(inp_attn), std::move(inp_rs), mctx_cur, extent, extent_swa);
+     request_inputs(inp.get());
+ 
+-    inp->self_rel_pos = ggml_new_tensor_2d(ctx0, GGML_TYPE_I32, attn_ctx->get_base()->get_n_kv(), ubatch.n_tokens);
++    inp->self_rel_pos = ggml_new_tensor_2d(ctx0, GGML_TYPE_I32, inp->get_attn()->self_attn_mask.raw->ne[0], ubatch.n_tokens);
+     ggml_set_input(inp->self_rel_pos);
+     ggml_set_name(inp->self_rel_pos, "attn_inp_rel_pos");
+ 
+-    inp->self_rel_pos_swa = ggml_new_tensor_2d(ctx0, GGML_TYPE_I32, attn_ctx->get_swa()->get_n_kv(), ubatch.n_tokens);
++    inp->self_rel_pos_swa = ggml_new_tensor_2d(ctx0, GGML_TYPE_I32, inp->get_attn()->self_attn_mask_swa.raw->ne[0], ubatch.n_tokens);
+     ggml_set_input(inp->self_rel_pos_swa);
+     ggml_set_name(inp->self_rel_pos_swa, "attn_inp_rel_pos_swa");
+ 
+@@ -5686,10 +5721,9 @@ ggml_tensor * llm_graph_context::build_attn(
+ 
+     const auto & attn_mask = is_swa ? inp_attn->self_attn_mask_swa : inp_attn->self_attn_mask;
+ 
+-    GGML_ASSERT(attn_mask.rows == nullptr);
+     ggml_tensor * indices = is_swa ? inp->self_rel_pos_swa : inp->self_rel_pos;
+ 
+-    return build_attn_iswa_impl(*this, inp_attn, wo, wo_b, q_cur, k_cur, v_cur, nullptr, attn_mask.raw, nullptr,
++    return build_attn_iswa_impl(*this, inp_attn, wo, wo_b, q_cur, k_cur, v_cur, nullptr, attn_mask.raw, attn_mask.rows,
+             sinks, nullptr, kq_scale, il, bias_table, indices);
+ }
+ 
+diff --git a/src/llama-graph.h b/src/llama-graph.h
+index dd2777f48..b2729f266 100644
+--- a/src/llama-graph.h
++++ b/src/llama-graph.h
+@@ -482,6 +482,7 @@ struct llm_attn_mask {
+ 
+     // fill every token of a sequence with the mask row of its first token (dspark draft blocks)
+     bool block_uniform = false;
++    bool position_rows = false; // column p addresses the key at logical position p
+ };
+ 
+ class llm_graph_input_attn_no_cache : public llm_graph_input_i {
+diff --git a/src/llama-kv-cache.cpp b/src/llama-kv-cache.cpp
+index 9e3a9bfd7..3039e68ee 100644
+--- a/src/llama-kv-cache.cpp
++++ b/src/llama-kv-cache.cpp
+@@ -3381,6 +3381,11 @@ uint32_t llama_kv_cache::get_n_kv_rows(const llama_ubatch & ubatch) const {
+ }
+ 
+ uint32_t llama_kv_cache::get_n_kv_pos_contiguous(const slot_info & sinfo, const llama_ubatch & ubatch) const {
++    const uint32_t width = get_position_width(sinfo, ubatch);
++    return width && get_cells(ubatch.seq_id[0][0]).seq_pos_is_cell_contiguous(ubatch.seq_id[0][0]) ? width : 0;
++}
++
++uint32_t llama_kv_cache::get_position_width(const slot_info & sinfo, const llama_ubatch & ubatch) const {
+     if (sinfo.n_stream() != 1 || ubatch.n_seqs_unq != 1 || ubatch.n_tokens == 0 ||
+         ubatch.pos == nullptr || ubatch.n_seq_id == nullptr ||
+         ubatch.seq_id == nullptr || ubatch.seq_id[0] == nullptr) {
+@@ -3416,10 +3421,6 @@ uint32_t llama_kv_cache::get_n_kv_pos_contiguous(const slot_info & sinfo, const
+         }
+     }
+ 
+-    if (!cells.seq_pos_is_cell_contiguous(seq_id)) {
+-        return 0;
+-    }
+-
+     return pos_max + 1;
+ }
+ 
+@@ -4031,7 +4032,9 @@ void llama_kv_cache::set_input_attn_mask(const llm_attn_mask & attn_mask, const
+         const auto slices = get_kv_rows_slices(*ubatch, n_slices, n_swa, swa_type);
+ 
+         // the runs start on the attention kernels' block whenever get_n_kv_rows made room for that
+-        if (!cells.get_seq_cells_aligned(slices, data, n_rows, kv_rows_block)) {
++        if (attn_mask.position_rows) {
++            GGML_ASSERT(n_slices == 1 && cells.position_rows(ubatch->seq_id[0][0], n_rows, data));
++        } else if (!cells.get_seq_cells_aligned(slices, data, n_rows, kv_rows_block)) {
+             cells.get_seq_cells(slices, data, n_rows);
+         }
+         skippy_trace_kv_rows(data, n_rows, n_slices);
+@@ -5514,6 +5517,32 @@ uint32_t llama_kv_cache_context::get_n_kv_pos_contiguous() const {
+     return result <= (uint32_t) n_kv ? result : 0;
+ }
+ 
++uint32_t llama_kv_cache_context::get_n_position_rows() const {
++    if (i_cur >= ubatches.size() || i_cur >= sinfos.size() || kv->get_n_stream() != 1) {
++        return 0;
++    }
++    const auto & batch = ubatches[i_cur];
++    const uint32_t width = kv->get_position_width(sinfos[i_cur], batch);
++    if (!width || batch.n_pos != 1 || kv->get_size() % 256 != 0) {
++        return 0;
++    }
++    for (uint32_t i = 0; i < batch.n_tokens; ++i) {
++        if (batch.n_seq_id[i] != 1) {
++            return 0;
++        }
++    }
++
++    // Match the uninterrupted cache's padded reduction width, including
++    // masked gaps in the sliding window. Leave the common dense path alone.
++    const auto seq = batch.seq_id[0][0];
++    const auto & cells = kv->get_cells(seq);
++    const uint32_t padded = GGML_PAD(width, 256u);
++    if (padded == get_n_kv() && cells.seq_pos_is_cell_contiguous(seq)) {
++        return 0;
++    }
++    return cells.position_rows(seq, padded, nullptr) ? padded : 0;
++}
++
+ ggml_type llama_kv_cache_context::type_k() const {
+     return kv->type_k();
+ }
+diff --git a/src/llama-kv-cache.h b/src/llama-kv-cache.h
+index 00361c1df..4fe267c5b 100644
+--- a/src/llama-kv-cache.h
++++ b/src/llama-kv-cache.h
+@@ -272,6 +272,7 @@ public:
+     uint32_t get_n_kv_rows(const llama_ubatch & ubatch) const;
+     // active cell count when position p lives in physical cell p; 0 for any non-contiguous layout
+     uint32_t get_n_kv_pos_contiguous(const slot_info & sinfo, const llama_ubatch & ubatch) const;
++    uint32_t get_position_width(const slot_info & sinfo, const llama_ubatch & ubatch) const;
+ 
+     // get views of the current state of the cache
+     ggml_tensor * get_k(ggml_context * ctx, int32_t il, uint32_t n_kv, const slot_info & sinfo) const;
+@@ -626,6 +627,7 @@ public:
+     bool get_receipt_cells(std::vector<uint32_t> & cells, std::vector<uint32_t> & rows) const;
+ 
+     uint32_t get_n_kv_pos_contiguous() const;
++    uint32_t get_n_position_rows() const;
+ 
+     // the rows of a group view of the current ubatch, see llama_ubatch::group_view()
+     uint32_t get_n_kv_rows(const llama_ubatch & view) const;
+diff --git a/src/llama-kv-cells.h b/src/llama-kv-cells.h
+index 6f3463d58..7cb6cc9c0 100644
+--- a/src/llama-kv-cells.h
++++ b/src/llama-kv-cells.h
+@@ -421,6 +421,25 @@ public:
+         return seq_pos[seq_id];
+     }
+ 
++    // A relative-bias column must name exactly one key. Shifts can leave holes
++    // (masked), or duplicate positions (must keep the dense physical layout).
++    bool position_rows(llama_seq_id seq_id, uint32_t width, int32_t * rows) const {
++        if (rows) {
++            std::fill_n(rows, width, -1);
++        }
++        llama_pos prev = -1;
++        for (const auto & entry : seq_pos_get(seq_id)) {
++            if (entry.first <= prev || (uint32_t) entry.first >= width) {
++                return false;
++            }
++            prev = entry.first;
++            if (rows) {
++                rows[prev] = entry.second;
++            }
++        }
++        return true;
++    }
++
+     // the token of the cell of sequence seq_id at the largest position <= p
+     // when several cells share that position, the one with the highest index wins
+     // return LLAMA_TOKEN_NULL if the sequence has no cell at or before p
+diff --git a/tests/test-skippy-kv-rows-aligned.cpp b/tests/test-skippy-kv-rows-aligned.cpp
+index 5cc440ab3..3477812a6 100644
+--- a/tests/test-skippy-kv-rows-aligned.cpp
++++ b/tests/test-skippy-kv-rows-aligned.cpp
+@@ -17,6 +17,22 @@ static std::vector<int32_t> live(const std::vector<int32_t> & list) {
+ }
+ 
+ int main() {
++    {
++        llama_kv_cells cells;
++        cells.resize(16);
++        cells.pos_set(12, 0);
++        cells.seq_add(12, 0);
++        cells.pos_set(2, 3);
++        cells.seq_add(2, 0);
++        cells.pos_set(4, 3);
++        cells.seq_add(4, 1);
++        std::vector<int32_t> rows(5);
++        CHECK(cells.position_rows(0, rows.size(), rows.data()));
++        CHECK(rows == std::vector<int32_t>({12, -1, -1, 2, -1}));
++        CHECK(!cells.position_rows(0, 3, nullptr));
++        cells.seq_add(4, 0);
++        CHECK(!cells.position_rows(0, rows.size(), nullptr));
++    }
+     std::mt19937 rng(7);
+     const uint32_t block = 32;
+     for (int round = 0; round < 400; ++round) {
+-- 
+2.43.0
+
