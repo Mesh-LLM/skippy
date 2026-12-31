@@ -183,6 +183,7 @@ pub(super) fn handle_binary_restore_prefill_decode_control(
                     required: true,
                     ensure_session_before_eviction: false,
                     target_tokens: None,
+                    frame_tokens: 1,
                 },
             )
             .map_err(|error| skippy_inference_api::InferenceError::backend(format!("{error:#}")))?;

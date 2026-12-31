@@ -358,6 +358,7 @@ impl DecodeLoop<'_, '_> {
                     .then_some(self.request.sampling),
                 None,
                 true,
+                None,
                 reservation,
             )
         })?;

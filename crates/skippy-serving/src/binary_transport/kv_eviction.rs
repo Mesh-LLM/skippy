@@ -50,6 +50,8 @@ pub(in crate::binary_transport) struct BinaryProactiveEvictionPlan {
     pub(in crate::binary_transport) required: bool,
     pub(in crate::binary_transport) ensure_session_before_eviction: bool,
     pub(in crate::binary_transport) target_tokens: Option<u64>,
+    /// Tokens of the native batch that runs right after the eviction.
+    pub(in crate::binary_transport) frame_tokens: u64,
 }
 
 pub(super) fn binary_proactive_eviction_plan(
@@ -68,6 +70,7 @@ pub(super) fn binary_proactive_eviction_plan(
         target_tokens: kind.is_prefill().then(|| {
             u64::try_from(remaining_prefill_tokens.max(executable_token_count)).unwrap_or(u64::MAX)
         }),
+        frame_tokens: u64::try_from(executable_token_count).unwrap_or(u64::MAX),
     }
 }
 
@@ -112,7 +115,7 @@ pub(in crate::binary_transport) fn evict_binary_resident_prefix_for_decode(
     let eviction = (if let Some(target_tokens) = plan.target_tokens {
         kv.evict_resident_prefix_for_prefill(runtime, session_id, target_tokens)
     } else {
-        kv.evict_resident_prefix_for_decode_batch(runtime, session_id)
+        kv.evict_resident_prefix_for_decode_frame(runtime, session_id, plan.frame_tokens)
     })
     .with_context(|| {
         format!("evict resident-prefix KV before binary execution for session {session_id}")
@@ -128,6 +131,58 @@ pub(in crate::binary_transport) fn evict_binary_resident_prefix_for_decode(
         evicted_entries: eviction.evicted_entries,
         evicted_tokens: eviction.evicted_tokens,
     })
+}
+
+/// A stage whose pool one finished conversation fills, with a decode batch as
+/// large as the pool.
+#[cfg(test)]
+pub(in crate::binary_transport) fn full_pool_fixture() -> (
+    skippy_protocol::StageConfig,
+    crate::runtime_state::RuntimeState,
+    Arc<KvStageIntegration>,
+) {
+    use crate::kv_integration::RadixResidentEntry;
+    use crate::runtime_state::RuntimeState;
+
+    let config = skippy_protocol::StageConfig {
+        ctx_size: 512,
+        lane_count: 1,
+        ..crate::binary_transport::stage_execution::prefix_cache_test_config()
+    };
+    let kv = KvStageIntegration::from_loaded_model(
+        &config,
+        Some(skippy_runtime::ModelStateKind::Dense),
+        Some(skippy_runtime::MemoryCacheCapabilities {
+            resident: true,
+            resident_checkpoint: false,
+            resident_attention: true,
+            kv_recurrent: true,
+            full_state: true,
+        }),
+        None,
+    )
+    .unwrap()
+    .expect("resident prefix cache enabled");
+    let seq_id = kv.resident_sequences.lock().unwrap().allocate().unwrap();
+    kv.radix
+        .lock()
+        .unwrap()
+        .insert_resident(
+            "stage",
+            &[1; 512],
+            512,
+            RadixResidentEntry {
+                page_id: "finished".into(),
+                seq_id,
+                token_count: 512,
+                recompute_cost: 512,
+                retention_priority: 0,
+            },
+        )
+        .unwrap();
+    let mut runtime = RuntimeState::new_modelless_with_capacity_for_test(1, 512);
+    runtime.modelless_batch_size_for_test = Some(2048);
+    (config, runtime, Arc::new(kv))
 }
 
 #[cfg(test)]
@@ -229,6 +284,25 @@ mod tests {
             binary_proactive_eviction_plan(WireMessageKind::PrefillEmbd, 128, false, 1, 16);
         assert!(continued_prefill.ensure_session_before_eviction);
         assert_eq!(continued_prefill.target_tokens, Some(16));
+    }
+
+    #[test]
+    fn a_decode_frame_releases_a_prefix_from_a_full_pool() {
+        let (_, mut runtime, kv) = full_pool_fixture();
+        let plan = binary_proactive_eviction_plan(WireMessageKind::DecodeEmbd, 64, false, 1, 0);
+
+        let eviction = evict_binary_resident_prefix_for_decode(
+            &mut crate::frontend::iteration_scheduler::GlobalRuntimeMutation::for_test(
+                &mut runtime,
+            ),
+            Some(&kv),
+            "session",
+            plan,
+        )
+        .unwrap();
+
+        assert_eq!(eviction.evicted_entries, 1);
+        assert_eq!(kv.radix.lock().unwrap().stats().resident_entries, 0);
     }
 
     #[test]
