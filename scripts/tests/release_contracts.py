@@ -632,7 +632,6 @@ class ReleaseContract(unittest.TestCase):
             "GITHUB_REF": "refs/heads/main",
             "GITHUB_SHA": triggering_sha,
             "GITHUB_EVENT_NAME": "workflow_dispatch",
-            "GITHUB_RUN_ID": "42",
             "GITHUB_RUN_ATTEMPT": run_attempt,
         })
         self.run_command(
@@ -680,11 +679,13 @@ class ReleaseContract(unittest.TestCase):
         tag_ref = f"refs/tags/{TAG}"
         rejected = self.release("promote", TAG, self.base, first_candidate, check=False)
         self.assertNotEqual(rejected.returncode, 0)
+        self.assertNotIn("not the version commit prepared by this release run", rejected.stderr)
         self.assertEqual(self.refs("refs/heads/main", tag_ref), {"refs/heads/main": advanced})
 
         # Second attempt from the new main: stage -> generate predicate -> promote succeeds.
         self.git("checkout", "--detach", advanced)
         self.env["GITHUB_SHA"] = advanced
+        self.env["GITHUB_RUN_ID"] = "124"
         second_candidate = self.stage()
         self.assertNotEqual(second_candidate, first_candidate)
         second_predicate = self._generate_predicate(
