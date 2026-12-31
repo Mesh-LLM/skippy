@@ -3,11 +3,63 @@
 //! while work a request is already part way through waits for room.
 
 use super::*;
+use std::sync::Condvar;
 
-/// How often a waiting command retries a full queue. Short beside a decode
-/// step, so a waiting command lands within a millisecond of the worker taking
-/// one off the queue.
-const QUEUE_ROOM_POLL_INTERVAL: Duration = Duration::from_millis(1);
+/// Maximum wait interval before re-checking cancellation/deadlines when blocked
+/// on a full scheduler command queue. Normal wakeups happen immediately via
+/// [`CommandRoomSignal`] when the worker pops a command.
+const QUEUE_ROOM_WAIT_CAP: Duration = Duration::from_millis(10);
+
+/// Fast-path-lock-free wakeup primitive for callers waiting for room in the
+/// bounded scheduler command channel. Uncontended pops pay one atomic load;
+/// contended waiters wake immediately via OS condvar instead of sleeping on
+/// coarse OS timer ticks (e.g. 15.6 ms on Windows).
+#[derive(Default)]
+pub(super) struct CommandRoomSignal {
+    pops: std::sync::atomic::AtomicU64,
+    waiters: AtomicUsize,
+    lock: Mutex<()>,
+    cv: Condvar,
+}
+
+impl CommandRoomSignal {
+    pub(super) fn pops(&self) -> u64 {
+        self.pops.load(Ordering::SeqCst)
+    }
+
+    pub(super) fn notify_one(&self) {
+        self.pops.fetch_add(1, Ordering::SeqCst);
+        if self.waiters.load(Ordering::SeqCst) > 0 {
+            let _guard = self
+                .lock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            self.cv.notify_one();
+        }
+    }
+
+    pub(super) fn wait_timeout(&self, observed_pops: u64, timeout: Duration) {
+        self.waiters.fetch_add(1, Ordering::SeqCst);
+        struct Guard<'a>(&'a AtomicUsize);
+        impl Drop for Guard<'_> {
+            fn drop(&mut self) {
+                self.0.fetch_sub(1, Ordering::Release);
+            }
+        }
+        let _guard = Guard(&self.waiters);
+        let locked = self
+            .lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if self.pops.load(Ordering::SeqCst) != observed_pops {
+            return;
+        }
+        let _ = self
+            .cv
+            .wait_timeout(locked, timeout)
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+    }
+}
 
 /// What a command does when the scheduler's command queue is full.
 #[derive(Clone, Copy)]
@@ -38,6 +90,7 @@ impl IterationScheduler {
             control.ensure_active()?;
         }
         loop {
+            let observed_pops = self.shared.direct_sessions.command_room_pops();
             match self.shared.commands.try_send(command) {
                 Ok(()) => return Ok(()),
                 Err(std_mpsc::TrySendError::Disconnected(_)) => {
@@ -54,7 +107,14 @@ impl IterationScheduler {
                     } => {
                         ensure_direct_iteration_active(deadline, cancellation)?;
                         command = returned;
-                        thread::sleep(QUEUE_ROOM_POLL_INTERVAL);
+                        let wait_for = deadline
+                            .map(|d| d.saturating_duration_since(Instant::now()))
+                            .map_or(QUEUE_ROOM_WAIT_CAP, |rem| rem.min(QUEUE_ROOM_WAIT_CAP));
+                        if !wait_for.is_zero() {
+                            self.shared
+                                .direct_sessions
+                                .wait_for_command_room(observed_pops, wait_for);
+                        }
                         ensure_direct_iteration_active(deadline, cancellation)?;
                         if let Some(control) = command.cache_control() {
                             control.ensure_active()?;

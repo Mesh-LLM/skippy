@@ -22,6 +22,7 @@ pub(super) struct CacheAwareRuntimeOperation {
     prompt_tokens: Arc<[i32]>,
     priority: u64,
     enqueued_turn: u64,
+    enqueued_at: Instant,
     order: u64,
     passover_mark: u64,
     scheduling: CacheSchedulingPolicy,
@@ -176,6 +177,7 @@ impl CacheRuntimeQueue {
             prompt_tokens,
             priority,
             enqueued_turn: self.turn,
+            enqueued_at: Instant::now(),
             order,
             passover_mark: self.passovers.mark(priority),
             scheduling: state.scheduling,
@@ -222,6 +224,19 @@ impl CacheRuntimeQueue {
             .filter(|queued| queued.has_staged_import())
             .map(|queued| queued.order)
             .min()
+    }
+
+    pub(super) fn oldest_staged_wait(&self, now: Instant) -> Option<(u64, std::time::Duration)> {
+        self.operations
+            .iter()
+            .filter(|queued| queued.has_staged_import())
+            .min_by_key(|queued| queued.order)
+            .map(|queued| {
+                (
+                    queued.order,
+                    now.saturating_duration_since(queued.enqueued_at),
+                )
+            })
     }
 
     pub(super) fn device_import_offers_into(&self, out: &mut Vec<DeviceImportOffer>) {

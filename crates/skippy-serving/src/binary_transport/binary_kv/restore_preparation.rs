@@ -53,21 +53,26 @@ pub(in crate::binary_transport) fn prepare_binary_prefill(
     activation_width: i32,
 ) -> Option<PreparedBinaryPrefill> {
     let kv = kv?;
-    let start = message.pos_start.max(0) as u64;
+    let start = u64::try_from(message.pos_start).unwrap_or(0);
     let base = binary_message_base(config, session_id, message);
     let identities = kv.lookup_identities(config, &base, start, tokens);
-    let activation = (config.downstream.is_some() && start == 0)
+    let can_lookup = message.kind.is_prefill()
+        && !message.kind.requires_predicted_reply()
+        && kv.should_lookup()
+        && !tokens.is_empty()
+        && message.pos_start == 0;
+    let activation = (can_lookup && config.downstream.is_some())
         .then(|| kv.restore_resident_activation(config, &base, start, tokens, activation_width))
         .flatten();
-    let candidates: &[PrefillKvIdentity] = if config.downstream.is_some() {
+    let candidates: &[PrefillKvIdentity] = if !can_lookup {
+        &[]
+    } else if config.downstream.is_some() {
         activation
             .as_ref()
             .map(|hit| std::slice::from_ref(&hit.identity))
             .unwrap_or_default()
-    } else if start == 0 {
-        &identities
     } else {
-        &[]
+        &identities
     };
     let exact = kv.stage_exact_state_restore(candidates, false, RestorePolicy::SplitBoundary);
     Some(PreparedBinaryPrefill {

@@ -8,12 +8,12 @@ use crate::kv_integration::ActiveBusTransferTracker;
 use crate::runtime_state::RuntimeState;
 use skippy_protocol::{BatchMixing, BatchPolicyKind, PrefillPrompts};
 use skippy_scheduler::step_plan::{
-    ActiveBusTransfer, CacheCaptureOffer, CacheCapturePolicy, CacheCaptureShape, CaptureMode,
-    ChunkGrid, ChunkOffer, DecodeRows, DeviceImportOffer, EngineFacts, GeneratingRequest,
-    GenerationMode, HoldReason, MinChunk, OnlineStepCost, OutputBoundHint, PartitionParams,
-    PrefixKey, PrefixReuse, SetupAwarePartition, StagingOffer, StallCap, StepClass, StepCostModel,
-    StepCostTerms, StepDecision, StepLimits, StepMixing, StepPolicy, StepShape, StepTokens,
-    StepView, Ubatch, WaitingPrompt,
+    ActiveBusTransfer, BusTopology, CacheCaptureOffer, CacheCapturePolicy, CacheCaptureShape,
+    CaptureMode, ChunkGrid, ChunkOffer, DecodeRows, DeviceImportOffer, EngineFacts,
+    GeneratingRequest, GenerationMode, HoldReason, MinChunk, OnlineStepCost, OutputBoundHint,
+    PartitionParams, PrefixKey, PrefixReuse, SetupAwarePartition, StagingOffer, StallCap,
+    StepClass, StepCostModel, StepCostTerms, StepDecision, StepLimits, StepMixing, StepPolicy,
+    StepShape, StepTokens, StepView, Ubatch, WaitingPrompt,
 };
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::num::{NonZeroU32, NonZeroUsize};
@@ -115,6 +115,7 @@ impl StepPolicyKind {
 pub(super) struct StepPlannerState {
     policy: StepPolicyKind,
     cost: OnlineStepCost,
+    bus_topology: BusTopology,
     /// A copy of `cost` for a reader off this thread, rewritten after every
     /// observation. The stage's KV integration reads it to price a restore
     /// against the prefill it saves.
@@ -129,10 +130,20 @@ pub(super) struct StepPlannerState {
 }
 
 impl StepPlannerState {
+    #[cfg(test)]
     pub(super) fn for_scheduler(
         kind: BatchPolicyKind,
         n_ubatch: Option<u32>,
         stall_cap_ms: Option<NonZeroU32>,
+    ) -> Self {
+        Self::for_scheduler_with_topology(kind, n_ubatch, stall_cap_ms, BusTopology::UnifiedMemory)
+    }
+
+    pub(super) fn for_scheduler_with_topology(
+        kind: BatchPolicyKind,
+        n_ubatch: Option<u32>,
+        stall_cap_ms: Option<NonZeroU32>,
+        bus_topology: BusTopology,
     ) -> Self {
         let stall_cap = stall_cap_ms.map_or(StallCap::DEFAULT, StallCap::from_millis);
         let policy = match kind {
@@ -159,7 +170,8 @@ impl StepPlannerState {
             .unwrap_or(Ubatch::DEFAULT);
         Self {
             policy,
-            cost: OnlineStepCost::seeded(StepCostTerms::GB10_QWEN35_4B, ubatch),
+            cost: OnlineStepCost::seeded_for_topology(bus_topology, ubatch),
+            bus_topology,
             published: None,
             active_transfers: Arc::new(ActiveBusTransferTracker::default()),
             active_transfers_scratch: Vec::new(),
@@ -411,22 +423,34 @@ impl StepPlannerState {
             && let Some(mut queued) = self.queued_view(queue, limits)
         {
             queued.limits.pool_room_tokens = runtime.kv_pool_room_tokens();
-            if let Some(view) = queued
-                .view(&self.capture_offers)
-                .map(|view| view.with_engine(engine))
-            {
-                let decision = match &mut self.policy {
-                    StepPolicyKind::Full(policy) => policy.plan_capture(&view, &self.cost),
-                    StepPolicyKind::CaptureOnly(gate) => gate.plan(&view, &self.cost),
-                };
-                if let Ok(Some(decision)) = decision
-                    && decision.class == StepClass::CacheCapture
-                    && let Some(selected_idx) = decision.plan.captures().first().map(|c| c.capture)
-                    && let Some(order) = self.capture_offers.get(selected_idx).map(|o| o.order)
-                {
-                    return self
-                        .timed_capture_step(|| runtime.run_prefix_capture_step_for_order(order));
-                }
+            let mut transfers = std::mem::take(&mut self.active_transfers_scratch);
+            self.active_transfers.snapshot_into(&mut transfers);
+            let selected_order = queued
+                .view_with_transfers(&self.capture_offers, &[], &[], &transfers)
+                .map(|view| {
+                    view.with_engine(engine)
+                        .with_bus_topology(self.bus_topology)
+                })
+                .and_then(|view| {
+                    let decision = match &mut self.policy {
+                        StepPolicyKind::Full(policy) => policy.plan_capture(&view, &self.cost),
+                        StepPolicyKind::CaptureOnly(gate) => gate.plan(&view, &self.cost),
+                    };
+                    match decision {
+                        Ok(Some(decision)) if decision.class == StepClass::CacheCapture => decision
+                            .plan
+                            .captures()
+                            .first()
+                            .and_then(|c| self.capture_offers.get(c.capture))
+                            .map(|o| o.order),
+                        _ => None,
+                    }
+                });
+            transfers.clear();
+            self.active_transfers_scratch = transfers;
+            if let Some(order) = selected_order {
+                return self
+                    .timed_capture_step(|| runtime.run_prefix_capture_step_for_order(order));
             }
         }
         let has_waiting_prompt = queue
@@ -468,7 +492,8 @@ impl StepPlannerState {
         queued.limits.pool_room_tokens = runtime.kv_pool_room_tokens();
         let view = queued
             .view_with_transfers(&[], stagings, imports, active_transfers)?
-            .with_engine(engine);
+            .with_engine(engine)
+            .with_bus_topology(self.bus_topology);
         let decision = match &mut self.policy {
             StepPolicyKind::Full(policy) => policy.plan_import(&view, &self.cost),
             StepPolicyKind::CaptureOnly(gate) => gate.plan_import(&view, &self.cost),
@@ -536,7 +561,7 @@ impl StepPlannerState {
             return None;
         }
         let queued = self.queued_view(queue, limits)?;
-        let view = queued.view(&[])?;
+        let view = queued.view(&[])?.with_bus_topology(self.bus_topology);
         let StepPolicyKind::Full(ref mut policy) = self.policy else {
             return None;
         };

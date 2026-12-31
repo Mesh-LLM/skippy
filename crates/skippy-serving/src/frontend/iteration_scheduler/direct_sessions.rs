@@ -118,6 +118,7 @@ pub(crate) struct DirectSessions {
     in_flight: CacheAligned<InFlightWaveState>,
     off_primary_telemetry: CacheAligned<TelemetrySlot>,
     off_primary_batcher: OnceLock<Weak<OffPrimaryWaveBatcher>>,
+    command_room: super::command_queue::CommandRoomSignal,
 }
 
 impl fmt::Debug for DirectSessions {
@@ -181,6 +182,18 @@ impl fmt::Debug for DirectSessions {
 }
 
 impl DirectSessions {
+    pub(super) fn command_room_pops(&self) -> u64 {
+        self.command_room.pops()
+    }
+
+    pub(super) fn notify_command_room(&self) {
+        self.command_room.notify_one();
+    }
+
+    pub(super) fn wait_for_command_room(&self, observed_pops: u64, timeout: std::time::Duration) {
+        self.command_room.wait_timeout(observed_pops, timeout);
+    }
+
     /// Sessions whose next direct iteration is on its way.
     pub(super) fn expected(&self) -> usize {
         self.counters

@@ -1091,10 +1091,18 @@ impl SchedulerWorker {
                 break;
             }
             let remaining = gather_deadline.saturating_duration_since(Instant::now());
-            if remaining.is_zero() {
-                break;
-            }
-            match self.commands.recv_timeout(remaining) {
+            let received = if remaining.is_zero() {
+                match self.commands.try_recv() {
+                    Ok(command) => Ok(command),
+                    Err(std_mpsc::TryRecvError::Empty) => Err(std_mpsc::RecvTimeoutError::Timeout),
+                    Err(std_mpsc::TryRecvError::Disconnected) => {
+                        Err(std_mpsc::RecvTimeoutError::Disconnected)
+                    }
+                }
+            } else {
+                self.commands.recv_timeout(remaining)
+            };
+            match received {
                 Ok(SchedulerCommand::Shutdown) | Err(std_mpsc::RecvTimeoutError::Disconnected) => {
                     self.shutdown_and_fail_all();
                     return false;

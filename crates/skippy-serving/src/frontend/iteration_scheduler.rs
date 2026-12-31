@@ -1392,16 +1392,18 @@ impl IterationScheduler {
         let (safe_mode, shared_verify, shared_draft, adaptive_block_mode) =
             resolve_speculative_scheduler_policies(config);
         let batch_platform = BatchPlatform::detect();
+        let bus_topology = BatchPlatform::detect_bus_topology();
         let batch_tuning = BatchTuning::resolve(
             batch_platform,
             &config.batch,
             config.prefill_coalesce_max_ms,
         );
         let batch_policy = batch_policy(config.batch.policy.unwrap_or_default(), batch_tuning);
-        let mut step_planner = StepPlannerState::for_scheduler(
+        let mut step_planner = StepPlannerState::for_scheduler_with_topology(
             batch_policy.kind(),
             config.n_ubatch,
             config.batch.stall_cap_ms,
+            bus_topology,
         );
         let step_cost = Some(step_planner.publish_cost());
         let active_transfers = Some(step_planner.active_transfers());
@@ -2634,6 +2636,7 @@ impl SchedulerWorker {
     }
 
     fn handle_command(&mut self, command: SchedulerCommand) {
+        self.direct_sessions.notify_command_room();
         match command {
             SchedulerCommand::ExecuteLaneRuntime(session_id, operation) => {
                 while self.has_draft_for(&session_id) {
@@ -2745,11 +2748,20 @@ impl SchedulerWorker {
         }
         if self.direct_iterations.is_empty()
             && self.requests.is_empty()
-            && !off_primary_cycling
             && !self.cache_runtime_queue.has_non_staged()
-            && let Some(oldest_order) = self.cache_runtime_queue.oldest_staged_order()
         {
-            return self.cache_runtime_queue.pop_by_order(oldest_order);
+            if !off_primary_cycling
+                && let Some(oldest_order) = self.cache_runtime_queue.oldest_staged_order()
+            {
+                return self.cache_runtime_queue.pop_by_order(oldest_order);
+            }
+            if off_primary_cycling
+                && let Some((oldest_order, waited)) =
+                    self.cache_runtime_queue.oldest_staged_wait(Instant::now())
+                && waited >= Duration::from_millis(50)
+            {
+                return self.cache_runtime_queue.pop_by_order(oldest_order);
+            }
         }
         None
     }
