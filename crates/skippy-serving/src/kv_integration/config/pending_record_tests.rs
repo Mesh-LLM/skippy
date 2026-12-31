@@ -126,6 +126,39 @@ fn a_dropped_record_releases_the_waiting_lookup() {
 }
 
 #[test]
+fn a_rejected_rewarm_preserves_the_capture_for_the_same_page() {
+    let (kv, config) = harness();
+    queue_paused_prompt_end(&kv, &config);
+    let capture = identity(&kv, &config, &PROMPT_END);
+    assert!(kv.try_begin_record(&capture.page_id));
+    let mut rewarm = record(
+        &capture.page_id,
+        PROMPT_END[..3].to_vec(),
+        acquire(&kv, CaptureAdmission::BestEffort).expect("admitted"),
+    );
+    rewarm.namespace = capture.namespace.clone();
+    rewarm.l3_fill_claim = Some("fill".into());
+    kv.exact_state_record_worker_healthy
+        .store(false, Ordering::Release);
+    assert_eq!(
+        kv.enqueue_exact_state_record(rewarm),
+        ExactStateRecordAdmission::WorkerStopped
+    );
+    assert!(
+        kv.inflight_records
+            .lock()
+            .unwrap()
+            .contains(&capture.page_id)
+    );
+    assert_eq!(
+        kv.pending_records
+            .longest_on_path(&capture.namespace, &PROMPT_END, 0),
+        Some(PROMPT_END.len())
+    );
+    kv.exact_state_worker_pause.store(false, Ordering::Release);
+}
+
+#[test]
 fn the_off_policy_never_waits() {
     let (kv, config) = harness();
     let mut kv = std::sync::Arc::into_inner(kv).expect("sole owner");
@@ -165,19 +198,22 @@ fn a_record_off_the_prompts_path_is_not_waited_for() {
 fn radix_contention_before_the_wait_comes_out_of_the_request_deadline() {
     let (kv, config) = harness();
     queue_paused_prompt_end(&kv, &config);
+    let (deadline_tx, deadline_rx) = std::sync::mpsc::channel::<Instant>();
     let (held, held_rx) = std::sync::mpsc::channel::<()>();
     let holder = {
         let kv = std::sync::Arc::clone(&kv);
         std::thread::spawn(move || {
             let guard = kv.radix.lock().unwrap();
             held.send(()).expect("the lookup is waiting for the radix");
-            std::thread::sleep(Duration::from_millis(100));
+            let deadline = deadline_rx.recv().unwrap();
+            std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
             drop(guard);
         })
     };
     held_rx.recv().expect("the holder took the radix");
     let entered = Instant::now();
     let deadline = entered + Duration::from_millis(30);
+    deadline_tx.send(deadline).unwrap();
 
     // The radix is held past the request deadline, so the lookup reaches
     // the pending record with no time left to wait for it.

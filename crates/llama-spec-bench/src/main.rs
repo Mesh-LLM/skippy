@@ -13,7 +13,9 @@ use skippy_runtime::{
     StageSession,
 };
 
+mod concurrent_dflash;
 mod dflash;
+mod verify_reference;
 
 const DEFAULT_CORPUS: &str = "skippy/evals/corpora/kv_mixed_prompts.jsonl";
 
@@ -49,6 +51,21 @@ struct Args {
     /// Treat the draft as a DFlash/DFlash2 block drafter attached to the target.
     #[arg(long)]
     dflash: bool,
+    /// Target rollback snapshots; DFlash defaults to window + anchor.
+    #[arg(long)]
+    recurrent_rollback_tokens: Option<u32>,
+    /// Diagnose batched verification on the serial baseline's exact inputs.
+    #[arg(long)]
+    verify_reference: bool,
+    /// Concurrent DFlash lanes; provide exactly one prompt per lane.
+    #[arg(long, default_value_t = 1)]
+    dflash_lanes: usize,
+    /// Combine equal-length concurrent verify windows in one target forward.
+    #[arg(long)]
+    shared_verify: bool,
+    /// Combine concurrent noise blocks in one draft forward.
+    #[arg(long)]
+    shared_draft: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -60,6 +77,11 @@ struct PromptCase {
 
 #[derive(Debug, Serialize)]
 struct Report {
+    target_recurrent_rollback_tokens: u32,
+    draft_backend_readout: bool,
+    draft_backend_token_rows: u64,
+    draft_host_fallback_rows: u64,
+    draft_device_feature_rows: u64,
     target_model_path: String,
     draft_model_path: String,
     ctx_size: u32,
@@ -73,6 +95,13 @@ struct Report {
 
 #[derive(Debug, Default, Serialize)]
 struct Summary {
+    verify_windows_in_place: u64,
+    verify_windows_checkpointed: u64,
+    baseline_decode_wall_ms: f64,
+    speculative_decode_wall_ms: f64,
+    baseline_wall_tokens_per_second: f64,
+    speculative_wall_tokens_per_second: f64,
+    speculative_wall_speedup_vs_baseline: f64,
     correct_prompts: usize,
     mismatched_prompts: usize,
     prompt_tokens_total: usize,
@@ -86,6 +115,9 @@ struct Summary {
     baseline_decode_ms: f64,
     speculative_target_decode_ms: f64,
     speculative_draft_decode_ms: f64,
+    /// Wall time resolving verified windows: trimming a rejected suffix or
+    /// retiring an accepted window's checkpoint.
+    speculative_resolve_ms: f64,
     baseline_tokens_per_second: f64,
     speculative_target_tokens_per_second: f64,
     draft_tokens_per_second: f64,
@@ -96,6 +128,10 @@ struct Summary {
 
 #[derive(Debug, Serialize)]
 struct PromptReport {
+    verify_windows_in_place: u64,
+    verify_windows_checkpointed: u64,
+    baseline_decode_wall_ms: f64,
+    speculative_decode_wall_ms: f64,
     id: String,
     category: Option<String>,
     prompt_tokens: usize,
@@ -115,13 +151,17 @@ struct PromptReport {
     speculative_prefill_ms: f64,
     speculative_target_decode_ms: f64,
     speculative_draft_decode_ms: f64,
+    speculative_resolve_ms: f64,
     speculative_ttft_ms: f64,
     baseline_text_preview: String,
     speculative_text_preview: String,
+    baseline_output_tokens: Vec<i32>,
+    speculative_output_tokens: Vec<i32>,
 }
 
 #[derive(Debug)]
 struct Generation {
+    decode_wall_ms: f64,
     tokens: Vec<i32>,
     prefill_ms: f64,
     decode_ms: f64,
@@ -130,12 +170,17 @@ struct Generation {
 
 #[derive(Debug)]
 struct SpecGeneration {
+    verify_windows_in_place: u64,
+    verify_windows_checkpointed: u64,
+    decode_wall_ms: f64,
     tokens: Vec<i32>,
     stats: SpecStats,
     target_prefill_ms: f64,
     draft_prefill_ms: f64,
     target_decode_ms: f64,
     draft_decode_ms: f64,
+    /// Wall time trimming or retiring verified windows.
+    resolve_ms: f64,
     ttft_ms: f64,
 }
 
@@ -149,6 +194,8 @@ struct SpecStats {
 
 fn main() -> Result<()> {
     let args = Args::parse();
+    #[cfg(feature = "dynamic-native-runtime")]
+    skippy_runtime::test_support::require_native_runtime();
     if args.max_new_tokens == 0 {
         bail!("--max-new-tokens must be greater than zero");
     }
@@ -161,7 +208,12 @@ fn main() -> Result<()> {
             args.target_model_path.display()
         );
     }
-    if !args.draft_model_path.is_file() {
+    let valid_draft = if args.dflash {
+        skippy_runtime::is_dflash_draft_path(&args.draft_model_path)
+    } else {
+        args.draft_model_path.is_file()
+    };
+    if !valid_draft {
         bail!(
             "draft model does not exist: {}",
             args.draft_model_path.display()
@@ -171,6 +223,21 @@ fn main() -> Result<()> {
     let prompts = prompt_cases(&args)?;
     if prompts.is_empty() {
         bail!("prompt set is empty");
+    }
+    if args.dflash_lanes == 0
+        || (args.dflash_lanes > 1
+            && ((!args.dflash && !args.verify_reference) || prompts.len() != args.dflash_lanes))
+    {
+        bail!("multiple lanes require --dflash or --verify-reference, and one prompt per lane");
+    }
+    if args.shared_verify && args.dflash_lanes < 2 {
+        bail!("--shared-verify requires multiple DFlash lanes");
+    }
+    if args.shared_draft && args.dflash_lanes < 2 {
+        bail!("--shared-draft requires multiple DFlash lanes");
+    }
+    if args.shared_draft && args.verify_reference {
+        bail!("--verify-reference does not run a draft model");
     }
 
     eprintln!(
@@ -185,11 +252,12 @@ fn main() -> Result<()> {
 
     let mut target_config =
         full_model_config(&args.target_model_path, args.ctx_size, args.n_gpu_layers)?;
-    // This context later verifies drafts, even though its first run is serial.
-    // DFlash includes the current-token anchor; reserve that bound for both
-    // benchmark modes rather than relying on a native default.
-    target_config.recurrent_rollback_tokens =
-        u32::try_from(args.speculative_window.saturating_add(1)).unwrap_or(u32::MAX);
+    target_config.lane_count =
+        u32::try_from(args.dflash_lanes).context("lane count exceeds u32")?;
+    // Both DFlash and native MTP verify drafts after the serial baseline.
+    target_config.recurrent_rollback_tokens = args.recurrent_rollback_tokens.unwrap_or_else(|| {
+        u32::try_from(args.speculative_window.saturating_add(1)).unwrap_or(u32::MAX)
+    });
     let mut target = StageModel::open(&args.target_model_path, &target_config)
         .with_context(|| format!("open target model {}", args.target_model_path.display()))?;
     // Baselines run before any draft exists: an attached DFlash draft makes
@@ -199,7 +267,18 @@ fn main() -> Result<()> {
         eprintln!("baseline {}/{} {}", index + 1, prompts.len(), prompt.id);
         baselines.push(run_baseline(&args, &target, prompt)?);
     }
+    if args.verify_reference {
+        // Capture can change target graph fusion. Exercise that graph when
+        // requested, while still never proposing or rolling back draft tokens.
+        if args.dflash {
+            load_draft(&args, &mut target, &target_config)?;
+        }
+        return verify_reference::run(&args, &target, &baselines);
+    }
     let draft = load_draft(&args, &mut target, &target_config)?;
+    if args.dflash_lanes > 1 {
+        return concurrent_dflash::run(&args, &target, &prompts, &baselines);
+    }
 
     let mut reports = Vec::with_capacity(prompts.len());
     for (index, (prompt, baseline)) in prompts.iter().zip(baselines).enumerate() {
@@ -214,7 +293,13 @@ fn main() -> Result<()> {
     }
 
     let summary = summarize(&reports);
+    let (draft_backend_token_rows, draft_host_fallback_rows) = target.dflash_backend_readout_rows();
     let report = Report {
+        target_recurrent_rollback_tokens: target_config.recurrent_rollback_tokens,
+        draft_backend_readout: target.dflash_backend_readout_enabled(),
+        draft_backend_token_rows,
+        draft_host_fallback_rows,
+        draft_device_feature_rows: target.dflash_device_feature_rows(),
         target_model_path: args.target_model_path.display().to_string(),
         draft_model_path: args.draft_model_path.display().to_string(),
         ctx_size: args.ctx_size,
@@ -352,9 +437,9 @@ fn full_model_config(path: &Path, ctx_size: u32, n_gpu_layers: i32) -> Result<Ru
         kv_unified: None,
         swa_full: None,
         kv_pool_tokens: None,
-        kv_lazy_clear: None,
-        kv_release_pages: None,
-        kv_row_attention: None,
+        kv_lazy_clear: skippy_runtime::KvLazyClear::Auto,
+        kv_release_pages: skippy_runtime::KvPageRelease::Auto,
+        kv_row_attention: skippy_runtime::KvRowAttention::Auto,
         sample_threads: None,
     })
 }
@@ -412,6 +497,10 @@ fn run_prompt_pair(
     };
 
     Ok(PromptReport {
+        verify_windows_in_place: speculative.verify_windows_in_place,
+        verify_windows_checkpointed: speculative.verify_windows_checkpointed,
+        baseline_decode_wall_ms: baseline.decode_wall_ms,
+        speculative_decode_wall_ms: speculative.decode_wall_ms,
         id: prompt.id.clone(),
         category: prompt.category.clone(),
         prompt_tokens: target_tokens.len(),
@@ -431,9 +520,12 @@ fn run_prompt_pair(
         speculative_prefill_ms: speculative.target_prefill_ms + speculative.draft_prefill_ms,
         speculative_target_decode_ms: speculative.target_decode_ms,
         speculative_draft_decode_ms: speculative.draft_decode_ms,
+        speculative_resolve_ms: speculative.resolve_ms,
         speculative_ttft_ms: speculative.ttft_ms,
         baseline_text_preview: preview_text(target, &baseline.tokens)?,
         speculative_text_preview: preview_text(target, &speculative.tokens)?,
+        baseline_output_tokens: baseline.tokens,
+        speculative_output_tokens: speculative.tokens,
     })
 }
 
@@ -445,7 +537,7 @@ fn generate_baseline(
     let mut session = model.create_session()?;
     let prefill_started = Instant::now();
     if prompt_tokens.len() > 1 {
-        session.prefill_chunk(&prompt_tokens[..prompt_tokens.len() - 1])?;
+        session.prefill_chunked(&prompt_tokens[..prompt_tokens.len() - 1])?;
     }
     let prefill_ms = elapsed_ms(prefill_started);
     let mut current = *prompt_tokens.last().expect("checked non-empty prompt");
@@ -466,6 +558,7 @@ fn generate_baseline(
         }
     }
     Ok(Generation {
+        decode_wall_ms: elapsed_ms(started),
         tokens: generated,
         prefill_ms,
         decode_ms,
@@ -488,7 +581,7 @@ fn generate_speculative(
     let mut draft_session = draft.create_session()?;
     let target_prefill_started = Instant::now();
     if run.prompt_tokens.len() > 1 {
-        target_session.prefill_chunk(&run.prompt_tokens[..run.prompt_tokens.len() - 1])?;
+        target_session.prefill_chunked(&run.prompt_tokens[..run.prompt_tokens.len() - 1])?;
     }
     let target_prefill_ms = elapsed_ms(target_prefill_started);
     let draft_prefill_started = Instant::now();
@@ -559,12 +652,16 @@ fn generate_speculative(
     }
 
     Ok(SpecGeneration {
+        verify_windows_in_place: 0,
+        verify_windows_checkpointed: 0,
+        decode_wall_ms: elapsed_ms(started),
         tokens: generated,
         stats,
         target_prefill_ms,
         draft_prefill_ms,
         target_decode_ms,
         draft_decode_ms,
+        resolve_ms: 0.0,
         ttft_ms,
     })
 }
@@ -572,7 +669,7 @@ fn generate_speculative(
 fn reset_draft_to_context(session: &mut StageSession, context_tokens: &[i32]) -> Result<()> {
     session.reset()?;
     if context_tokens.len() > 1 {
-        session.prefill_chunk(&context_tokens[..context_tokens.len() - 1])?;
+        session.prefill_chunked(&context_tokens[..context_tokens.len() - 1])?;
     }
     Ok(())
 }
@@ -595,6 +692,10 @@ fn preview_text(model: &StageModel, tokens: &[i32]) -> Result<String> {
 fn summarize(prompts: &[PromptReport]) -> Summary {
     let mut summary = Summary::default();
     for prompt in prompts {
+        summary.verify_windows_in_place += prompt.verify_windows_in_place;
+        summary.verify_windows_checkpointed += prompt.verify_windows_checkpointed;
+        summary.baseline_decode_wall_ms += prompt.baseline_decode_wall_ms;
+        summary.speculative_decode_wall_ms += prompt.speculative_decode_wall_ms;
         summary.correct_prompts += usize::from(prompt.correct);
         summary.mismatched_prompts += usize::from(!prompt.correct);
         summary.prompt_tokens_total += prompt.prompt_tokens;
@@ -607,7 +708,20 @@ fn summarize(prompts: &[PromptReport]) -> Summary {
         summary.baseline_decode_ms += prompt.baseline_decode_ms;
         summary.speculative_target_decode_ms += prompt.speculative_target_decode_ms;
         summary.speculative_draft_decode_ms += prompt.speculative_draft_decode_ms;
+        summary.speculative_resolve_ms += prompt.speculative_resolve_ms;
     }
+    summary.baseline_wall_tokens_per_second = tokens_per_second(
+        summary.baseline_generated_total,
+        summary.baseline_decode_wall_ms,
+    );
+    summary.speculative_wall_tokens_per_second = tokens_per_second(
+        summary.speculative_generated_total,
+        summary.speculative_decode_wall_ms,
+    );
+    summary.speculative_wall_speedup_vs_baseline = speedup(
+        summary.baseline_decode_wall_ms,
+        summary.speculative_decode_wall_ms,
+    );
     summary.accept_rate = if summary.draft_tokens == 0 {
         0.0
     } else {
@@ -621,8 +735,7 @@ fn summarize(prompts: &[PromptReport]) -> Summary {
     );
     summary.draft_tokens_per_second =
         tokens_per_second(summary.draft_tokens, summary.speculative_draft_decode_ms);
-    let current_spec_total_ms =
-        summary.speculative_target_decode_ms + summary.speculative_draft_decode_ms;
+    let current_spec_total_ms = speculative_total_ms(&summary);
     summary.speculative_total_tokens_per_second =
         tokens_per_second(summary.speculative_generated_total, current_spec_total_ms);
     summary.speculative_speedup_vs_baseline =
@@ -637,8 +750,6 @@ fn summarize(prompts: &[PromptReport]) -> Summary {
 
 fn print_human_summary(report: &Report) {
     let summary = &report.summary;
-    let current_spec_total_ms =
-        summary.speculative_target_decode_ms + summary.speculative_draft_decode_ms;
     eprintln!("speculative pair benchmark:");
     eprintln!(
         "  prompts       total={} correct={} mismatched={}",
@@ -668,27 +779,36 @@ fn print_human_summary(report: &Report) {
     eprintln!(
         "{:<28} {:>12.2} {:>12.2} {:>10.2}x {:>10}",
         "target baseline",
-        summary.baseline_decode_ms,
-        summary.baseline_tokens_per_second,
+        summary.baseline_decode_wall_ms,
+        summary.baseline_wall_tokens_per_second,
         1.0,
-        "actual"
+        "wall"
     );
     eprintln!(
         "{:<28} {:>12.2} {:>12.2} {:>10.2}x {:>10}",
         "target/draft speculative",
-        current_spec_total_ms,
-        summary.speculative_total_tokens_per_second,
-        summary.speculative_speedup_vs_baseline,
-        "actual"
+        summary.speculative_decode_wall_ms,
+        summary.speculative_wall_tokens_per_second,
+        summary.speculative_wall_speedup_vs_baseline,
+        "wall"
     );
     eprintln!();
     eprintln!(
-        "  components    target_verify={:.2}ms draft_propose={:.2}ms target_only={:.2} tok/s draft_only={:.2} tok/s",
+        "  components    target_verify={:.2}ms draft_propose={:.2}ms resolve={:.2}ms target_only={:.2} tok/s draft_only={:.2} tok/s",
         summary.speculative_target_decode_ms,
         summary.speculative_draft_decode_ms,
+        summary.speculative_resolve_ms,
         summary.speculative_target_tokens_per_second,
         summary.draft_tokens_per_second
     );
+}
+
+/// Everything the speculative path spent to decode: verifying, drafting, and
+/// resolving each window.
+fn speculative_total_ms(summary: &Summary) -> f64 {
+    summary.speculative_target_decode_ms
+        + summary.speculative_draft_decode_ms
+        + summary.speculative_resolve_ms
 }
 
 fn tokens_per_second(tokens: usize, elapsed_ms: f64) -> f64 {
@@ -808,5 +928,24 @@ mod tests {
     fn cli_definition_is_internally_consistent() {
         use clap::CommandFactory;
         Args::command().debug_assert();
+    }
+
+    #[test]
+    fn speculative_rate_counts_window_resolution_time() {
+        let summary = Summary {
+            speculative_generated_total: 100,
+            baseline_generated_total: 100,
+            baseline_decode_ms: 2_000.0,
+            speculative_target_decode_ms: 700.0,
+            speculative_draft_decode_ms: 100.0,
+            speculative_resolve_ms: 200.0,
+            ..Summary::default()
+        };
+        assert!((speculative_total_ms(&summary) - 1_000.0).abs() < 1e-9);
+        let rate = tokens_per_second(
+            summary.speculative_generated_total,
+            speculative_total_ms(&summary),
+        );
+        assert!((rate - 100.0).abs() < 1e-9);
     }
 }

@@ -3,6 +3,7 @@ use std::cmp::Ordering;
 mod capacity;
 mod locked;
 mod performance;
+mod ring;
 
 use capacity::{charge_final_layer_kv, layer_required_bytes};
 pub use capacity::{
@@ -12,6 +13,7 @@ pub use capacity::{
 
 pub use locked::{LockedTopologyStage, plan_locked_topology};
 pub use performance::{PlacementObjective, StageDecodeEstimate, ThroughputEstimate};
+pub use ring::{PairwiseRtt, ring_orders_by_cost};
 
 const MINIMUM_AUTO_CONTEXT_LENGTH: u32 = 65_536;
 const CONTEXT_STEPS: &[u32] = &[512, 1024, 2048, 4096, 8192, 16_384, 32_768, 65_536, 131_072];
@@ -66,6 +68,10 @@ pub struct TopologyPlanningInput {
     /// set; defaults to `Throughput`, which is the behaviour `--auto-balance`
     /// has always had.
     pub placement_objective: PlacementObjective,
+    /// Measured round trips between node pairs. When it covers every node of
+    /// a candidate, stages are ordered along the cheapest ring (stage 0 to
+    /// the last stage and back) that still fits, instead of by VRAM.
+    pub pairwise_rtt: Option<PairwiseRtt>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -123,6 +129,8 @@ pub enum TopologyPlanError {
     NoSequenceIdCapacity,
     #[error("requested parallel lanes {requested} exceed sequence-id capacity {capacity}")]
     ParallelLanesExceedSequenceCapacity { requested: usize, capacity: usize },
+    /// `minimum_context` is the smallest context checked: an explicit
+    /// context override when one was given, otherwise the auto floor.
     #[error("no topology can distribute all layers and keep context >= {minimum_context}")]
     NoValidTopology { minimum_context: u32 },
     #[error("locked topology must contain at least {minimum} stages; found {actual}")]
@@ -147,6 +155,8 @@ pub enum TopologyPlanError {
     },
     #[error("locked topology ends at layer {actual_end}; model has {layer_count} layers")]
     LockedIncompleteCoverage { actual_end: u32, layer_count: u32 },
+    /// `minimum_context` is the smallest context checked, as for
+    /// [`TopologyPlanError::NoValidTopology`].
     #[error("locked topology cannot fit context >= {minimum_context}")]
     LockedTopologyDoesNotFit { minimum_context: u32 },
 }
@@ -233,7 +243,20 @@ fn plan_topology_with_required_stage0(
         minimum_context,
         input.context_length_override,
     )?;
+    let smallest_context = smallest_evaluated_context(&context_candidates, minimum_context);
     let nodes = usable_nodes(&input.nodes);
+    // A matrix that misses any usable pair can't rank rings fairly (an
+    // unmeasured candidate would look free), so plan exactly as without one.
+    let without_partial_rtt;
+    let input = if rtt_covers_nodes(input, &nodes) {
+        input
+    } else {
+        without_partial_rtt = TopologyPlanningInput {
+            pairwise_rtt: None,
+            ..input.clone()
+        };
+        &without_partial_rtt
+    };
     let latency_aware = latency_aware_planning(input, &nodes);
 
     let minimum_nodes = input.minimum_nodes.max(1);
@@ -249,9 +272,13 @@ fn plan_topology_with_required_stage0(
             for parallel_lanes in lane_candidates.iter().copied() {
                 let mut best_for_count: Option<CandidatePlan> = None;
                 for_each_node_subset(&nodes, node_count, |subset| {
-                    let Some(candidate) =
-                        fit_candidate(input, subset, context_length, parallel_lanes)
-                    else {
+                    let Some(candidate) = fit_candidate(
+                        input,
+                        subset,
+                        context_length,
+                        parallel_lanes,
+                        required_stage0_node_id,
+                    ) else {
                         return;
                     };
                     if !candidate_has_required_stage0(&candidate, required_stage0_node_id) {
@@ -283,7 +310,9 @@ fn plan_topology_with_required_stage0(
         return Ok(candidate.plan);
     }
 
-    Err(TopologyPlanError::NoValidTopology { minimum_context })
+    Err(TopologyPlanError::NoValidTopology {
+        minimum_context: smallest_context,
+    })
 }
 
 fn validate_input(input: &TopologyPlanningInput) -> Result<(), TopologyPlanError> {
@@ -336,6 +365,14 @@ fn context_candidates(
     candidates.dedup();
     candidates.reverse();
     Ok(candidates)
+}
+
+/// The smallest context a plan was checked at, which is what a "cannot fit"
+/// error reports: the explicit override when one was given (the only
+/// candidate), otherwise the auto floor. Reporting the floor for an override
+/// would name a context the planner never evaluated.
+fn smallest_evaluated_context(candidates: &[u32], minimum_context: u32) -> u32 {
+    candidates.iter().copied().min().unwrap_or(minimum_context)
 }
 
 fn parallel_lane_candidates(
@@ -475,6 +512,7 @@ fn fit_candidate(
     nodes: &[UsableNode],
     context_length: u32,
     parallel_lanes: usize,
+    required_stage0_node_id: Option<&str>,
 ) -> Option<CandidatePlan> {
     let layer_count = input.layer_count as usize;
     if nodes.len() > layer_count {
@@ -484,6 +522,38 @@ fn fit_candidate(
     let layer_weights = layer_weight_bytes(input);
     let layer_required_bytes = input_layer_required_bytes(input, context_length, parallel_lanes)?;
 
+    if let Some(rtt) = input.pairwise_rtt.as_ref().filter(|rtt| !rtt.is_empty()) {
+        let ids = nodes
+            .iter()
+            .map(|node| node.node_id.as_str())
+            .collect::<Vec<_>>();
+        let first = required_stage0_node_id.filter(|id| ids.contains(id));
+        if let Some(orders) = ring_orders_by_cost(rtt, &ids, first) {
+            for order in orders {
+                let ordered = order
+                    .iter()
+                    .filter_map(|id| nodes.iter().find(|node| &node.node_id == id).cloned())
+                    .collect::<Vec<_>>();
+                let refs = order.iter().map(String::as_str).collect::<Vec<_>>();
+                let ring_ms = rtt.ring_rtt_ms(&refs);
+                if let Some(candidate) = pack_stages(
+                    input,
+                    &ordered,
+                    &layer_weights,
+                    &layer_required_bytes,
+                    context_length,
+                    parallel_lanes,
+                    ring_ms,
+                ) {
+                    return Some(candidate);
+                }
+            }
+            // Above the exact-search size the heuristic tries a single order;
+            // if it can't pack, fall back to capacity order rather than drop
+            // a subset that would have fit.
+        }
+    }
+
     let mut capacities = nodes.to_vec();
     capacities.sort_by(|left, right| {
         right
@@ -491,7 +561,27 @@ fn fit_candidate(
             .cmp(&left.usable_vram_bytes)
             .then_with(|| left.node_id.cmp(&right.node_id))
     });
+    pack_stages(
+        input,
+        &capacities,
+        &layer_weights,
+        &layer_required_bytes,
+        context_length,
+        parallel_lanes,
+        estimate_decode_network_ms_per_token(nodes),
+    )
+}
 
+/// Packs contiguous layers onto `capacities` in the given stage order.
+fn pack_stages(
+    input: &TopologyPlanningInput,
+    capacities: &[UsableNode],
+    layer_weights: &[u64],
+    layer_required_bytes: &[u64],
+    context_length: u32,
+    parallel_lanes: usize,
+    estimated_decode_network_ms_per_token: Option<u32>,
+) -> Option<CandidatePlan> {
     let mut next_layer = 0u32;
     let mut stages = Vec::with_capacity(capacities.len());
     let mut minimum_remaining_vram = u64::MAX;
@@ -503,7 +593,7 @@ fn fit_candidate(
         let min_for_later = remaining_nodes.saturating_sub(1) as u32;
         let assignable = remaining_layers.saturating_sub(min_for_later);
         let layer_span = assignable.min(max_contiguous_layers_from(
-            &layer_required_bytes,
+            layer_required_bytes,
             next_layer as usize,
             assignable as usize,
             node.usable_vram_bytes,
@@ -538,7 +628,6 @@ fn fit_candidate(
         return None;
     }
 
-    let estimated_decode_network_ms_per_token = estimate_decode_network_ms_per_token(nodes);
     Some(CandidatePlan {
         plan: TopologyPlan {
             context_length,
@@ -581,10 +670,25 @@ fn input_layer_required_bytes(
     Some(costs)
 }
 
-fn latency_aware_planning(_input: &TopologyPlanningInput, nodes: &[UsableNode]) -> bool {
-    nodes
-        .iter()
-        .any(|node| node.stage_transfer_latency_ms.is_some())
+/// True when there is no matrix, or it measures every pair of usable nodes.
+fn rtt_covers_nodes(input: &TopologyPlanningInput, nodes: &[UsableNode]) -> bool {
+    input.pairwise_rtt.as_ref().is_none_or(|rtt| {
+        let ids = nodes
+            .iter()
+            .map(|node| node.node_id.as_str())
+            .collect::<Vec<_>>();
+        rtt.covers(&ids)
+    })
+}
+
+fn latency_aware_planning(input: &TopologyPlanningInput, nodes: &[UsableNode]) -> bool {
+    input
+        .pairwise_rtt
+        .as_ref()
+        .is_some_and(|rtt| !rtt.is_empty())
+        || nodes
+            .iter()
+            .any(|node| node.stage_transfer_latency_ms.is_some())
 }
 
 fn candidate_has_required_stage0(
@@ -754,6 +858,7 @@ mod tests {
             target_decode_tpot_ms: None,
             auto_balance: false,
             placement_objective: Default::default(),
+            pairwise_rtt: None,
             final_layer_kv_bytes_per_token: 0,
         }
     }
@@ -774,6 +879,7 @@ mod tests {
             target_decode_tpot_ms: None,
             auto_balance: false,
             placement_objective: Default::default(),
+            pairwise_rtt: None,
             final_layer_kv_bytes_per_token: 0,
         }
     }
@@ -834,6 +940,7 @@ mod tests {
             target_decode_tpot_ms: None,
             auto_balance: false,
             placement_objective: Default::default(),
+            pairwise_rtt: None,
             final_layer_kv_bytes_per_token: 0,
         };
         let layer_weights = layer_weight_bytes(&request);
@@ -1165,6 +1272,19 @@ mod tests {
     }
 
     #[test]
+    fn no_fit_reports_the_overridden_context_not_the_floor() {
+        let mut request = input(vec![node("tiny-a", 8), node("tiny-b", 8)]);
+        request.context_length_override = Some(2048);
+
+        assert_eq!(
+            plan_topology(&request),
+            Err(TopologyPlanError::NoValidTopology {
+                minimum_context: 2048
+            })
+        );
+    }
+
+    #[test]
     fn minimum_context_floor_caps_at_native_context() {
         assert_eq!(minimum_valid_context(16_384), 16_384);
         assert_eq!(minimum_valid_context(65_536), 65_536);
@@ -1402,5 +1522,123 @@ mod tests {
             .max()
             .unwrap();
         assert!(capped_stage.layer_end - capped_stage.layer_start < max_layers);
+    }
+
+    fn lab_ring_input() -> TopologyPlanningInput {
+        // Measured on the vast Inkling lab: two Swiss boxes ~5 ms apart, the
+        // others 32-43 ms away. Ids are chosen so id order is the worst ring.
+        let mut request = input(vec![
+            node("a-pt", 14),
+            node("b-ch1", 14),
+            node("c-es", 14),
+            node("d-ch2", 14),
+        ]);
+        request.minimum_nodes = 4;
+        request.context_length_override = Some(16_384);
+        request.parallel_lanes_override = Some(1);
+        let mut rtt = PairwiseRtt::new();
+        for (a, b, ms) in [
+            ("a-pt", "b-ch1", 43),
+            ("a-pt", "d-ch2", 43),
+            ("a-pt", "c-es", 35),
+            ("b-ch1", "d-ch2", 5),
+            ("b-ch1", "c-es", 32),
+            ("d-ch2", "c-es", 32),
+        ] {
+            rtt.insert(a, b, ms);
+        }
+        request.pairwise_rtt = Some(rtt);
+        request
+    }
+
+    fn stage_order(plan: &TopologyPlan) -> Vec<&str> {
+        plan.stages
+            .iter()
+            .map(|stage| stage.node_id.as_str())
+            .collect()
+    }
+
+    #[test]
+    fn pairwise_rtt_orders_stages_along_the_cheapest_ring() {
+        let plan = plan_topology(&lab_ring_input()).unwrap();
+        let order = stage_order(&plan);
+        let ring = lab_ring_input()
+            .pairwise_rtt
+            .unwrap()
+            .ring_rtt_ms(&order)
+            .unwrap();
+        assert_eq!(ring, 115, "{order:?}");
+        assert_eq!(plan.estimated_decode_network_ms_per_token, Some(115));
+        assert_eq!(plan.stages.last().unwrap().layer_end, 40);
+    }
+
+    #[test]
+    fn pairwise_rtt_ring_keeps_the_required_stage0() {
+        let input = lab_ring_input();
+        let plan = plan_topology_with_stage0(&input, "c-es").unwrap();
+        let order = stage_order(&plan);
+        assert_eq!(order[0], "c-es");
+        assert_eq!(input.pairwise_rtt.unwrap().ring_rtt_ms(&order), Some(115));
+    }
+
+    #[test]
+    fn without_pairwise_rtt_stages_keep_capacity_order() {
+        let mut input = lab_ring_input();
+        input.pairwise_rtt = None;
+        let plan = plan_topology(&input).unwrap();
+        assert_eq!(stage_order(&plan), ["a-pt", "b-ch1", "c-es", "d-ch2"]);
+    }
+
+    #[test]
+    fn empty_pairwise_rtt_plans_like_none() {
+        let mut input = lab_ring_input();
+        input.pairwise_rtt = None;
+        let none = plan_topology(&input).unwrap();
+        input.pairwise_rtt = Some(PairwiseRtt::default());
+        let empty = plan_topology(&input).unwrap();
+        assert_eq!(stage_order(&empty), stage_order(&none));
+        assert_eq!(format!("{empty:?}"), format!("{none:?}"));
+    }
+
+    #[test]
+    fn partial_pairwise_rtt_plans_like_none() {
+        let mut input = lab_ring_input();
+        let measured = input.pairwise_rtt.clone();
+        let mut extra = input.nodes[0].clone();
+        extra.node_id = "z-new".to_string();
+        input.nodes.push(extra);
+        input.pairwise_rtt = None;
+        let none = plan_topology(&input).unwrap();
+        input.pairwise_rtt = measured;
+        let partial = plan_topology(&input).unwrap();
+        assert_eq!(format!("{partial:?}"), format!("{none:?}"));
+    }
+
+    #[test]
+    fn ring_planning_stays_fast_with_many_measured_nodes() {
+        let mut input = lab_ring_input();
+        let template = input.nodes[0].clone();
+        input.nodes.clear();
+        let mut rtt = PairwiseRtt::new();
+        for index in 0..12u32 {
+            let mut node = template.clone();
+            node.node_id = format!("n{index:02}");
+            input.nodes.push(node);
+            for other in 0..index {
+                rtt.insert(
+                    &format!("n{index:02}"),
+                    &format!("n{other:02}"),
+                    5 + (index * 7 + other * 13) % 90,
+                );
+            }
+        }
+        input.pairwise_rtt = Some(rtt);
+        let started = std::time::Instant::now();
+        plan_topology(&input).unwrap();
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(10),
+            "planning took {:?}",
+            started.elapsed()
+        );
     }
 }

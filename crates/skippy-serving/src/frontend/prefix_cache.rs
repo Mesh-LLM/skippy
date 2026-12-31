@@ -1,8 +1,9 @@
 use crate::binary_transport::BinaryStageExecutionOptions;
-use crate::binary_transport::forwarded_stage_message_timed;
+use crate::binary_transport::forwarded_stage_message_view_timed;
 use crate::binary_transport::run_binary_stage_message;
 use crate::binary_transport::stage_output_activation_capacity;
 use crate::binary_transport::write_stage_message_conditioned;
+use crate::binary_transport::write_stage_message_view_conditioned;
 use crate::frontend::NativeMtpDraft;
 use crate::frontend::generation::ChainPrefixRestore;
 use crate::frontend::generation::EmbeddedExecutionStats;
@@ -244,29 +245,28 @@ impl StageOpenAiBackend {
         };
         let scheduler_kv = Arc::clone(kv);
         let scheduler_session_id = session_id.to_string();
-        let eviction =
-            self.iteration_scheduler
-                .execute_runtime("embedded-prefix-evict", move |runtime| {
-                    Ok((|| {
-                        runtime
-                            .ensure_session_active(&scheduler_session_id)
-                            .context(
-                                "activate embedded stage-0 session before resident-prefix eviction",
-                            )?;
-                        if let Some(target_tokens) = target_tokens {
-                            scheduler_kv.evict_resident_prefix_for_tokens(
-                                runtime,
-                                &scheduler_session_id,
-                                target_tokens,
-                            )
-                        } else {
-                            scheduler_kv.evict_resident_prefix_for_decode_batch(
-                                runtime,
-                                &scheduler_session_id,
-                            )
-                        }
-                    })())
-                })?;
+        let eviction = self.iteration_scheduler.execute_global_mutation(
+            "embedded-prefix-evict",
+            move |runtime| {
+                Ok((|| {
+                    runtime
+                        .ensure_session_active(&scheduler_session_id)
+                        .context(
+                            "activate embedded stage-0 session before resident-prefix eviction",
+                        )?;
+                    if let Some(target_tokens) = target_tokens {
+                        scheduler_kv.evict_resident_prefix_for_tokens(
+                            runtime,
+                            &scheduler_session_id,
+                            target_tokens,
+                        )
+                    } else {
+                        scheduler_kv
+                            .evict_resident_prefix_for_decode_batch(runtime, &scheduler_session_id)
+                    }
+                })())
+            },
+        )?;
         let (status, error_kind, target_tokens, evicted_entries, evicted_tokens) = match &eviction {
             Ok(eviction) => (
                 if eviction.evicted_entries > 0 {
@@ -347,7 +347,7 @@ impl StageOpenAiBackend {
         let scheduler_session_id = session_id.to_string();
         let scheduler_identity = activation.identity.clone();
         let scheduler_token_ids = token_ids.to_vec();
-        let restored = self.iteration_scheduler.execute_runtime(
+        let restored = self.iteration_scheduler.execute_global_mutation(
             "embedded-prefix-restore",
             move |runtime| {
                 scheduler_kv
@@ -1046,7 +1046,7 @@ impl StageOpenAiBackend {
         let native_mtp_max_tokens = request.speculative.native_mtp.max_draft_tokens;
         let scheduler_decode_message = decode_message.clone();
         let step = request.execution.reserve(StageWork::Decode(1))?;
-        let outcome = self.iteration_scheduler.execute_runtime_timed(
+        let outcome = self.iteration_scheduler.execute_global_mutation_timed(
             "embedded-fused-prefix-decode",
             move |runtime| {
                 let output_capacity = stage_output_activation_capacity(
@@ -1121,9 +1121,10 @@ impl StageOpenAiBackend {
                 sampling: wire_sampling,
                 chat_sampling_metadata: request.chat_sampling_metadata,
                 native_mtp_draft_tokens: request.native_mtp_draft_tokens(),
+                prediction_return_opened: request.prediction_return_opened(),
                 request_class: request.ids.request_class(),
             })?;
-        let forwarded = forwarded_stage_message_timed(
+        let forwarded = forwarded_stage_message_view_timed(
             request.config,
             &fused_message,
             &output,
@@ -1132,9 +1133,9 @@ impl StageOpenAiBackend {
         .map_err(openai_backend_error)?;
         request.record_forwarded_features(false, forwarded.dflash_feature_bytes);
         let write_timer = PhaseTimer::start();
-        write_stage_message_conditioned(
+        write_stage_message_view_conditioned(
             &mut *downstream,
-            &forwarded.message,
+            &forwarded.as_write_view(),
             request.downstream_wire_condition,
         )
         .map_err(openai_io_error)?;
@@ -1205,7 +1206,7 @@ impl StageOpenAiBackend {
                 runtime_lock_hold_ms: token_runtime_lock_hold_ms,
                 activation_encode_ms: forwarded.activation_encode_ms,
                 output_activation_bytes: output.payload.len(),
-                forward_activation_bytes: forwarded.message.activation.len(),
+                forward_activation_bytes: forwarded.activation.len(),
                 forward_write_ms,
                 downstream_wait_ms,
             },

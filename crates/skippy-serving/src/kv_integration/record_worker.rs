@@ -60,7 +60,7 @@ impl WorkerCompletion {
 
 #[derive(Debug)]
 pub(crate) struct ExactStateRecordWorker {
-    sender: Mutex<Option<SyncSender<PendingExactStateRecord>>>,
+    sender: Mutex<Option<SyncSender<QueuedExactStateRecord>>>,
     tasks: Mutex<Vec<JoinHandle<()>>>,
     completion: Arc<WorkerCompletion>,
     pub(super) durable_sender: Mutex<Option<config::durable_spill::DurableSpillSender>>,
@@ -73,7 +73,7 @@ pub(crate) struct ExactStateRecordWorker {
 
 impl ExactStateRecordWorker {
     pub(super) fn new(
-        sender: SyncSender<PendingExactStateRecord>,
+        sender: SyncSender<QueuedExactStateRecord>,
         record_task: JoinHandle<()>,
         durable_task: Option<JoinHandle<()>>,
         durable_sender: Option<config::durable_spill::DurableSpillSender>,
@@ -100,7 +100,7 @@ impl ExactStateRecordWorker {
 
     pub(super) fn with_sender<T>(
         &self,
-        use_sender: impl FnOnce(Option<&SyncSender<PendingExactStateRecord>>) -> T,
+        use_sender: impl FnOnce(Option<&SyncSender<QueuedExactStateRecord>>) -> T,
     ) -> T {
         let sender = self
             .sender

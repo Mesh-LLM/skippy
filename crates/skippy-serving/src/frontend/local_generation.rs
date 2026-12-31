@@ -2,6 +2,7 @@ mod cache_deadline;
 mod decode_step;
 mod dflash_block_size;
 mod dflash_decode;
+mod dflash_verify_rows;
 mod linear_decode;
 mod native_mtp_decode;
 mod receipt_lifecycle;
@@ -98,7 +99,10 @@ impl StageOpenAiBackend {
                     frontend_request_id: finalization.frontend_request_id,
                 })
             }
-            None => Ok(()),
+            None => {
+                config.receipt_unavailable(finalization.request_id, finalization.session_id);
+                Ok(())
+            }
         }
     }
 

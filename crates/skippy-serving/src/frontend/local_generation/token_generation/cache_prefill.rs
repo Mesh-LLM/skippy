@@ -294,7 +294,7 @@ impl StageOpenAiBackend {
             .cancellation
             .is_some_and(skippy_inference_api::CancellationToken::is_cancelled)
         {
-            return Err(InferenceError::backend("request cancelled"));
+            return Err(InferenceError::cancelled("request cancelled"));
         }
         if let Some(kv) = self.kv.as_ref() {
             self.wait_for_pending_exact_records(
@@ -717,7 +717,7 @@ impl StageOpenAiBackend {
             "final_prefill_state",
             token_count as u64,
             move |runtime| {
-                record_state(runtime);
+                record_state(runtime.runtime_mut());
                 if let Some(free_decode_batch) = headroom {
                     let _ = free_decode_batch(runtime);
                 }
@@ -756,7 +756,7 @@ impl StageOpenAiBackend {
         };
         let queued = self
             .iteration_scheduler
-            .execute_runtime_detached("feature-decode-headroom", move |runtime| {
+            .execute_global_mutation_detached("feature-decode-headroom", move |runtime| {
                 let _ = headroom(runtime);
             })
             .is_ok();
@@ -869,7 +869,7 @@ impl StageOpenAiBackend {
     #[allow(clippy::too_many_arguments)]
     fn restore_or_record_kv_on_runtime(
         &self,
-        runtime: &mut RuntimeState,
+        runtime: &mut crate::frontend::iteration_scheduler::GlobalRuntimeMutation<'_>,
         cache_operation: &CacheRuntimeContext,
         ids: &InferenceGenerationIds,
         session_id: &str,

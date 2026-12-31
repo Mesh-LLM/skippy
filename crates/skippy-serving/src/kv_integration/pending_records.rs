@@ -9,6 +9,7 @@
 //! with them, published or not, so such a lookup can wait for the record on
 //! its own token path instead.
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -45,9 +46,13 @@ pub(crate) fn stage_pending_record_wait(configured: PendingRecordWait) -> Pendin
     )
 }
 
+/// A rewarm and a capture can share a page while publishing different prefixes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Registration(u64);
+
 #[derive(Debug)]
 struct PendingRecord {
-    page_id: String,
+    registration: Registration,
     namespace: String,
     token_ids: Vec<i32>,
     queued_at: Instant,
@@ -56,6 +61,7 @@ struct PendingRecord {
 /// Records queued for the worker and not yet settled.
 #[derive(Debug, Default)]
 pub(crate) struct PendingRecords {
+    next: AtomicU64,
     records: Mutex<Vec<PendingRecord>>,
     settled: Condvar,
 }
@@ -89,6 +95,7 @@ pub(crate) struct PendingRecordWaitOutcome {
     /// Token length of the pending record the wait was for when the wait
     /// began.
     pub(crate) pending_tokens: usize,
+    pub(crate) published_tokens: usize,
     pub(crate) waited: Duration,
     /// How the wait ended.
     pub(crate) end: PendingRecordWaitEnd,
@@ -97,33 +104,35 @@ pub(crate) struct PendingRecordWaitOutcome {
 impl PendingRecords {
     /// Register a record before it is handed to the worker, so the worker
     /// cannot settle it first.
-    pub(crate) fn register(&self, page_id: &str, namespace: &str, token_ids: &[i32]) {
+    pub(super) fn register(&self, namespace: &str, token_ids: &[i32]) -> Registration {
+        let registration = Registration(self.next.fetch_add(1, Ordering::Relaxed));
         self.lock().push(PendingRecord {
-            page_id: page_id.to_string(),
+            registration,
             namespace: namespace.to_string(),
             token_ids: token_ids.to_vec(),
             queued_at: Instant::now(),
         });
+        registration
     }
 
-    /// Settle the record for `page_id`, published or dropped, and wake every
+    /// Settle the record for this registration, published or dropped, and wake every
     /// waiting lookup. Returns how long it was pending.
-    pub(crate) fn settle(&self, page_id: &str) -> Option<Duration> {
+    pub(super) fn settle(&self, registration: Registration) -> Option<Duration> {
         let queued_at = {
             let mut records = self.lock();
             let index = records
                 .iter()
-                .position(|record| record.page_id == page_id)?;
+                .position(|record| record.registration == registration)?;
             records.swap_remove(index).queued_at
         };
         self.settled.notify_all();
         Some(queued_at.elapsed())
     }
 
-    /// Settle the record for `page_id` once the worker is done with it, and
+    /// Settle the record for this registration once the worker is done with it, and
     /// report how long it waited to be `published` or dropped.
-    pub(crate) fn settle_record(&self, page_id: &str, tokens: usize, published: bool) {
-        if let Some(pending) = self.settle(page_id) {
+    pub(super) fn settle_record(&self, registration: Registration, tokens: usize, published: bool) {
+        if let Some(pending) = self.settle(registration) {
             log_events::record(&KvRecordSettled {
                 tokens: u64::try_from(tokens).unwrap_or(u64::MAX),
                 pending_ms: pending.as_secs_f64() * 1_000.0,
@@ -157,17 +166,23 @@ impl PendingRecords {
         &self,
         namespace: &str,
         tokens: &[i32],
-        published_tokens: usize,
+        published: impl FnOnce() -> usize,
         deadline: Instant,
         budget: impl FnOnce(usize) -> Option<Duration>,
         cancelled: impl Fn() -> bool,
     ) -> Option<PendingRecordWaitOutcome> {
         let started = Instant::now();
+        let (selected_registration, selected_tokens) =
+            longest_on_path(&self.lock(), namespace, tokens, 0)?;
+        // A longer record may have published before selection. Read the radix
+        // after selecting and release it before taking the pending lock again.
+        let published_tokens = published();
+        let saved = selected_tokens.checked_sub(published_tokens)?;
+        if saved == 0 {
+            return None;
+        }
         let mut records = self.lock();
-        let (selected_page_id, selected_tokens) =
-            longest_on_path(&records, namespace, tokens, published_tokens)?;
-        let budget =
-            budget(selected_tokens - published_tokens).filter(|budget| !budget.is_zero())?;
+        let budget = budget(saved).filter(|budget| !budget.is_zero())?;
         let now = Instant::now();
         let deadline = now
             .checked_add(budget)
@@ -178,7 +193,7 @@ impl PendingRecords {
         let end = loop {
             if !records
                 .iter()
-                .any(|record| record.page_id == selected_page_id)
+                .any(|record| record.registration == selected_registration)
             {
                 break PendingRecordWaitEnd::Settled;
             }
@@ -198,6 +213,7 @@ impl PendingRecords {
         };
         Some(PendingRecordWaitOutcome {
             pending_tokens: selected_tokens,
+            published_tokens,
             waited: started.elapsed(),
             end,
         })
@@ -229,22 +245,22 @@ impl KvStageIntegration {
         {
             return None;
         }
-        let published_tokens = self
-            .radix
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .peek_recurrent(&identity.namespace, &identity.token_ids)
-            .map_or(0, |hit| hit.matched_tokens);
         let outcome = self.pending_records.wait_for_path(
             &identity.namespace,
             &identity.token_ids,
-            published_tokens,
+            || {
+                self.radix
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .peek_recurrent(&identity.namespace, &identity.token_ids)
+                    .map_or(0, |hit| hit.matched_tokens)
+            },
             deadline,
             budget,
             cancelled,
         )?;
         log_events::record(&KvPendingRecordWait {
-            published_tokens: u64::try_from(published_tokens).unwrap_or(u64::MAX),
+            published_tokens: u64::try_from(outcome.published_tokens).unwrap_or(u64::MAX),
             pending_tokens: u64::try_from(outcome.pending_tokens).unwrap_or(u64::MAX),
             waited_ms: outcome.waited.as_secs_f64() * 1_000.0,
             result: outcome.end.result(),
@@ -260,7 +276,7 @@ fn longest_on_path(
     namespace: &str,
     tokens: &[i32],
     published_tokens: usize,
-) -> Option<(String, usize)> {
+) -> Option<(Registration, usize)> {
     records
         .iter()
         .filter(|record| {
@@ -269,7 +285,7 @@ fn longest_on_path(
                 && tokens.starts_with(&record.token_ids)
         })
         .max_by_key(|record| record.token_ids.len())
-        .map(|record| (record.page_id.clone(), record.token_ids.len()))
+        .map(|record| (record.registration, record.token_ids.len()))
 }
 
 #[cfg(test)]

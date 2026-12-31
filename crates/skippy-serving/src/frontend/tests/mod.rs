@@ -67,5 +67,6 @@ mod prompting;
 mod request;
 mod stage_sessions;
 mod support;
+pub(super) use support::split_cancellation_peer;
 mod tts_oracle;
 mod wire_messages;

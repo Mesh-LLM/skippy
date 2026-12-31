@@ -665,7 +665,7 @@ pub async fn run_model_delete(model: &str, yes: bool, json_output: bool) -> Resu
 
     let removed_derived_cache_files =
         crate::models::stage_cache::remove_materialized_stages_for_sources(&paths)?;
-    let mut result = delete::delete_model_by_identifier(model).await?;
+    let mut result = delete::delete_model_files(&paths)?;
     result.removed_derived_cache_files = removed_derived_cache_files;
     let formatter = models_formatter(json_output);
     formatter.render_delete_result(&result)

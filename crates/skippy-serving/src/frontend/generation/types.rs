@@ -113,6 +113,8 @@ pub(in crate::frontend) struct StageOpenAiBackend {
     pub(in crate::frontend) linear_proposal_ingress: Option<LinearProposalIngressConfig>,
     pub(in crate::frontend) kv: Option<Arc<KvStageIntegration>>,
     pub(in crate::frontend) iteration_scheduler: IterationScheduler,
+    pub(in crate::frontend) speculative_block_policy:
+        Arc<Mutex<skippy_scheduler::SpeculativeBlockPolicy>>,
     /// Per-question-kind decision calibration (temperature scaling) discovered
     /// beside the model artifact. `None` serves the backend's native
     /// uncalibrated probabilities.
@@ -133,6 +135,7 @@ pub(in crate::frontend) enum InferenceBackendMode {
         prefill_reply_credit_limit: usize,
         lane_pool: Option<Arc<PersistentStageLanePool>>,
         prediction_returns: Option<Arc<PredictionReturnHub>>,
+        upstream_return_target: crate::binary_transport::direct_return::UpstreamReturnTarget,
     },
 }
 
@@ -190,6 +193,28 @@ pub(in crate::frontend) struct PreparedTextPrompt {
     pub(in crate::frontend) max_tokens: u32,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::frontend) enum LocalTokenLimit {
+    PrefillOnly,
+    Bounded(std::num::NonZeroU32),
+}
+
+impl LocalTokenLimit {
+    pub(in crate::frontend) const fn from_max_tokens(max_tokens: u32) -> Self {
+        match std::num::NonZeroU32::new(max_tokens) {
+            Some(limit) => Self::Bounded(limit),
+            None => Self::PrefillOnly,
+        }
+    }
+
+    pub(in crate::frontend) const fn decode_bound(self) -> Option<std::num::NonZeroU32> {
+        match self {
+            Self::PrefillOnly => None,
+            Self::Bounded(limit) => Some(limit),
+        }
+    }
+}
+
 pub(in crate::frontend) struct LocalGeneration<'a> {
     pub(in crate::frontend) prompt_token_ids: &'a [i32],
     pub(in crate::frontend) recurrent_cache_prefix_token_ids: Option<&'a [i32]>,
@@ -204,10 +229,18 @@ pub(in crate::frontend) struct LocalGeneration<'a> {
     pub(in crate::frontend) hook_runtime: Option<tokio::runtime::Handle>,
     pub(in crate::frontend) cancellation: Option<&'a skippy_inference_api::CancellationToken>,
     pub(in crate::frontend) ids: &'a InferenceGenerationIds,
+    pub(in crate::frontend) stop_contract: crate::frontend::linear_proposal::VerifyStopContract,
+}
+
+impl LocalGeneration<'_> {
+    pub(in crate::frontend) const fn token_limit(&self) -> LocalTokenLimit {
+        LocalTokenLimit::from_max_tokens(self.max_tokens)
+    }
 }
 
 pub(in crate::frontend) struct EmbeddedStageZeroGeneration<'a> {
     pub(in crate::frontend) execution: &'a crate::frontend::stage_execution::StageExecution,
+    pub(in crate::frontend) stop_contract: crate::frontend::linear_proposal::VerifyStopContract,
     pub(in crate::frontend) config: &'a StageConfig,
     pub(in crate::frontend) prefill_chunk_policy: &'a PrefillChunkPolicy,
     pub(in crate::frontend) activation_width: i32,
@@ -215,6 +248,8 @@ pub(in crate::frontend) struct EmbeddedStageZeroGeneration<'a> {
     pub(in crate::frontend) prefill_reply_credit_limit: usize,
     pub(in crate::frontend) lane_pool: Option<Arc<PersistentStageLanePool>>,
     pub(in crate::frontend) prediction_return: Option<PredictionReturnReceiver>,
+    pub(in crate::frontend) upstream_return_target:
+        crate::binary_transport::direct_return::UpstreamReturnTarget,
     pub(in crate::frontend) draft: Option<Arc<Mutex<DraftRunner>>>,
     pub(in crate::frontend) speculative_window: usize,
     pub(in crate::frontend) adaptive_speculative_window: bool,
@@ -378,6 +413,13 @@ impl EmbeddedStageZeroGeneration<'_> {
         if self.split_dflash() {
             self.split_dflash_health.observe(stats);
         }
+    }
+
+    /// Whether this stage opened a stream for the final stage's replies.
+    pub(in crate::frontend) fn prediction_return_opened(&self) -> bool {
+        self.prediction_return
+            .as_ref()
+            .is_some_and(|prediction_return| prediction_return.opened())
     }
 
     /// Draft depth to request of the final stage on decode and verify messages.
@@ -689,6 +731,16 @@ impl GeneratedText {
                 json!(stats.verification_count),
             ),
         ]);
+        if stats.enabled() {
+            timings.insert(
+                "native_mtp_accept_rate".to_string(),
+                json!(stats.accept_rate()),
+            );
+            timings.insert(
+                "native_mtp_draft_yield".to_string(),
+                json!(stats.draft_yield()),
+            );
+        }
         if let Some(telemetry) = self.native_mtp_decode_telemetry {
             telemetry.insert_response_timings(&mut timings);
         }
@@ -720,5 +772,86 @@ fn tokens_per_second(token_count: u32, elapsed_ms: f64) -> f64 {
         f64::from(token_count) * 1_000.0 / elapsed_ms
     } else {
         0.0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn generated_text_with_mtp(native_mtp_stats: NativeMtpStats) -> GeneratedText {
+        GeneratedText {
+            prompt_tokens: 4,
+            completion_tokens: 8,
+            cache_status: "disabled",
+            cached_prompt_tokens: 0,
+            matched_prefix_tokens: 0,
+            suffix_prefill_tokens: 0,
+            cache_hit_kind: None,
+            native_mtp_stats,
+            native_mtp_decode_telemetry: None,
+            verify_window_pipeline_stats: None,
+            speculative_stats: None,
+            prompt_ms: 20.0,
+            predicted_ms: 100.0,
+            queue_wait_ms: 0.0,
+            restore_ms: 0.0,
+            split_prefix_cache: None,
+            text: "ok".to_string(),
+            finish_reason: FinishReason::Stop,
+            stop_sequence: None,
+            detokenize_ms: 0.0,
+            text_emit_ms: 0.0,
+            eog_check_ms: 0.0,
+            token_logprobs: None,
+            receipt: None,
+            activation_wire: None,
+            generation_stats: None,
+        }
+    }
+
+    #[test]
+    fn timings_expose_native_mtp_accept_rate_and_draft_yield() {
+        let zero_timings = generated_text_with_mtp(NativeMtpStats::default())
+            .timings()
+            .expect("zero timings");
+        assert_eq!(zero_timings.get("native_mtp_accept_rate"), None);
+        assert_eq!(zero_timings.get("native_mtp_draft_yield"), None);
+
+        let unverified_draft_timings = generated_text_with_mtp(NativeMtpStats {
+            drafted_tokens: 4,
+            ..NativeMtpStats::default()
+        })
+        .timings()
+        .expect("unverified draft timings");
+        assert_eq!(
+            unverified_draft_timings.get("native_mtp_accept_rate"),
+            Some(&json!(0.0))
+        );
+        assert_eq!(
+            unverified_draft_timings.get("native_mtp_draft_yield"),
+            Some(&json!(0.0))
+        );
+
+        let timings = generated_text_with_mtp(NativeMtpStats {
+            drafted_tokens: 232,
+            accepted_tokens: 93,
+            rejected_tokens: 50,
+            verification_count: 143,
+            ..NativeMtpStats::default()
+        })
+        .timings()
+        .expect("native MTP timings");
+        assert_eq!(timings.get("draft_n"), Some(&json!(232)));
+        assert_eq!(timings.get("draft_n_accepted"), Some(&json!(93)));
+        assert_eq!(timings.get("native_mtp_rejected"), Some(&json!(50)));
+        assert_eq!(
+            timings.get("native_mtp_accept_rate"),
+            Some(&json!(93.0 / 143.0))
+        );
+        assert_eq!(
+            timings.get("native_mtp_draft_yield"),
+            Some(&json!(93.0 / 232.0))
+        );
     }
 }

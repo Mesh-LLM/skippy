@@ -5,7 +5,7 @@ import platform
 import shutil
 
 from .ci_artifacts import read_json
-from .ci_process import capture
+from .ci_process import command
 
 
 def targets():
@@ -13,7 +13,10 @@ def targets():
     bash = shutil.which("bash") if platform.system() == "Windows" else "bash"
     if not bash:
         raise ValueError("target planning requires Git Bash on Windows")
-    plan = json.loads(capture([bash, "scripts/ci-plan.sh"]))
+    # Workflow routing chooses the jobs. A selected package can be a full
+    # target even when the rest of the workflow uses the PR profile.
+    plan = json.loads(command([bash, "scripts/ci-plan.sh"], capture_stdout=True,
+                              overrides={"SKIPPY_CI_PROFILE": "full"}))
     return (
         {row["id"]: row for row in plan["hosts"]["include"]},
         {row["id"]: row for row in plan["runtimes"]["include"]},
@@ -41,6 +44,10 @@ def validate_native_identity(directory, host, runtime, expected_arches=None):
         != (host["os"], host["arch"], runtime["backend"])
     ):
         raise ValueError("native manifest platform/backend does not match matrix row")
+    if host["arch"] == "x86_64" and all(
+        "avx2" in variant["features"] for variant in platform_value.get("cpu_variants", [])
+    ):
+        raise ValueError("native runtime has no CPU library for x86-64 without AVX2")
     if runtime["backend"] == "cuda":
         major = backend["cuda"]["toolkit_major"]
         if type(major) is not int or major != int(runtime["toolkit"].split(".")[0]):

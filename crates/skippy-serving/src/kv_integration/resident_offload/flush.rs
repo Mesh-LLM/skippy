@@ -720,7 +720,7 @@ impl KvStageIntegration {
             .ok()
             .flatten()?;
         if !ancestor.native_kv_passthrough
-            || ancestor.cachegen_kv
+            || ancestor.kv_archive.is_some()
             || ancestor.token_count < self.checkpoint_policy.min_tokens
             || ancestor.token_count >= candidate.token_count
         {

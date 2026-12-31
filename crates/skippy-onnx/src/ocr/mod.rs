@@ -9,14 +9,16 @@ mod math;
 mod orientation;
 mod recognition;
 
-use std::{borrow::Cow, path::Path};
+use std::{borrow::Cow, path::Path, sync::Arc};
 
+use crate::ane_scheduler::{AneAssignment, AneRequest, AneScheduler, request_for_task};
 use crate::execution::Graph as Session;
 use anyhow::{Context, Result, bail};
 use image::GrayImage;
 use serde::Serialize;
 
-use crate::execution::SessionOptions;
+use crate::execution::{Device, SessionOptions};
+use crate::model::OnnxTask;
 
 use self::detection::{detect_lines, detect_prepared, prepare_detector_input};
 use self::layout::{Block, assemble};
@@ -55,6 +57,7 @@ pub struct Document {
 }
 
 pub struct Engine {
+    base_reservation: Option<(Arc<AneScheduler>, AneRequest)>,
     detector: Session,
     recognizers: Recognizers,
     order: Option<Session>,
@@ -82,6 +85,22 @@ impl Engine {
         options: &SessionOptions,
         math: bool,
     ) -> Result<Self> {
+        Self::load_with_scheduler(
+            model_dir,
+            options,
+            math,
+            AneScheduler::shared_default(),
+            false,
+        )
+    }
+
+    pub(crate) fn load_with_scheduler(
+        model_dir: &Path,
+        options: &SessionOptions,
+        math: bool,
+        ane_scheduler: Arc<AneScheduler>,
+        model_managed_ane: bool,
+    ) -> Result<Self> {
         options.validate()?;
         let metadata: serde_json::Value = serde_json::from_slice(
             &std::fs::read(model_dir.join("meta.json")).context("read Indra meta.json")?,
@@ -97,8 +116,14 @@ impl Engine {
                 math::MathReader::load_with_execution(model_dir, options, height)
             })
             .transpose()?;
+        let base_reservation = (options.device == Device::Ane && !model_managed_ane).then(|| {
+            let request =
+                request_for_task(&model_dir.to_string_lossy(), OnnxTask::DocumentOcr, true);
+            (Arc::clone(&ane_scheduler), request)
+        });
         let detector = options.load(&model_dir.join("det.onnx"))?;
-        let recognizers = Recognizers::load(model_dir, &metadata, options)?;
+        let recognizers =
+            Recognizers::load_with_scheduler(model_dir, &metadata, options, ane_scheduler)?;
         let order = model_dir.join("order.onnx");
         let order = order.is_file().then(|| options.load(&order)).transpose()?;
         let orientation = model_dir.join("orient.onnx");
@@ -107,6 +132,7 @@ impl Engine {
             .then(|| options.load(&orientation))
             .transpose()?;
         Ok(Self {
+            base_reservation,
             detector,
             recognizers,
             order,
@@ -132,6 +158,13 @@ impl Engine {
         if image.width() == 0 || image.height() == 0 {
             bail!("document page is empty");
         }
+        let _ane_grant = match &self.base_reservation {
+            Some((scheduler, request)) => match scheduler.schedule_blocking(*request, None)? {
+                AneAssignment::Ane(grant) => Some(grant),
+                AneAssignment::CpuFallback => bail!("OCR requires an ANE slot for this execution"),
+            },
+            None => None,
+        };
         let orientation = self.orientation.as_mut();
         let long_side = self.det_long_side;
         let (upright, prepared) = if self.parallel_preprocess && orientation.is_some() {

@@ -1,43 +1,55 @@
-//! Chooses each DFlash block length from measured cost and acceptance.
-//!
-//! A fixed block length is right for one machine and one kind of text: long
-//! blocks pay where verifying extra rows is cheap and drafts land, short ones
-//! where rows are expensive or drafts miss. This picks, per window, the length
-//! that maximises expected committed tokens per unit of measured time.
-//!
-//! Cost is learned per draft model and shared by every request on it, because
-//! it is a property of the machine. Acceptance is learned per request, seeded
-//! from the shared estimate, because it is a property of the text.
+//! Cost and acceptance estimates for confidence-based DFlash windows.
 
-use std::collections::HashMap;
-use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
-
+pub(super) use skippy_protocol::AdaptiveBlockMode;
 /// Positions tracked for per-position acceptance; longer blocks reuse the last.
 const MAX_TRACKED_POSITIONS: usize = 64;
 /// Weight kept per new observation by the decayed estimates.
-const DECAY: f64 = 0.97;
+pub(super) const DECAY: f64 = 0.97;
 /// Prior acceptance and its weight in pseudo-observations.
 const PRIOR_ACCEPTANCE: f64 = 0.6;
 const PRIOR_WEIGHT: f64 = 2.0;
-/// Every this many windows, the choice is nudged to keep the cost fit spread.
-const EXPLORE_EVERY: u64 = 8;
-const EXPLORE_STEP: usize = 2;
 /// Measured serial steps needed before serial decoding may be chosen.
 pub(super) const MIN_SERIAL_SAMPLES: f64 = 2.0;
 /// Weight, in windows, a request gives the shared acceptance it starts from,
 /// so its own text dominates within a few windows.
-const SEED_ACCEPTANCE_WEIGHT: f64 = 4.0;
+pub(super) const SEED_ACCEPTANCE_WEIGHT: f64 = 4.0;
+/// Windows measured at one row count before their mean prices that count.
+const MIN_ROW_SAMPLES: f64 = 2.0;
 
-/// Whether DFlash block lengths adapt instead of using the configured maximum.
-/// On by default: on every machine measured, adaptive matched or beat the best
-/// fixed length. `SKIPPY_DFLASH_ADAPTIVE=0` pins blocks at the maximum.
-pub(super) fn adaptive_enabled() -> bool {
-    adaptive_enabled_by(std::env::var("SKIPPY_DFLASH_ADAPTIVE").ok().as_deref())
+/// How a single-node request sizes its DFlash windows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum WindowSizing {
+    /// Every window drafts and verifies the configured maximum.
+    Fixed,
+    /// The block length is chosen before drafting, from acceptance by
+    /// position.
+    BlockLength,
+    /// A full block is drafted, then the rows to verify are chosen from the
+    /// draft's own confidence in each token.
+    VerifyRows,
 }
 
-fn adaptive_enabled_by(setting: Option<&str>) -> bool {
-    setting != Some("0")
+/// The sizing `SKIPPY_DFLASH_ADAPTIVE` selects for a draft:
+/// `0` is [`WindowSizing::Fixed`], `block` is [`WindowSizing::BlockLength`]
+/// and `rows` is [`WindowSizing::VerifyRows`]. Anything else, or nothing,
+/// sizes windows after drafting only for a draft that reports its confidence
+/// in each token (a DFlash2 selector), and sizes blocks before drafting for
+/// every other draft.
+pub(super) fn window_sizing(reports_confidences: bool) -> WindowSizing {
+    window_sizing_by(
+        std::env::var("SKIPPY_DFLASH_ADAPTIVE").ok().as_deref(),
+        reports_confidences,
+    )
+}
+
+fn window_sizing_by(setting: Option<&str>, reports_confidences: bool) -> WindowSizing {
+    match setting {
+        Some("0") => WindowSizing::Fixed,
+        Some("block") => WindowSizing::BlockLength,
+        Some("rows") => WindowSizing::VerifyRows,
+        _ if reports_confidences => WindowSizing::VerifyRows,
+        _ => WindowSizing::BlockLength,
+    }
 }
 
 /// Decayed least-squares fit of `time = intercept + slope * rows`, plus the
@@ -57,6 +69,8 @@ pub(super) struct BlockCost {
     draft_time_sum: f64,
     serial_weight: f64,
     serial_time_sum: f64,
+    /// Decayed weight and time sum of the windows seen at each row count.
+    by_rows: Vec<(f64, f64)>,
 }
 
 impl BlockCost {
@@ -70,7 +84,7 @@ impl BlockCost {
         self.serial_weight >= MIN_SERIAL_SAMPLES * DECAY.powi(2)
     }
 
-    fn serial_micros(&self) -> Option<f64> {
+    pub(super) fn serial_micros(&self) -> Option<f64> {
         self.serial_measured()
             .then(|| self.serial_time_sum / self.serial_weight)
     }
@@ -82,6 +96,36 @@ impl BlockCost {
         self.sum_time = self.sum_time * DECAY + micros;
         self.sum_rows_sq = self.sum_rows_sq * DECAY + rows * rows;
         self.sum_rows_time = self.sum_rows_time * DECAY + rows * micros;
+        let index = rows as usize;
+        if index <= MAX_TRACKED_POSITIONS {
+            if self.by_rows.len() <= index {
+                self.by_rows.resize(index + 1, (0.0, 0.0));
+            }
+            let (weight, time) = &mut self.by_rows[index];
+            *weight = *weight * DECAY + 1.0;
+            *time = *time * DECAY + micros;
+        }
+    }
+
+    /// Time of one target step over `rows` rows. One row is the measured
+    /// serial step. More rows are the mean of the windows measured at that
+    /// row count once there are a few, because the cost of a row falls as a
+    /// window grows and a line through every count misprices short windows;
+    /// counts not yet measured read the fitted line.
+    pub(super) fn step_micros(&self, rows: usize) -> Option<f64> {
+        if rows <= 1 {
+            return self.serial_micros().or_else(|| self.verify_micros(1));
+        }
+        match self.by_rows.get(rows) {
+            // `n` windows at one count weigh `1 + DECAY + ... + DECAY^(n-1)`:
+            // one weighs 1.0 and two 1.97, so this threshold (1.88) means
+            // "from the second window on". A lone window is often the one that
+            // built the count's graph, so it does not price the count alone.
+            Some(&(weight, time)) if weight >= MIN_ROW_SAMPLES * DECAY.powi(2) => {
+                Some(time / weight)
+            }
+            _ => self.verify_micros(rows),
+        }
     }
 
     pub(super) fn observe_draft(&mut self, micros: f64) {
@@ -89,7 +133,7 @@ impl BlockCost {
         self.draft_time_sum = self.draft_time_sum * DECAY + micros;
     }
 
-    fn draft_micros(&self) -> f64 {
+    pub(super) fn draft_micros(&self) -> f64 {
         if self.draft_weight > 0.0 {
             self.draft_time_sum / self.draft_weight
         } else {
@@ -159,127 +203,14 @@ impl Acceptance {
         self
     }
 
-    fn conditional(&self, position: usize) -> f64 {
+    pub(super) fn conditional(&self, position: usize) -> f64 {
         let position = position.min(MAX_TRACKED_POSITIONS - 1);
         (self.accepted[position] / self.reached[position]).clamp(0.0, 1.0)
     }
-
-    /// Expected tokens a block of `drafts` commits: its accepted prefix plus
-    /// the one token the target always contributes.
-    fn expected_tokens(&self, drafts: usize) -> f64 {
-        let mut survive = 1.0;
-        let mut expected = 1.0;
-        for position in 0..drafts {
-            survive *= self.conditional(position);
-            expected += survive;
-        }
-        expected
-    }
 }
-
-/// Picks the block length with the best expected tokens per microsecond.
-/// Returns 0 when a measured serial step beats every block; serial decoding is
-/// never chosen before serial steps were measured.
-pub(super) fn choose_block(
-    cost: &BlockCost,
-    acceptance: &Acceptance,
-    max_drafts: usize,
-    window_index: u64,
-) -> usize {
-    if max_drafts == 0 {
-        return 0;
-    }
-    // Before the fit has two row counts, alternate between short and full
-    // blocks so it gets them.
-    if cost.verify_micros(1).is_none() {
-        return if window_index.is_multiple_of(2) {
-            max_drafts
-        } else {
-            max_drafts.div_ceil(2)
-        };
-    }
-    let draft = cost.draft_micros();
-    let serial_rate = cost.serial_micros().map_or(0.0, |serial| 1.0 / serial);
-    let mut best = (0, serial_rate);
-    for drafts in 1..=max_drafts {
-        let Some(verify) = cost.verify_micros(drafts + 1) else {
-            continue;
-        };
-        let rate = acceptance.expected_tokens(drafts) / (draft + verify);
-        if rate > best.1 {
-            best = (drafts, rate);
-        }
-    }
-    let chosen = best.0;
-    if chosen == 0 || window_index % EXPLORE_EVERY != EXPLORE_EVERY - 1 {
-        return chosen;
-    }
-    // Alternate the nudge's direction so the fit sees rows on both sides.
-    if (window_index / EXPLORE_EVERY).is_multiple_of(2) {
-        (chosen + EXPLORE_STEP).min(max_drafts)
-    } else {
-        chosen.saturating_sub(EXPLORE_STEP).max(1)
-    }
-}
-
-/// Shared per-draft-model estimates, learned across requests.
-#[derive(Clone, Debug, Default)]
-pub(super) struct SharedBlockModel {
-    pub(super) cost: BlockCost,
-    pub(super) acceptance: Acceptance,
-}
-
-fn registry() -> &'static Mutex<HashMap<PathBuf, SharedBlockModel>> {
-    static REGISTRY: OnceLock<Mutex<HashMap<PathBuf, SharedBlockModel>>> = OnceLock::new();
-    REGISTRY.get_or_init(Default::default)
-}
-
-/// The current shared estimates for a draft model.
-pub(super) fn shared_model(draft_model_path: &Path) -> SharedBlockModel {
-    registry()
-        .lock()
-        .map(|models| models.get(draft_model_path).cloned().unwrap_or_default())
-        .unwrap_or_default()
-}
-
-/// Folds one measured serial step into the shared estimates for a draft model.
-pub(super) fn record_shared_serial(draft_model_path: &Path, micros: f64) {
-    if let Ok(mut models) = registry().lock() {
-        models
-            .entry(draft_model_path.to_path_buf())
-            .or_default()
-            .cost
-            .observe_serial(micros);
-    }
-}
-
-/// Folds one window into the shared estimates for a draft model.
-pub(super) fn record_shared(
-    draft_model_path: &Path,
-    verify_rows: usize,
-    verify_micros: f64,
-    draft_micros: f64,
-    drafts: usize,
-    accepted: usize,
-) {
-    if let Ok(mut models) = registry().lock() {
-        let model = models.entry(draft_model_path.to_path_buf()).or_default();
-        model.cost.observe_verify(verify_rows, verify_micros);
-        model.cost.observe_draft(draft_micros);
-        model.acceptance.observe(drafts, accepted);
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn adaptive_is_on_unless_turned_off() {
-        assert!(adaptive_enabled_by(None));
-        assert!(adaptive_enabled_by(Some("1")));
-        assert!(!adaptive_enabled_by(Some("0")));
-    }
 
     fn linear_cost(intercept: f64, slope: f64, draft: f64) -> BlockCost {
         let mut cost = BlockCost::default();
@@ -294,12 +225,42 @@ mod tests {
         cost
     }
 
-    /// The same conditional acceptance `p` at every position.
-    fn uniform_acceptance(p: f64) -> Acceptance {
-        Acceptance {
-            accepted: vec![p * 100.0; MAX_TRACKED_POSITIONS],
-            reached: vec![100.0; MAX_TRACKED_POSITIONS],
+    #[test]
+    fn the_setting_selects_how_windows_are_sized() {
+        use WindowSizing::{BlockLength, Fixed, VerifyRows};
+        // Unset, rows are chosen after drafting only for a draft that scores
+        // its tokens; every other draft keeps block lengths chosen before.
+        assert_eq!(window_sizing_by(None, true), VerifyRows);
+        assert_eq!(window_sizing_by(None, false), BlockLength);
+        assert_eq!(window_sizing_by(Some("1"), true), VerifyRows);
+        assert_eq!(window_sizing_by(Some("1"), false), BlockLength);
+        // Explicit settings apply to every draft.
+        for scores in [true, false] {
+            assert_eq!(window_sizing_by(Some("rows"), scores), VerifyRows);
+            assert_eq!(window_sizing_by(Some("block"), scores), BlockLength);
+            assert_eq!(window_sizing_by(Some("0"), scores), Fixed);
         }
+    }
+
+    #[test]
+    fn measured_row_counts_price_themselves_and_others_read_the_fit() {
+        // A concave cost: the second row is dear, later rows are cheap.
+        let mut cost = BlockCost::default();
+        for _ in 0..4 {
+            cost.observe_verify(2, 21_000.0);
+            cost.observe_verify(8, 38_000.0);
+        }
+        cost.observe_verify(4, 99_000.0);
+        cost.observe_serial(16_000.0);
+        cost.observe_serial(16_000.0);
+
+        assert!((cost.step_micros(1).unwrap() - 16_000.0).abs() < 1e-6);
+        assert!((cost.step_micros(2).unwrap() - 21_000.0).abs() < 1e-6);
+        assert!((cost.step_micros(8).unwrap() - 38_000.0).abs() < 1e-6);
+        // One window at four rows is not enough to price four rows.
+        let fitted = cost.verify_micros(4).unwrap();
+        assert!((cost.step_micros(4).unwrap() - fitted).abs() < 1e-6);
+        assert!((cost.step_micros(6).unwrap() - cost.verify_micros(6).unwrap()).abs() < 1e-6);
     }
 
     #[test]
@@ -308,97 +269,6 @@ mod tests {
         let fitted = cost.verify_micros(10).unwrap();
         assert!((fitted - 45_000.0).abs() < 1.0, "{fitted}");
         assert!((cost.draft_micros() - 3_000.0).abs() < 1e-6);
-    }
-
-    #[test]
-    fn expected_tokens_compound_per_position() {
-        let mut acceptance = Acceptance {
-            accepted: vec![0.0; MAX_TRACKED_POSITIONS],
-            reached: vec![1.0; MAX_TRACKED_POSITIONS],
-        };
-        acceptance.accepted[0] = 0.5;
-        acceptance.accepted[1] = 0.5;
-        // 1 + 0.5 + 0.25
-        assert!((acceptance.expected_tokens(2) - 1.75).abs() < 1e-9);
-    }
-
-    #[test]
-    fn cheap_rows_and_good_drafts_choose_long_blocks() {
-        let cost = linear_cost(25_000.0, 300.0, 1_000.0);
-        let acceptance = uniform_acceptance(0.85);
-        assert!(choose_block(&cost, &acceptance, 15, 0) >= 10);
-    }
-
-    #[test]
-    fn expensive_rows_or_poor_drafts_choose_short_blocks() {
-        let costly = linear_cost(25_000.0, 6_000.0, 3_000.0);
-        let good = uniform_acceptance(0.85);
-        let poor = uniform_acceptance(0.35);
-        let cheap = linear_cost(25_000.0, 300.0, 1_000.0);
-        assert!(choose_block(&costly, &good, 15, 0) <= 6);
-        assert!(choose_block(&cheap, &poor, 15, 0) <= 4);
-    }
-
-    #[test]
-    fn hopeless_drafts_decode_serially_once_serial_steps_are_measured() {
-        let mut cost = linear_cost(25_000.0, 4_000.0, 8_000.0);
-        let acceptance = uniform_acceptance(0.0);
-        assert!(
-            choose_block(&cost, &acceptance, 15, 0) > 0,
-            "an unmeasured serial step is never chosen"
-        );
-        cost.observe_serial(29_000.0);
-        cost.observe_serial(29_000.0);
-        assert_eq!(choose_block(&cost, &acceptance, 15, 0), 0);
-    }
-
-    #[test]
-    fn a_steep_noisy_fit_does_not_make_serial_look_free() {
-        // Verify windows of 5 to 8 rows whose noise suggests a steep slope; the
-        // fitted one-row cost must not undercut the measured serial step.
-        let mut cost = BlockCost::default();
-        for (rows, micros) in [(5, 30_000.0), (8, 60_000.0), (5, 31_000.0), (8, 59_000.0)] {
-            cost.observe_verify(rows, micros);
-        }
-        assert!(cost.verify_micros(1).unwrap() >= 1.0);
-        cost.observe_serial(26_000.0);
-        cost.observe_serial(26_000.0);
-        let acceptance = uniform_acceptance(0.75);
-        assert!(choose_block(&cost, &acceptance, 7, 0) > 0);
-    }
-
-    #[test]
-    fn requests_start_from_lightly_weighted_shared_acceptance() {
-        let shared = Acceptance {
-            accepted: vec![90.0; MAX_TRACKED_POSITIONS],
-            reached: vec![100.0; MAX_TRACKED_POSITIONS],
-        };
-        let mut seeded = shared.capped();
-        assert!((seeded.conditional(0) - 0.9).abs() < 1e-9, "rate is kept");
-        // Three misses at the first position should pull it well below the seed.
-        for _ in 0..3 {
-            seeded.observe(8, 0);
-        }
-        assert!(seeded.conditional(0) < 0.6, "{}", seeded.conditional(0));
-    }
-
-    #[test]
-    fn unfitted_cost_alternates_block_lengths() {
-        let cost = BlockCost::default();
-        let acceptance = Acceptance::default();
-        assert_eq!(choose_block(&cost, &acceptance, 15, 0), 15);
-        assert_eq!(choose_block(&cost, &acceptance, 15, 1), 8);
-    }
-
-    #[test]
-    fn exploration_nudges_both_ways() {
-        let cost = linear_cost(25_000.0, 2_000.0, 2_000.0);
-        let acceptance = uniform_acceptance(0.7);
-        let base = choose_block(&cost, &acceptance, 15, 0);
-        let up = choose_block(&cost, &acceptance, 15, EXPLORE_EVERY - 1);
-        let down = choose_block(&cost, &acceptance, 15, 2 * EXPLORE_EVERY - 1);
-        assert_eq!(up, (base + EXPLORE_STEP).min(15));
-        assert_eq!(down, base.saturating_sub(EXPLORE_STEP).max(1));
     }
 
     #[test]

@@ -71,7 +71,7 @@ struct StartedRecordWorker {
 struct RecordWorkerConfig<'a> {
     config: &'a StageConfig,
     resident: bool,
-    worker_cachegen: bool,
+    worker_archive: Option<skippy_cache::KvArchiveCodec>,
     exact_max_entries: usize,
     exact_byte_limits: ExactStateByteLimits,
     l3: Option<&'a Arc<L3Tier>>,
@@ -84,7 +84,7 @@ fn start_exact_record_worker(settings: RecordWorkerConfig<'_>) -> Result<Started
     let RecordWorkerConfig {
         config,
         resident,
-        worker_cachegen,
+        worker_archive,
         exact_max_entries,
         exact_byte_limits,
         l3,
@@ -95,7 +95,7 @@ fn start_exact_record_worker(settings: RecordWorkerConfig<'_>) -> Result<Started
     let radix = Arc::new(Mutex::new(UnifiedRadixCache::new()));
     let exact_blobs = Arc::new(Mutex::new(CacheBlobStore::default()));
     let (exact_state_record_tx, exact_state_record_rx) =
-        std::sync::mpsc::sync_channel::<PendingExactStateRecord>(EXACT_STATE_RECORD_CAPACITY);
+        std::sync::mpsc::sync_channel::<super::QueuedExactStateRecord>(EXACT_STATE_RECORD_CAPACITY);
     let worker_radix = radix.clone();
     let worker_exact_blobs = exact_blobs.clone();
     let worker_l3 = l3.cloned();
@@ -145,7 +145,7 @@ fn start_exact_record_worker(settings: RecordWorkerConfig<'_>) -> Result<Started
     let worker_completion = Arc::new(super::WorkerCompletion::default());
     let (durable_spill_tx, durable_spill_task) = start_durable_spill_worker(
         worker_l3.clone(),
-        worker_cachegen,
+        worker_archive,
         EXACT_STATE_RECORD_QUEUE_BYTES,
         &config.stage_id,
         Some(&worker_completion),
@@ -160,13 +160,14 @@ fn start_exact_record_worker(settings: RecordWorkerConfig<'_>) -> Result<Started
         .name(format!("skippy-exact-cache-{}", config.stage_id))
         .spawn(move || {
             let _record_completion = record_completion;
-            let mut backlog =
-                super::record_backlog::RecordBacklog::new(|pending: &PendingExactStateRecord| {
-                    pending.admission_credit.class()
+            let mut backlog = super::record_backlog::RecordBacklog::new(
+                |pending: &super::QueuedExactStateRecord| {
+                    pending.record.admission_credit.class()
                         == super::exact_state::CaptureAdmission::Continuation
-                });
+                },
+            );
             while let Some(pending) = backlog.next(&exact_state_record_rx) {
-                let fill_claim = pending.l3_fill_claim.clone();
+                let fill_claim = pending.record.l3_fill_claim.clone();
                 #[cfg(test)]
                 worker_exact_state_worker_received
                     .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
@@ -214,7 +215,7 @@ fn start_exact_record_worker(settings: RecordWorkerConfig<'_>) -> Result<Started
                             worker_l2.as_ref(),
                             DurableRecordTarget {
                                 l3: None,
-                                cachegen_enabled: worker_cachegen,
+                                archive_codec: worker_archive,
                                 #[cfg(test)]
                                 before_l3_spill: None,
                             },
@@ -438,7 +439,7 @@ impl KvStageIntegration {
             // stage's host-RAM checkpoint store, so it owns that budget.
             (!admitted.resident).then_some(resident_checkpoint_max_bytes),
         );
-        let worker_cachegen = cachegen_serving_enabled(config, cache_config.codec);
+        let worker_archive = disk_archive_codec(config, cache_config.codec);
         let shutdown_deadline = Arc::default();
         let StartedRecordWorker {
             radix,
@@ -466,7 +467,7 @@ impl KvStageIntegration {
         } = start_exact_record_worker(RecordWorkerConfig {
             config,
             resident: admitted.resident,
-            worker_cachegen,
+            worker_archive,
             exact_max_entries,
             exact_byte_limits,
             l3: l3.as_ref(),
@@ -541,7 +542,7 @@ impl KvStageIntegration {
             exact_state_record_queue_bytes,
             l2,
             l3,
-            cachegen_serving_enabled: worker_cachegen,
+            disk_archive: worker_archive,
             inflight_fills,
             dense_without_recurrent,
             resident_checkpoint_max_bytes,
@@ -901,7 +902,7 @@ fn store_exact_radix_record(
         l2,
         DurableRecordTarget {
             l3,
-            cachegen_enabled: false,
+            archive_codec: None,
             before_l3_spill: None,
         },
         pending,
@@ -920,7 +921,7 @@ fn store_exact_radix_record_with_codec(
 ) -> Result<Option<PendingDurableSpill>> {
     let DurableRecordTarget {
         l3,
-        cachegen_enabled,
+        archive_codec,
         #[cfg(test)]
         before_l3_spill,
     } = durable;
@@ -1038,17 +1039,27 @@ fn store_exact_radix_record_with_codec(
             if let Some(before_l3_spill) = before_l3_spill {
                 before_l3_spill();
             }
-            spill_exact_record_to_l3(l3, cachegen_enabled, durable_spill);
+            spill_exact_record_to_l3(l3, archive_codec, durable_spill);
         }
         return Ok(None);
     }
     Ok(durable_spill)
 }
 
-fn cachegen_serving_enabled(config: &StageConfig, codec: StageKvCacheCodec) -> bool {
-    if codec != StageKvCacheCodec::CacheGen {
-        return false;
-    }
+/// The lossy L3 archive the serving worker encodes KV pages with, or `None`
+/// for exact native KV pages. The archive codec runs on the host, so no backend
+/// qualifies or disqualifies it; only the page's own types do, at encode time.
+fn disk_archive_codec(
+    config: &StageConfig,
+    codec: StageKvCacheCodec,
+) -> Option<skippy_cache::KvArchiveCodec> {
+    let archive = match codec {
+        StageKvCacheCodec::Native => return None,
+        StageKvCacheCodec::CacheGen => skippy_cache::KvArchiveCodec::CacheGen,
+        StageKvCacheCodec::TurboQuant => return Some(skippy_cache::KvArchiveCodec::TurboQuant),
+    };
+    // CacheGen restores through the native device importer, which only Metal
+    // builds offer for these page types.
     let device = config
         .selected_device
         .as_ref()
@@ -1057,12 +1068,13 @@ fn cachegen_serving_enabled(config: &StageConfig, codec: StageKvCacheCodec) -> b
     let metal = device.contains("metal") || device.starts_with("mtl");
     let key = config.cache_type_k.trim().to_ascii_lowercase();
     let value = config.cache_type_v.trim().to_ascii_lowercase();
-    let qualified = matches!(
-        (key.as_str(), value.as_str()),
-        ("f32", "f32") | ("f32", "f16") | ("f16", "f32")
-    );
-    if metal && qualified {
-        return true;
+    if metal
+        && matches!(
+            (key.as_str(), value.as_str()),
+            ("f32", "f32") | ("f32", "f16") | ("f16", "f32")
+        )
+    {
+        return Some(archive);
     }
     let _ =
         skippy_events::diagnostics::emit(skippy_events::diagnostics::ServingDiagnostic::Warning {
@@ -1073,19 +1085,7 @@ fn cachegen_serving_enabled(config: &StageConfig, codec: StageKvCacheCodec) -> b
                 config.stage_id, device, config.cache_type_k, config.cache_type_v
             )),
         });
-    false
-}
-
-fn cachegen_descriptor_is_qualified(desc: &RuntimeKvPageDesc) -> bool {
-    if desc.component_count != 0 {
-        return false;
-    }
-    matches!(
-        (desc.k_type, desc.v_type),
-        (skippy_runtime::GGML_TYPE_F32, skippy_runtime::GGML_TYPE_F32)
-            | (skippy_runtime::GGML_TYPE_F32, skippy_runtime::GGML_TYPE_F16)
-            | (skippy_runtime::GGML_TYPE_F16, skippy_runtime::GGML_TYPE_F32)
-    )
+    None
 }
 
 /// Either kill-switch variable resolving to `off` disables the cache, so an
@@ -1372,7 +1372,7 @@ mod tests {
             None,
             DurableRecordTarget {
                 l3: Some(&tier),
-                cachegen_enabled: true,
+                archive_codec: Some(skippy_cache::KvArchiveCodec::CacheGen),
                 before_l3_spill: None,
             },
             pending_kv("cachegen", &tokens, desc.clone(), &budget),
@@ -1383,12 +1383,18 @@ mod tests {
             .locate_longest("model", &tokens, tokens.len())
             .unwrap()
             .expect("CacheGen L3 location");
-        assert!(location.cachegen_kv);
+        assert_eq!(
+            location.kv_archive,
+            Some(skippy_cache::KvArchiveCodec::CacheGen)
+        );
         assert!(!location.native_kv_passthrough);
         assert_eq!(location.kv_decoded_bytes, desc.payload_bytes);
         assert!(location.kv_bytes < location.kv_decoded_bytes);
         let fill = tier.load(&location).expect("CacheGen L3 fill");
-        assert!(fill.cachegen_kv);
+        assert_eq!(
+            fill.kv_archive,
+            Some(skippy_cache::KvArchiveCodec::CacheGen)
+        );
         let archive = fill.payload.kv_bytes().unwrap().unwrap();
         skippy_cache::cachegen::archive::validate_archive(
             archive.as_ref(),
@@ -1419,7 +1425,7 @@ mod tests {
             None,
             DurableRecordTarget {
                 l3: Some(&tier),
-                cachegen_enabled: true,
+                archive_codec: Some(skippy_cache::KvArchiveCodec::CacheGen),
                 before_l3_spill: None,
             },
             pending_kv("native", &tokens, desc, &budget),
@@ -1430,7 +1436,71 @@ mod tests {
             .locate_longest("model", &tokens, tokens.len())
             .unwrap()
             .expect("native L3 location");
-        assert!(!location.cachegen_kv);
+        assert_eq!(location.kv_archive, None);
+        assert!(location.native_kv_passthrough);
+        assert_eq!(location.kv_bytes, location.kv_decoded_bytes);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn turboquant_write_persists_a_turboquant_archive_or_keeps_the_native_page() {
+        // F16 rows of 128 key channels and 128 value channels: the smallest
+        // page both TurboQuant streams can rotate or quantize whole.
+        let mut desc = kv_descriptor(
+            skippy_runtime::GGML_TYPE_F16,
+            skippy_runtime::GGML_TYPE_F16,
+            256,
+        );
+        desc.k_row_bytes = 256;
+        desc.v_row_bytes = 256;
+        desc.payload_bytes = desc.token_count * u64::from(desc.k_row_bytes + desc.v_row_bytes);
+
+        let write = |name: &str, v_type: u32| {
+            let radix = Mutex::new(UnifiedRadixCache::new());
+            let blobs = Mutex::new(CacheBlobStore::new(64));
+            let (root, tier) = test_l3(name);
+            let tokens = (0..256).collect::<Vec<_>>();
+            let mut desc = desc.clone();
+            desc.v_type = v_type;
+            store_exact_radix_record_with_codec(
+                &radix,
+                &blobs,
+                8,
+                limits(0, 0),
+                None,
+                DurableRecordTarget {
+                    l3: Some(&tier),
+                    archive_codec: Some(skippy_cache::KvArchiveCodec::TurboQuant),
+                    before_l3_spill: None,
+                },
+                pending_kv(name, &tokens, desc.clone(), &StorageBudget::new()),
+            )
+            .unwrap();
+            let location = tier
+                .locate_longest("model", &tokens, tokens.len())
+                .unwrap()
+                .expect("L3 location");
+            (root, tier, location, desc)
+        };
+
+        let (root, tier, location, desc) = write("turboquant", skippy_runtime::GGML_TYPE_F16);
+        assert_eq!(
+            location.kv_archive,
+            Some(skippy_cache::KvArchiveCodec::TurboQuant)
+        );
+        assert!(!location.native_kv_passthrough);
+        assert_eq!(location.kv_decoded_bytes, desc.payload_bytes);
+        assert!(location.kv_bytes < location.kv_decoded_bytes / 2);
+        let fill = tier.load(&location).expect("TurboQuant L3 fill");
+        let archive = fill.payload.kv_bytes().unwrap().unwrap();
+        skippy_cache::turboquant::validate_archive(archive.as_ref(), desc.payload_bytes as usize)
+            .expect("serving write must persist a valid TurboQuant archive");
+        let _ = std::fs::remove_dir_all(root);
+
+        // A value stream already stored in blocks has no plain rows to rotate.
+        let (root, _tier, location, _) =
+            write("turboquant-block-values", skippy_runtime::GGML_TYPE_Q8_0);
+        assert_eq!(location.kv_archive, None);
         assert!(location.native_kv_passthrough);
         assert_eq!(location.kv_bytes, location.kv_decoded_bytes);
         let _ = std::fs::remove_dir_all(root);
