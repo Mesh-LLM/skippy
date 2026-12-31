@@ -135,11 +135,20 @@ in `skippy-guardrails`; the OpenAI-facing decorator is
 `mesh_compact` extra field, while Skippy-hosted backends fill the runtime
 context limit from the loaded stage config before composing compaction with the
 tool-call guardrail wrapper. That override remains available to ordinary Chat
-Completions. Accepted `/v1/responses` turns instead force `mesh_compact: false`
+Completions and to `/v1/messages`. Accepted `/v1/responses` turns instead force `mesh_compact: false`
 after validating `truncation`, because absent, `null`, and `"disabled"`
 Responses truncation must preserve the complete input; `"auto"` is rejected.
 The separate `/v1/responses/compact` operation is explicit and does not inherit
 that marker.
+
+From 90% of the context limit, compaction removes old retry messages, then tool
+results from the oldest on, until the estimate is at 80%. The results that the
+model has not answered yet, those of a last assistant message with `tool_calls`,
+are never removed: a result that is too large on its own reaches the backend,
+which reports the context limit. The note to the model is added to the first
+system message when there is one, and each compacted request logs one `info`
+event with what it removed. A `mesh_compact` that is not a boolean is refused
+with a 400.
 
 The intended composition is still middleware-style and model-adjacent:
 compaction sits next to the guardrail wrapper, not inside OpenAI ingress routes

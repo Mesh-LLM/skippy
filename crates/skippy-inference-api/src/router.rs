@@ -1443,6 +1443,10 @@ fn lifecycle_route(uri: &Uri) -> InferenceFrontendRoute {
 #[cfg(test)]
 #[path = "router/max_tool_calls_tests.rs"]
 mod max_tool_calls_tests;
+
+#[cfg(test)]
+#[path = "router/stream_delta_usage_tests.rs"]
+mod stream_delta_usage_tests;
 #[cfg(test)]
 #[path = "router_tests.rs"]
 mod tests;

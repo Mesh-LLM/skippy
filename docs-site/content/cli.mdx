@@ -198,7 +198,7 @@ Use the separate `skippy-quantize` tool to convert or quantize local weights.
 | `installed` | List GGUF models, ONNX bundles, and installed layer packages in the local Hugging Face cache. |
 | `updates [REPO]` | Check for newer revisions with `--check`. To refresh cached files, name a repository or use `--all`. The alias is `update`. |
 | `delete MODEL` | Preview removal of a specific model from local storage. Apply with `--yes`. |
-| `cleanup` | Preview removal of Skippy-managed model files. Filter by age with `--unused-since 30d` or `--unused-since 12h`. Apply with `--yes`. |
+| `cleanup` | Preview removal of Skippy-managed model files. Filter by age with `--unused-since 30d` or `--unused-since 12h`, counted from the last download or `skippy serve` start. A stage served with `--config` does not renew it. Apply with `--yes`. |
 | `prune` | Preview removal of stale derived stage artifacts. Apply with `--yes`. |
 | `package [SOURCE]` | Plan, submit, or manage a Hugging Face Jobs layer-package build. See the options below. |
 | `certify MODEL` | Verify a layer package. Choose `--package-only` for package checks and stage materialization, or `--api-base URL` to include runtime smoke checks. Use `--report-out FILE` to save the report. Runtime smoke defaults are `--prompt 'Say ok.'` and `--max-tokens 2`. |

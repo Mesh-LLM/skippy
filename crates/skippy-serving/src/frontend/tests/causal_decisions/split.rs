@@ -233,7 +233,7 @@ async fn metered_split_completion_cancelled_during_final_flush() -> Result<()> {
             None,
             None,
             InferenceGenerationIds::new_with_trust(Default::default(), None, false, Some([7; 16])),
-            |_| Err(InferenceError::cancelled("client disconnected during flush")),
+            |_, _| Err(InferenceError::cancelled("client disconnected during flush")),
         );
         matches!(result, Err(error) if error.kind() == skippy_inference_api::InferenceErrorKind::Cancelled)
     })

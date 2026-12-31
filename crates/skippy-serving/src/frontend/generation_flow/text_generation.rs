@@ -61,7 +61,7 @@ impl StageOpenAiBackend {
         hook_runtime: Option<tokio::runtime::Handle>,
         cancellation: Option<&skippy_inference_api::CancellationToken>,
         ids: InferenceGenerationIds,
-        on_text_chunk: impl FnMut(&str) -> InferenceResult<()>,
+        on_text_chunk: impl FnMut(&str, usize) -> InferenceResult<()>,
     ) -> InferenceResult<GeneratedText> {
         let generation_timer = PhaseTimer::start();
         self.telemetry

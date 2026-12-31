@@ -165,6 +165,9 @@ the recommended speculative draft. Direct downloads verify selected files and
 include a catalog projector when present. Serving the same reference reuses the
 Hub cache. The reported
 SHA-256 describes the bytes obtained but is not an external authenticity claim.
+It is checked against the one Hugging Face lists for each large (LFS) file: a
+file that differs is damaged or was edited in the cache, so it is deleted from
+the cache and the command fails. Run it again to download the file.
 
 Skippy uses the Hugging Face Hub cache, honoring `HF_HUB_CACHE`,
 `HUGGINGFACE_HUB_CACHE`, `HF_HOME`, and `XDG_CACHE_HOME` in that order. Hub
