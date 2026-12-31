@@ -85,7 +85,9 @@ async fn install_with_source_policy(
         cache.clone(),
     )
     .with_skippy_abi_version(skippy_abi_version)
-    .with_bundle_dirs(sources.bundle_dirs.clone());
+    .with_bundle_dirs(sources.bundle_dirs.clone())
+    .with_downloads_allowed(options.allow_download)
+    .with_verification_policy(options.verification_policy);
     let resolution = match resolver.resolve(&options.selection) {
         Ok(resolution) => resolution,
         Err(err) => {
