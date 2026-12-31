@@ -296,6 +296,13 @@ pub fn manifest_artifact_bytes(artifact: &serde_json::Value) -> Option<u64> {
         .and_then(|value| value.as_u64())
 }
 
+pub fn manifest_artifact_sha256(artifact: &serde_json::Value) -> Option<String> {
+    artifact
+        .get("sha256")
+        .and_then(|value| value.as_str())
+        .map(str::to_string)
+}
+
 fn verify_package_v2_metadata(package_dir: &Path, manifest_bytes: &[u8]) -> Result<()> {
     let manifest: PackageManifestV2 =
         serde_json::from_slice(manifest_bytes).context("parse package-v2 manifest")?;
