@@ -5,12 +5,15 @@
 //! under a cap on what it adds to any generating request's gap.
 
 use super::StepPolicy;
-use super::cost::{CacheCaptureShape, MixOrSplit, StepCostModel, StepShape};
+use super::cost::{CacheCaptureShape, CacheRestoreShape, MixOrSplit, StepCostModel, StepShape};
 use super::plan::{
     CaptureHeld, DecodeRows, Held, HoldReason, PlanError, PlannedCapture, PlannedChunk, StepClass,
     StepDecision, StepPlan,
 };
+use super::plan::{ImportHeld, PlannedImport, PlannedStaging, StagingHeld, TransferHoldReason};
 use super::view::{CacheCaptureOffer, CacheCaptureUrgency, StepMixing, StepView, WaitingPrompt};
+use super::view::{DeviceImportOffer, PrefixKey, TransferDirection};
+use std::collections::BTreeSet;
 use std::num::{NonZeroU32, NonZeroUsize};
 use std::time::Duration;
 
@@ -288,6 +291,178 @@ fn build_capture_decision(
     })
 }
 
+const DEFAULT_MAX_CONCURRENT_STAGINGS: NonZeroUsize = NonZeroUsize::new(4).unwrap();
+
+/// Admit off-GPU `L3/L2 -> Host` staging reads alongside a step, coalescing
+/// sibling offers that share a [`PrefixKey`] with an active transfer, a staged
+/// device import, or an earlier admitted staging read.
+#[must_use]
+pub fn plan_staging_offers(
+    view: &StepView<'_>,
+    max_concurrent_stagings: NonZeroUsize,
+) -> (Vec<PlannedStaging>, Vec<StagingHeld>) {
+    let offers = view.staging_offers();
+    if offers.is_empty() {
+        return (Vec::new(), Vec::new());
+    }
+    let mut covered: BTreeSet<PrefixKey> = view
+        .active_transfers()
+        .iter()
+        .filter_map(|transfer| transfer.prefix)
+        .chain(view.device_imports().iter().map(|import| import.prefix))
+        .collect();
+    let active_stagings = view
+        .active_transfers()
+        .iter()
+        .filter(|transfer| transfer.direction == TransferDirection::L3ToHost)
+        .count();
+    let mut indices: Vec<usize> = (0..offers.len()).collect();
+    indices.sort_by_key(|&idx| offers[idx].order);
+    let mut admitted = Vec::new();
+    let mut held = Vec::new();
+    for idx in indices {
+        let offer = offers[idx];
+        if !covered.insert(offer.prefix) {
+            held.push(StagingHeld {
+                staging: idx,
+                reason: TransferHoldReason::Coalesced,
+            });
+        } else if active_stagings.saturating_add(admitted.len()) >= max_concurrent_stagings.get() {
+            held.push(StagingHeld {
+                staging: idx,
+                reason: TransferHoldReason::BusContention,
+            });
+        } else {
+            admitted.push(PlannedStaging { staging: idx });
+        }
+    }
+    (admitted, held)
+}
+
+fn attach_stagings(
+    view: &StepView<'_>,
+    mut decision: StepDecision,
+    max_concurrent_stagings: NonZeroUsize,
+) -> Result<StepDecision, PlanError> {
+    if view.staging_offers().is_empty() {
+        return Ok(decision);
+    }
+    let (stagings, held_stagings) = plan_staging_offers(view, max_concurrent_stagings);
+    decision.plan = decision.plan.with_stagings(view, stagings, held_stagings)?;
+    Ok(decision)
+}
+
+fn plan_import_from_view(
+    view: &StepView<'_>,
+    cost: &dyn StepCostModel,
+    effective_stall_cap: Duration,
+    last_step_stalled_decode: bool,
+) -> Result<Option<StepDecision>, PlanError> {
+    let imports = view.device_imports();
+    if imports.is_empty() {
+        return Ok(None);
+    }
+    let direct_generating = !view.generating().is_empty();
+    let off_primary_cycling = view.engine().off_primary_cycling;
+    let generating_active = direct_generating || off_primary_cycling;
+    let active_bus_bytes = view.active_bus_bytes();
+    let bus_contention = if active_bus_bytes > 0 {
+        cost.predict_import(&CacheRestoreShape {
+            bytes: active_bus_bytes,
+            chain_depth: 0,
+        })
+    } else {
+        Duration::ZERO
+    };
+    let evaluate = |offer: DeviceImportOffer| -> Result<Duration, TransferHoldReason> {
+        if view
+            .limits()
+            .pool_room_tokens
+            .is_some_and(|room| offer.kv_room_tokens > room)
+        {
+            return Err(TransferHoldReason::KvHeadroom);
+        }
+        let base_predicted = cost.predict_import(&offer.shape);
+        let effective_predicted = base_predicted.saturating_add(bus_contention);
+        if generating_active && last_step_stalled_decode {
+            return Err(TransferHoldReason::StallCap);
+        }
+        if direct_generating {
+            if effective_predicted <= effective_stall_cap {
+                Ok(effective_predicted)
+            } else if base_predicted <= effective_stall_cap {
+                Err(TransferHoldReason::BusContention)
+            } else {
+                Err(TransferHoldReason::StallCap)
+            }
+        } else if off_primary_cycling {
+            if view
+                .engine()
+                .next_verify_wave_eta
+                .is_some_and(|eta| effective_predicted <= eta)
+            {
+                Ok(effective_predicted)
+            } else if view
+                .engine()
+                .next_verify_wave_eta
+                .is_some_and(|eta| base_predicted <= eta)
+            {
+                Err(TransferHoldReason::BusContention)
+            } else {
+                Err(TransferHoldReason::StallCap)
+            }
+        } else {
+            Ok(effective_predicted)
+        }
+    };
+
+    let mut outcomes = Vec::with_capacity(imports.len());
+    for (idx, &offer) in imports.iter().enumerate() {
+        outcomes.push((idx, offer.order, evaluate(offer)));
+    }
+    let Some((selected_idx, predicted)) = outcomes
+        .iter()
+        .filter_map(|&(idx, order, res)| res.ok().map(|predicted| (idx, order, predicted)))
+        .min_by_key(|&(_, order, _)| order)
+        .map(|(idx, _, predicted)| (idx, predicted))
+    else {
+        return Ok(None);
+    };
+    let mut held = Vec::with_capacity(imports.len().saturating_sub(1));
+    for &(idx, _, res) in &outcomes {
+        if idx == selected_idx {
+            continue;
+        }
+        let reason = match res {
+            Ok(_) => TransferHoldReason::StepFull,
+            Err(reason) => reason,
+        };
+        held.push(ImportHeld {
+            import: idx,
+            reason,
+        });
+    }
+    held.sort_by_key(|entry| imports[entry.import].order);
+    let plan = StepPlan::import(
+        view,
+        vec![PlannedImport {
+            import: selected_idx,
+        }],
+        held,
+    )?;
+    Ok(Some(StepDecision {
+        class: StepClass::CacheImport,
+        plan,
+        predicted,
+        predicted_stall: if generating_active {
+            predicted
+        } else {
+            Duration::ZERO
+        },
+        shrunk: false,
+    }))
+}
+
 fn plan_capture_from_view(
     view: &StepView<'_>,
     cost: &dyn StepCostModel,
@@ -367,6 +542,7 @@ fn plan_capture_from_view(
 #[derive(Clone, Debug)]
 pub struct CacheCapturePolicy {
     stall_cap: StallCap,
+    max_concurrent_stagings: NonZeroUsize,
     last_effective_stall_cap: Duration,
     last_step_stalled_decode: bool,
 }
@@ -375,9 +551,19 @@ impl CacheCapturePolicy {
     pub fn new(stall_cap: StallCap) -> Self {
         Self {
             stall_cap,
+            max_concurrent_stagings: DEFAULT_MAX_CONCURRENT_STAGINGS,
             last_effective_stall_cap: stall_cap.get(),
             last_step_stalled_decode: false,
         }
+    }
+
+    pub const fn with_max_concurrent_stagings(mut self, max: NonZeroUsize) -> Self {
+        self.max_concurrent_stagings = max;
+        self
+    }
+
+    pub const fn max_concurrent_stagings(&self) -> NonZeroUsize {
+        self.max_concurrent_stagings
     }
 
     pub const fn stall_cap(&self) -> StallCap {
@@ -410,7 +596,23 @@ impl CacheCapturePolicy {
         };
         self.last_step_stalled_decode =
             !view.generating().is_empty() || view.engine().off_primary_cycling;
-        Ok(Some(decision))
+        attach_stagings(view, decision, self.max_concurrent_stagings).map(Some)
+    }
+
+    pub fn plan_import(
+        &mut self,
+        view: &StepView<'_>,
+        cost: &dyn StepCostModel,
+    ) -> Result<Option<StepDecision>, PlanError> {
+        let cap = effective_stall_cap(self.stall_cap, view, cost);
+        self.last_effective_stall_cap = cap;
+        let Some(decision) = plan_import_from_view(view, cost, cap, self.last_step_stalled_decode)?
+        else {
+            return Ok(None);
+        };
+        self.last_step_stalled_decode =
+            !view.generating().is_empty() || view.engine().off_primary_cycling;
+        attach_stagings(view, decision, self.max_concurrent_stagings).map(Some)
     }
 
     pub fn note_compute_step(&mut self, stalled_decode: bool) {
@@ -420,6 +622,7 @@ impl CacheCapturePolicy {
 
 pub struct SetupAwarePartition {
     params: PartitionParams,
+    max_concurrent_stagings: NonZeroUsize,
     holds: Holds,
     stall_cap_decodes: u32,
     cadence_steps: u64,
@@ -480,12 +683,22 @@ impl SetupAwarePartition {
     pub fn new(params: PartitionParams) -> Self {
         Self {
             params,
+            max_concurrent_stagings: DEFAULT_MAX_CONCURRENT_STAGINGS,
             holds: Holds::default(),
             stall_cap_decodes: 0,
             cadence_steps: 0,
             last_effective_stall_cap: params.stall_cap.get(),
             last_step_stalled_decode: false,
         }
+    }
+
+    pub const fn with_max_concurrent_stagings(mut self, max: NonZeroUsize) -> Self {
+        self.max_concurrent_stagings = max;
+        self
+    }
+
+    pub const fn max_concurrent_stagings(&self) -> NonZeroUsize {
+        self.max_concurrent_stagings
     }
 
     pub const fn params(&self) -> PartitionParams {
@@ -517,7 +730,26 @@ impl SetupAwarePartition {
         if let Some(max_hold) = self.params.max_hold {
             self.holds.update(view, &decision.plan, max_hold);
         }
-        Ok(Some(decision))
+        attach_stagings(view, decision, self.max_concurrent_stagings).map(Some)
+    }
+
+    pub fn plan_import(
+        &mut self,
+        view: &StepView<'_>,
+        cost: &dyn StepCostModel,
+    ) -> Result<Option<StepDecision>, PlanError> {
+        let cap = effective_stall_cap(self.params.stall_cap, view, cost);
+        let Some(decision) = plan_import_from_view(view, cost, cap, self.last_step_stalled_decode)?
+        else {
+            return Ok(None);
+        };
+        self.last_effective_stall_cap = cap;
+        self.last_step_stalled_decode =
+            !view.generating().is_empty() || view.engine().off_primary_cycling;
+        if let Some(max_hold) = self.params.max_hold {
+            self.holds.update(view, &decision.plan, max_hold);
+        }
+        attach_stagings(view, decision, self.max_concurrent_stagings).map(Some)
     }
 }
 
@@ -534,6 +766,16 @@ impl StepPolicy for SetupAwarePartition {
         view: &StepView<'_>,
         cost: &dyn StepCostModel,
     ) -> Result<StepDecision, PlanError> {
+        let has_shutdown_capture = view
+            .captures()
+            .iter()
+            .any(|offer| offer.urgency == CacheCaptureUrgency::Shutdown);
+        if has_shutdown_capture && let Some(decision) = self.plan_capture(view, cost)? {
+            return Ok(decision);
+        }
+        if let Some(decision) = self.plan_import(view, cost)? {
+            return Ok(decision);
+        }
         if let Some(decision) = self.plan_capture(view, cost)? {
             return Ok(decision);
         }
@@ -582,7 +824,7 @@ impl StepPolicy for SetupAwarePartition {
         if let Some(max_hold) = self.params.max_hold {
             self.holds.update(view, &decision.plan, max_hold);
         }
-        Ok(decision)
+        attach_stagings(view, decision, self.max_concurrent_stagings)
     }
 
     fn observe(&mut self, shape: &StepShape, _took: Duration) {

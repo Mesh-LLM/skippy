@@ -2,6 +2,7 @@
 //! waiting to prefill, and what one step may hold. Built once per step on
 //! the scheduler's own thread; the policy reads it and keeps nothing.
 
+use super::cost::CacheRestoreShape;
 use std::num::{NonZeroU32, NonZeroU64, NonZeroUsize};
 use std::time::Duration;
 
@@ -404,12 +405,55 @@ pub struct CacheCaptureOffer {
     pub kind: CacheCaptureKind,
 }
 
+/// Direction of an in-flight memory transfer occupying shared bus bandwidth.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TransferDirection {
+    /// Off-GPU durable read into host staging memory.
+    L3ToHost,
+    /// Host-to-device import populating KV/recurrent state on the compute lane.
+    HostToDevice,
+    /// Device-to-host capture copy.
+    DeviceToHost,
+}
+
+/// An in-flight host/device memory transfer occupying shared bus bandwidth.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ActiveBusTransfer {
+    pub bytes_remaining: NonZeroU64,
+    pub direction: TransferDirection,
+    /// Prefix being populated when sibling waiters can coalesce on this transfer.
+    pub prefix: Option<PrefixKey>,
+}
+
+/// A pending off-GPU `L3/L2 -> Host` staging read offered to the step planner.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StagingOffer {
+    pub order: u64,
+    pub prefix: PrefixKey,
+    pub tokens: NonZeroUsize,
+    pub shape: CacheRestoreShape,
+}
+
+/// A staged host checkpoint ready for a step-boundary `Host -> Device` import.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DeviceImportOffer {
+    pub order: u64,
+    pub prefix: PrefixKey,
+    pub tokens: NonZeroUsize,
+    /// KV-pool tokens required on device before importing this checkpoint.
+    pub kv_room_tokens: usize,
+    pub shape: CacheRestoreShape,
+}
+
 /// Everything a policy may know at a step.
 #[derive(Clone, Copy, Debug)]
 pub struct StepView<'a> {
     generating: &'a [GeneratingRequest],
     waiting: &'a [WaitingPrompt],
     captures: &'a [CacheCaptureOffer],
+    staging_offers: &'a [StagingOffer],
+    device_imports: &'a [DeviceImportOffer],
+    active_transfers: &'a [ActiveBusTransfer],
     limits: StepLimits,
     engine: EngineFacts,
     mixing: StepMixing,
@@ -417,12 +461,16 @@ pub struct StepView<'a> {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ViewError {
-    /// Nothing is generating, no prompt has a chunk offered, and no cache capture is offered.
+    /// Nothing is generating, no prompt has a chunk offered, and no cache work is offered.
     NoWork,
     /// Two waiting prompts share an order.
     OrderTwice,
     /// Two cache capture offers share an order.
     CaptureOrderTwice,
+    /// Two staging offers share an order.
+    StagingOrderTwice,
+    /// Two device-import offers share an order.
+    ImportOrderTwice,
     /// A delta cache capture has parent_tokens >= tokens.
     InvalidCaptureDelta,
     /// An offer reaches past what is left of its prompt.
@@ -446,9 +494,23 @@ impl<'a> StepView<'a> {
         captures: &'a [CacheCaptureOffer],
         limits: StepLimits,
     ) -> Result<Self, ViewError> {
+        Self::new_with_transfers(generating, waiting, captures, &[], &[], &[], limits)
+    }
+
+    pub fn new_with_transfers(
+        generating: &'a [GeneratingRequest],
+        waiting: &'a [WaitingPrompt],
+        captures: &'a [CacheCaptureOffer],
+        staging_offers: &'a [StagingOffer],
+        device_imports: &'a [DeviceImportOffer],
+        active_transfers: &'a [ActiveBusTransfer],
+        limits: StepLimits,
+    ) -> Result<Self, ViewError> {
         if generating.is_empty()
             && waiting.iter().all(|prompt| prompt.offer.is_none())
             && captures.is_empty()
+            && staging_offers.is_empty()
+            && device_imports.is_empty()
         {
             return Err(ViewError::NoWork);
         }
@@ -485,14 +547,34 @@ impl<'a> StepView<'a> {
         }) {
             return Err(ViewError::InvalidCaptureDelta);
         }
+        let mut staging_orders: Vec<u64> = staging_offers.iter().map(|offer| offer.order).collect();
+        staging_orders.sort_unstable();
+        if staging_orders.windows(2).any(|pair| pair[0] == pair[1]) {
+            return Err(ViewError::StagingOrderTwice);
+        }
+        let mut import_orders: Vec<u64> = device_imports.iter().map(|offer| offer.order).collect();
+        import_orders.sort_unstable();
+        if import_orders.windows(2).any(|pair| pair[0] == pair[1]) {
+            return Err(ViewError::ImportOrderTwice);
+        }
         Ok(Self {
             generating,
             waiting,
             captures,
+            staging_offers,
+            device_imports,
+            active_transfers,
             limits,
             engine: EngineFacts::default(),
             mixing: StepMixing::Mixed,
         })
+    }
+
+    pub fn with_active_transfers(self, active_transfers: &'a [ActiveBusTransfer]) -> Self {
+        Self {
+            active_transfers,
+            ..self
+        }
     }
 
     pub fn with_engine(self, engine: EngineFacts) -> Self {
@@ -555,6 +637,25 @@ impl<'a> StepView<'a> {
 
     pub fn captures(&self) -> &'a [CacheCaptureOffer] {
         self.captures
+    }
+
+    pub fn staging_offers(&self) -> &'a [StagingOffer] {
+        self.staging_offers
+    }
+
+    pub fn device_imports(&self) -> &'a [DeviceImportOffer] {
+        self.device_imports
+    }
+
+    pub fn active_transfers(&self) -> &'a [ActiveBusTransfer] {
+        self.active_transfers
+    }
+
+    /// Total remaining bytes across all active transfers currently sharing the bus.
+    pub fn active_bus_bytes(&self) -> u64 {
+        self.active_transfers.iter().fold(0u64, |acc, transfer| {
+            acc.saturating_add(transfer.bytes_remaining.get())
+        })
     }
 
     pub fn limits(&self) -> StepLimits {

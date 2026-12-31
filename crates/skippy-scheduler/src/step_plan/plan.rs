@@ -68,6 +68,63 @@ pub struct CaptureHeld {
     pub reason: HoldReason,
 }
 
+/// Why a staging or device-import offer was not admitted in this step.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum TransferHoldReason {
+    /// Predicted `Host -> Device` import (plus bus contention) exceeded the stall cap or wave ETA.
+    StallCap,
+    /// Active bus transfers already saturate the shared transfer budget.
+    BusContention,
+    /// Device KV-pool headroom is smaller than the import's token requirement.
+    KvHeadroom,
+    /// Another step-boundary import took this step's slot.
+    StepFull,
+    /// An active transfer or earlier offer already covers the same prefix; coalesce instead.
+    Coalesced,
+}
+
+impl TransferHoldReason {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::StallCap => "stall_cap",
+            Self::BusContention => "bus_contention",
+            Self::KvHeadroom => "kv_headroom",
+            Self::StepFull => "step_full",
+            Self::Coalesced => "coalesced",
+        }
+    }
+}
+
+/// A staged checkpoint scheduled for `Host -> Device` import in this step.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PlannedImport {
+    /// Position in [`StepView::device_imports`].
+    pub import: usize,
+}
+
+/// A staged checkpoint left out of this step's device import.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ImportHeld {
+    /// Position in [`StepView::device_imports`].
+    pub import: usize,
+    pub reason: TransferHoldReason,
+}
+
+/// An off-GPU `L3/L2 -> Host` staging read admitted to start alongside this step.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PlannedStaging {
+    /// Position in [`StepView::staging_offers`].
+    pub staging: usize,
+}
+
+/// An off-GPU staging offer deferred or coalesced in this step.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StagingHeld {
+    /// Position in [`StepView::staging_offers`].
+    pub staging: usize,
+    pub reason: TransferHoldReason,
+}
+
 /// Why a plan was refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PlanError {
@@ -88,6 +145,15 @@ pub enum PlanError {
     CaptureTwice,
     CaptureHeldAndPlanned,
     CaptureHeldTwice,
+    NoSuchImport,
+    ImportTwice,
+    ImportHeldAndPlanned,
+    ImportHeldTwice,
+    ImportOverPoolRoom,
+    NoSuchStaging,
+    StagingTwice,
+    StagingHeldAndPlanned,
+    StagingHeldTwice,
 }
 
 /// One step: the generating rows, or not, and a chunk of each prompt taken.
@@ -98,6 +164,10 @@ pub struct StepPlan {
     held: Vec<Held>,
     captures: Vec<PlannedCapture>,
     held_captures: Vec<CaptureHeld>,
+    imports: Vec<PlannedImport>,
+    held_imports: Vec<ImportHeld>,
+    stagings: Vec<PlannedStaging>,
+    held_stagings: Vec<StagingHeld>,
 }
 
 impl StepPlan {
@@ -179,6 +249,10 @@ impl StepPlan {
             held,
             captures: Vec::new(),
             held_captures: Vec::new(),
+            imports: Vec::new(),
+            held_imports: Vec::new(),
+            stagings: Vec::new(),
+            held_stagings: Vec::new(),
         })
     }
 
@@ -217,7 +291,97 @@ impl StepPlan {
             held: Vec::new(),
             captures,
             held_captures,
+            imports: Vec::new(),
+            held_imports: Vec::new(),
+            stagings: Vec::new(),
+            held_stagings: Vec::new(),
         })
+    }
+
+    /// Build a step-boundary device-import plan, verifying indices and KV-pool headroom.
+    pub fn import(
+        view: &StepView<'_>,
+        imports: Vec<PlannedImport>,
+        held_imports: Vec<ImportHeld>,
+    ) -> Result<Self, PlanError> {
+        if imports.is_empty() {
+            return Err(PlanError::Empty);
+        }
+        let mut seen = vec![false; view.device_imports().len()];
+        let mut required_room = 0usize;
+        for planned in &imports {
+            let offer = view
+                .device_imports()
+                .get(planned.import)
+                .ok_or(PlanError::NoSuchImport)?;
+            if std::mem::replace(&mut seen[planned.import], true) {
+                return Err(PlanError::ImportTwice);
+            }
+            required_room = required_room.saturating_add(offer.kv_room_tokens);
+        }
+        if view
+            .limits()
+            .pool_room_tokens
+            .is_some_and(|room| required_room > room)
+        {
+            return Err(PlanError::ImportOverPoolRoom);
+        }
+        let mut held_seen = vec![false; view.device_imports().len()];
+        for hold in &held_imports {
+            if hold.import >= view.device_imports().len() {
+                return Err(PlanError::NoSuchImport);
+            }
+            if seen[hold.import] {
+                return Err(PlanError::ImportHeldAndPlanned);
+            }
+            if std::mem::replace(&mut held_seen[hold.import], true) {
+                return Err(PlanError::ImportHeldTwice);
+            }
+        }
+        Ok(Self {
+            decode: DecodeRows::None,
+            chunks: Vec::new(),
+            held: Vec::new(),
+            captures: Vec::new(),
+            held_captures: Vec::new(),
+            imports,
+            held_imports,
+            stagings: Vec::new(),
+            held_stagings: Vec::new(),
+        })
+    }
+
+    /// Attach off-GPU staging admissions/holds to an existing compute, capture, or import plan.
+    pub fn with_stagings(
+        mut self,
+        view: &StepView<'_>,
+        stagings: Vec<PlannedStaging>,
+        held_stagings: Vec<StagingHeld>,
+    ) -> Result<Self, PlanError> {
+        let mut seen = vec![false; view.staging_offers().len()];
+        for planned in &stagings {
+            if planned.staging >= view.staging_offers().len() {
+                return Err(PlanError::NoSuchStaging);
+            }
+            if std::mem::replace(&mut seen[planned.staging], true) {
+                return Err(PlanError::StagingTwice);
+            }
+        }
+        let mut held_seen = vec![false; view.staging_offers().len()];
+        for hold in &held_stagings {
+            if hold.staging >= view.staging_offers().len() {
+                return Err(PlanError::NoSuchStaging);
+            }
+            if seen[hold.staging] {
+                return Err(PlanError::StagingHeldAndPlanned);
+            }
+            if std::mem::replace(&mut held_seen[hold.staging], true) {
+                return Err(PlanError::StagingHeldTwice);
+            }
+        }
+        self.stagings = stagings;
+        self.held_stagings = held_stagings;
+        Ok(self)
     }
 
     pub fn decode(&self) -> DecodeRows {
@@ -238,6 +402,22 @@ impl StepPlan {
 
     pub fn held_captures(&self) -> &[CaptureHeld] {
         &self.held_captures
+    }
+
+    pub fn imports(&self) -> &[PlannedImport] {
+        &self.imports
+    }
+
+    pub fn held_imports(&self) -> &[ImportHeld] {
+        &self.held_imports
+    }
+
+    pub fn stagings(&self) -> &[PlannedStaging] {
+        &self.stagings
+    }
+
+    pub fn held_stagings(&self) -> &[StagingHeld] {
+        &self.held_stagings
     }
 
     pub fn prompt_tokens(&self) -> usize {
@@ -268,10 +448,14 @@ pub enum StepClass {
     /// Prompts only, with generating requests left for the next step.
     Separate,
     CacheCapture,
+    CacheImport,
 }
 
 impl StepClass {
     pub fn of(view: &StepView<'_>, plan: &StepPlan) -> Self {
+        if !plan.imports().is_empty() {
+            return Self::CacheImport;
+        }
         if !plan.captures().is_empty() {
             return Self::CacheCapture;
         }
@@ -292,6 +476,7 @@ impl StepClass {
             Self::Mixed => "mixed",
             Self::Separate => "separate",
             Self::CacheCapture => "cache_capture",
+            Self::CacheImport => "cache_import",
         }
     }
 }

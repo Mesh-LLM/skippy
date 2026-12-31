@@ -69,6 +69,7 @@ impl StepRecord {
             StepClass::PromptOnly => "P".to_string(),
             StepClass::Separate => "S".to_string(),
             StepClass::CacheCapture => "C".to_string(),
+            StepClass::CacheImport => "I".to_string(),
         };
         self.chunks
             .iter()
