@@ -1718,8 +1718,7 @@ mod tests {
             BatchPolicyKind::ArrivalOrder,
         ] {
             let mut planner = StepPlannerState::for_scheduler(kind, Some(512), NonZeroU32::new(1));
-            let mut runtime = RuntimeState::new_modelless_for_test(1);
-            runtime.insert_detached_lane_for_test("active");
+            let mut runtime = RuntimeState::split_dflash_final_stage_for_test();
 
             let held_shape = PrefixCaptureShape {
                 tokens: NonZeroUsize::new(4096).unwrap(),
@@ -1750,6 +1749,12 @@ mod tests {
                 planner.run_capture_step(&mut runtime, &decode_only, limits(4, 2048)),
                 None
             );
+            assert_eq!(planner.capture_offers.len(), 1);
+            assert_eq!(
+                planner.capture_offers[0].urgency,
+                CacheCaptureUrgency::Background
+            );
+            assert_eq!(planner.capture_offers[0].order, 0);
             assert_eq!(bg2_steps.load(Ordering::Acquire), 0);
 
             let turn_steps = Arc::new(AtomicUsize::new(0));
@@ -1766,6 +1771,11 @@ mod tests {
             assert_eq!(
                 planner.run_capture_step(&mut runtime, &decode_only, limits(4, 2048)),
                 Some(crate::runtime_state::CaptureStepOutcome::Finished { copied: 0 })
+            );
+            assert_eq!(planner.capture_offers.len(), 1);
+            assert_eq!(
+                planner.capture_offers[0].urgency,
+                CacheCaptureUrgency::Background
             );
             assert!(!runtime.has_unshaped_capture_outranking(CacheCaptureUrgency::Background));
             assert_eq!(turn_steps.load(Ordering::Acquire), 1);

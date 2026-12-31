@@ -42,7 +42,7 @@ struct FullStateReserve<'a> {
 
 impl FullStateReserve<'_> {
     fn reserve(self, bytes: u64) -> Option<DurableSpillReservation> {
-        (bytes <= self.offered_bytes.get() && bytes <= MAX_CAPTURE_BYTES)
+        (bytes > 0 && bytes <= self.offered_bytes.get() && bytes <= MAX_CAPTURE_BYTES)
             .then(|| self.sender.try_reserve(bytes))
             .flatten()
             .inspect(|_| *self.reserved_bytes = Some(bytes))
@@ -1364,6 +1364,32 @@ mod tests {
         drop(finished);
         assert!(sender.try_reserve(offered_bytes.get()).is_some());
         assert!(NativeOffloadClaim::acquire(&kv.inflight_records, namespace, &tokens).is_some());
+
+        for (label, rejected_bytes) in [
+            ("zero-reservation", 0),
+            ("above-offered", offered_bytes.get() + 1),
+        ] {
+            let claim = NativeOffloadClaim::acquire(&kv.inflight_records, namespace, &tokens)
+                .expect("acquire claim");
+            let outcome = kv
+                .export_resident_full_state_with(
+                    namespace,
+                    &tokens,
+                    make_pending(claim, offered_bytes),
+                    |_, _, reserve| {
+                        assert!(
+                            reserve.reserve(rejected_bytes).is_none(),
+                            "{label}: reservation must be rejected"
+                        );
+                        Ok(None)
+                    },
+                )
+                .unwrap();
+            assert!(outcome.is_none());
+            assert!(
+                NativeOffloadClaim::acquire(&kv.inflight_records, namespace, &tokens).is_some()
+            );
+        }
 
         drop(fill);
         let above_cap = NonZeroU64::new(MAX_CAPTURE_BYTES + 1).unwrap();
