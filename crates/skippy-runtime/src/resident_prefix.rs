@@ -87,12 +87,24 @@ impl StageSession {
         bytes: usize,
         component: Option<KvPageComponentRole>,
     ) -> Result<RuntimeKvPage> {
+        self.export_resident_attention_into(sequence, layers, tokens, vec![0; bytes], component)
+    }
+
+    /// Use the supplied writable destination for a synchronous export. Only
+    /// the initialized prefix reported by the native runtime is returned.
+    pub fn export_resident_attention_into(
+        &mut self,
+        sequence: i32,
+        layers: (i32, i32),
+        tokens: Range<u64>,
+        mut payload: Vec<u8>,
+        component: Option<KvPageComponentRole>,
+    ) -> Result<RuntimeKvPage> {
         let count = tokens
             .end
             .checked_sub(tokens.start)
             .ok_or_else(|| anyhow::anyhow!("resident KV token range is reversed"))?;
         let mut desc = skippy_ffi::KvPageDesc::default();
-        let mut payload = vec![0; bytes];
         let mut written = 0;
         let mut error = ptr::null_mut();
         // SAFETY: The session is live and the output allocation has the advertised capacity.

@@ -64,6 +64,13 @@ def audit(log, output):
         first_segments=before,
         pair_segments=after,
     )
+    if any(line.startswith("CHILD_SAVE_NS ") for line in lines):
+        results["child_save_ms"] = int(single("CHILD_SAVE_NS")) / 1e6
+    if any(line.startswith("REUSED_BYTES ") for line in lines):
+        length, capacity = map(int, single("REUSED_BYTES").split())
+        if not 0 < length <= capacity or host + capacity > 512 << 20:
+            raise ValueError("export buffer exceeds the test mirror budget")
+        results["retained_capacity_bytes"] = capacity
     output.mkdir(parents=True, exist_ok=True)
     for name, rows in [("reference", [reference] * len(actual)), ("candidate", actual), ("direct", direct)]:
         (output / f"{name}.jsonl").write_text("".join(json.dumps(row) + "\n" for row in rows))

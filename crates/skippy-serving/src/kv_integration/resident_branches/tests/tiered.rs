@@ -53,35 +53,17 @@ fn tiered_branches() -> Result<()> {
     eprintln!("OFFLOAD_NS {}", start.elapsed().as_nanos());
     assert_eq!(lane.tier(&alias)?, BranchTier::Host);
     time_clones(&alias, BranchTier::Host);
-    let parent_bytes = lane.host.stats().bytes;
-    let first = manager.usage()?;
-    let child = lane.fork()?;
-    let second = lane.offload(&child)?;
-    let stats = lane.host.stats();
-    eprintln!(
-        "SHARING {} {} {}",
-        parent_bytes, stats.bytes, stats.shared_bytes_admitted
-    );
-    let both = manager.usage()?;
-    eprintln!(
-        "SEGMENTS {} {} {} {} {}",
-        stats.logical_bytes,
-        first.used_bytes,
-        both.used_bytes,
-        first.unique_segments,
-        both.unique_segments
-    );
-    assert!(stats.shared_bytes_admitted > 0);
-    assert!(both.used_bytes < stats.logical_bytes);
-    lane.release(child)?;
-    drop(second);
-    manager.prune_to(0)?;
-    assert_eq!(manager.inventory()?.len(), 1);
+    verify_extension(&mut lane, &manager, desc.payload_bytes)?;
     let mut restored = Vec::new();
     for tier in [BranchTier::Host, BranchTier::Disk] {
         for i in 0..5 {
             if tier == BranchTier::Disk {
                 lane.trim_host(0);
+                assert!(
+                    lane.export_buffer
+                        .as_ref()
+                        .is_none_or(|v| v.capacity() == 0)
+                );
                 if i == 0 {
                     time_clones(&alias, tier);
                 }
@@ -118,6 +100,50 @@ fn tiered_branches() -> Result<()> {
     manager.prune_to(0)?;
     assert!(manager.inventory()?.is_empty());
     compare_raw_imports(&config, &original, &prefix, restored)
+}
+
+fn verify_extension(
+    lane: &mut ResidentLane,
+    manager: &L3CacheManager,
+    kv_bytes: u64,
+) -> Result<()> {
+    let parent_bytes = lane.host.stats().bytes;
+    let allocation = lane.export_buffer.as_ref().map(|spare| {
+        assert_eq!(spare.len() as u64, kv_bytes);
+        spare.as_ptr()
+    });
+    let first = manager.usage()?;
+    let child = lane.fork()?;
+    let start = Instant::now();
+    let second = lane.offload(&child)?;
+    eprintln!("CHILD_SAVE_NS {}", start.elapsed().as_nanos());
+    let stats = lane.host.stats();
+    if let Some(spare) = &lane.export_buffer {
+        assert_eq!(Some(spare.as_ptr()), allocation);
+        assert!(spare.len() as u64 > kv_bytes);
+        assert!(spare.capacity() as u64 + stats.bytes <= stats.budget_bytes);
+        eprintln!("REUSED_BYTES {} {}", spare.len(), spare.capacity());
+    }
+    eprintln!(
+        "SHARING {} {} {}",
+        parent_bytes, stats.bytes, stats.shared_bytes_admitted
+    );
+    let both = manager.usage()?;
+    eprintln!(
+        "SEGMENTS {} {} {} {} {}",
+        stats.logical_bytes,
+        first.used_bytes,
+        both.used_bytes,
+        first.unique_segments,
+        both.unique_segments
+    );
+    assert!(stats.shared_bytes_admitted > 0);
+    assert!(both.used_bytes < stats.logical_bytes);
+    lane.release(child)?;
+    drop(second);
+    manager.prune_to(0)?;
+    assert_eq!(manager.inventory()?.len(), 1);
+    Ok(())
 }
 
 fn read_live(lane: &mut ResidentLane) -> Result<Staged> {
@@ -204,4 +230,55 @@ fn time_clones(branch: &FrozenBranch, tier: BranchTier) {
         }
         eprintln!("CLONE_1000_NS {tier:?} {i} {}", start.elapsed().as_nanos());
     }
+}
+
+#[test]
+#[ignore = "requires Linux CUDA and SKIPPY_BRANCH_MODEL"]
+fn cuda_branch_destinations() -> Result<()> {
+    skippy_runtime::test_support::require_native_runtime();
+    let config = model_config()?;
+    let mut lane = ResidentLane::open(&config)?;
+    assert!(export::cuda_kv(&config));
+    let prefix: Vec<_> = (0..4096).map(|i| 1 + (i * 17) % 131).collect();
+    lane.append(&prefix)?;
+    let parent = lane.fork()?;
+    let Restore::Resident(sequence) = lane.stage(&parent)? else {
+        unreachable!()
+    };
+    let original = read_live(&mut lane)?;
+    let expected = original.payload.kv_bytes()?.unwrap();
+    let mut reuse = export::destination(expected.len(), true);
+    let mut arms = ["fresh", "prepared", "reuse"];
+    for round in 0..7 {
+        for arm in arms {
+            let start = Instant::now();
+            let destination = if arm == "reuse" {
+                std::mem::take(&mut reuse)
+            } else {
+                export::destination(expected.len(), arm == "prepared")
+            };
+            let page = lane.runtime.export_branch_page(
+                SESSION,
+                sequence,
+                prefix.len() as u64,
+                destination,
+            )?;
+            let elapsed = start.elapsed();
+            assert_eq!(page.desc, original.desc);
+            ensure!(page.payload == expected.as_ref(), "KV export drift");
+            eprintln!(
+                "DESTINATION_NS {round} {arm} {} {}",
+                page.payload.len(),
+                elapsed.as_nanos()
+            );
+            if arm == "reuse" {
+                reuse = page.payload;
+                reuse.fill(0xa5);
+            }
+        }
+        if round > 0 {
+            arms.rotate_left(1);
+        }
+    }
+    lane.release(parent)
 }

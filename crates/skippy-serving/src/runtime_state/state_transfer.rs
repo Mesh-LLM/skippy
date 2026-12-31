@@ -72,14 +72,14 @@ impl RuntimeState {
         session: &str,
         sequence: i32,
         count: u64,
-        bytes: usize,
+        destination: Vec<u8>,
     ) -> Result<skippy_runtime::RuntimeKvPage> {
         let layers = self.branch_layers()?;
-        self.session(session)?.export_resident_attention_range(
+        self.session(session)?.export_resident_attention_into(
             sequence,
             layers,
             0..count,
-            bytes,
+            destination,
             None,
         )
     }

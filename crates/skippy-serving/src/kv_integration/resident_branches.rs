@@ -6,6 +6,7 @@ use std::sync::{Arc, Weak};
 use anyhow::{Context, Result, ensure};
 use skippy_cache::{ExactStatePayload, L2Tier, L3CacheManager};
 use skippy_protocol::StageConfig;
+mod export;
 mod storage;
 pub use storage::BranchImage;
 use storage::Staged;
@@ -54,6 +55,7 @@ pub struct ResidentLane {
     runtime: RuntimeState,
     slots: Vec<Slot>,
     host: L2Tier,
+    export_buffer: Option<Vec<u8>>,
     history: Vec<i32>,
     current: Weak<Boundary>,
     failed: bool,
@@ -118,6 +120,7 @@ impl ResidentLane {
             runtime,
             slots: Vec::new(),
             host,
+            export_buffer: (tiered && export::cuda_kv(config)).then(Vec::new),
             history: Vec::new(),
             current: Weak::new(),
             failed: false,
@@ -296,12 +299,19 @@ impl ResidentLane {
                 .native_components_are_complete(desc.payload_bytes, size as u64, true),
             "incomplete branch export"
         );
-        let _reservation = self
+        let capacity = export::capacity(bytes, self.export_buffer.as_mut());
+        let reservation = self
             .cache
-            .reserve_branch_bytes(desc.payload_bytes.saturating_add(size as u64), count)?;
+            .reserve_branch_bytes((capacity as u64).saturating_add(size as u64), count);
+        if reservation.is_err() {
+            self.discard_buffer();
+        }
+        let _reservation = reservation?;
+        let destination = export::take(bytes, capacity, self.export_buffer.as_mut());
         let page = self
             .runtime
-            .export_branch_page(SESSION, sequence, count, bytes)?;
+            .export_branch_page(SESSION, sequence, count, destination)?;
+        ensure!(page.payload.len() == bytes, "incomplete branch page");
         ensure!(page.desc == desc, "branch page changed during capture");
         let mut recurrent = vec![0; size];
         if size > 0 {
@@ -314,13 +324,28 @@ impl ResidentLane {
         };
         let image = BranchImage::save(disk, tokens.clone(), &staged, &self.host)?;
         self.release_sequence(sequence)?;
+        if let Some(spare) = &mut self.export_buffer {
+            let stats = self.host.stats();
+            export::recycle(
+                spare,
+                staged.payload,
+                stats.budget_bytes.saturating_sub(stats.bytes),
+            );
+        }
         self.slots[index].state = Backing::Stored(image.clone());
         Ok(image)
     }
 
     /// Evict disposable RAM copies without affecting logical handles.
     pub fn trim_host(&mut self, bytes: u64) {
+        self.discard_buffer();
         self.host.shrink_to(bytes);
+    }
+
+    fn discard_buffer(&mut self) {
+        if let Some(spare) = &mut self.export_buffer {
+            *spare = Vec::new();
+        }
     }
 
     /// Attach a pinned checkpoint without reading its data or allocating KV.
@@ -354,6 +379,10 @@ impl ResidentLane {
                         <= u64::from(self.runtime.kv_pool_tokens()),
                     "insufficient space for branch import and rollback"
                 );
+                // A disk fill can consume the whole mirror budget.
+                if let Some(spare) = &mut self.export_buffer {
+                    *spare = Vec::new();
+                }
                 let reservation = self
                     .cache
                     .reserve_branch_bytes(image.size(), branch.0.tokens.len() as u64)?;
@@ -454,6 +483,9 @@ impl ResidentLane {
                 Backing::Stored(image) => {
                     if !self.slots.iter().any(|s| matches!(&s.state, Backing::Stored(other) if other.key() == image.key())) {
                         self.host.remove(image.key());
+                        if self.host.is_empty() {
+                            self.discard_buffer();
+                        }
                     }
                 }
             }
