@@ -12,8 +12,8 @@ use skippy_scheduler::step_plan::{
     CaptureMode, ChunkGrid, ChunkOffer, DecodeRows, DeviceImportOffer, EngineFacts,
     GeneratingRequest, GenerationMode, HoldReason, MinChunk, OnlineStepCost, OutputBoundHint,
     PartitionParams, PrefixKey, PrefixReuse, SetupAwarePartition, StagingOffer, StallCap,
-    StepClass, StepCostModel, StepCostTerms, StepDecision, StepLimits, StepMixing, StepPolicy,
-    StepShape, StepTokens, StepView, Ubatch, WaitingPrompt,
+    StepClass, StepCostModel, StepCostTerms, StepImportOutcome, StepLimits, StepMixing, StepPolicy,
+    StepShape, StepTokens, StepView, TransferHoldReason, Ubatch, WaitingPrompt,
 };
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::num::{NonZeroU32, NonZeroUsize};
@@ -127,6 +127,17 @@ pub(super) struct StepPlannerState {
     last_token_at: BTreeMap<String, Instant>,
     /// Active shared-prefix checkpoint leaders across steps: `key -> (session_id, boundary, updated_at)`.
     in_flight_prefixes: BTreeMap<PrefixKey, (String, usize, Instant)>,
+}
+
+/// Outcome of evaluating staged device imports against the live step planner.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum StagedImportSelection {
+    /// No staged imports were offered.
+    Empty,
+    /// Queue order of the admitted staged import.
+    Admitted(u64),
+    /// Every offered staged import was held, paired with its hold reason.
+    AllHeld(Vec<(u64, TransferHoldReason)>),
 }
 
 impl StepPlannerState {
@@ -471,8 +482,45 @@ impl StepPlannerState {
     }
 
     /// Plan a step-boundary `Host -> Device` import (and side-car staging
-    /// offers) against live KV-pool room, decode stall caps, and active bus
-    /// transfers.
+    /// offers) against live physical KV-pool room, decode stall caps, and active
+    /// bus transfers.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn plan_import_step_detailed_with_engine(
+        &mut self,
+        runtime: &mut RuntimeState,
+        queue: &VecDeque<DirectIteration>,
+        limits: BatchLimits,
+        engine: EngineFacts,
+        imports: &[DeviceImportOffer],
+        stagings: &[StagingOffer],
+        active_transfers: &[ActiveBusTransfer],
+    ) -> Option<StepImportOutcome> {
+        self.observe_restores(runtime);
+        if imports.is_empty() {
+            return None;
+        }
+        let mut queued = self.queued_view(queue, limits)?;
+        queued.limits.pool_room_tokens = runtime.kv_pool_import_room_tokens();
+        let view = queued
+            .view_with_transfers(&[], stagings, imports, active_transfers)?
+            .with_engine(engine)
+            .with_bus_topology(self.bus_topology);
+        let outcome = match &mut self.policy {
+            StepPolicyKind::Full(policy) => policy.plan_import_detailed(&view, &self.cost),
+            StepPolicyKind::CaptureOnly(gate) => gate.plan_import_detailed(&view, &self.cost),
+        };
+        match outcome {
+            Ok(Some(StepImportOutcome::Admitted(decision)))
+                if decision.class == StepClass::CacheImport =>
+            {
+                Some(StepImportOutcome::Admitted(decision))
+            }
+            Ok(Some(StepImportOutcome::AllHeld(held))) => Some(StepImportOutcome::AllHeld(held)),
+            _ => None,
+        }
+    }
+
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     pub(super) fn plan_import_step_with_engine(
         &mut self,
@@ -483,30 +531,24 @@ impl StepPlannerState {
         imports: &[DeviceImportOffer],
         stagings: &[StagingOffer],
         active_transfers: &[ActiveBusTransfer],
-    ) -> Option<StepDecision> {
-        self.observe_restores(runtime);
-        if imports.is_empty() {
-            return None;
-        }
-        let mut queued = self.queued_view(queue, limits)?;
-        queued.limits.pool_room_tokens = runtime.kv_pool_room_tokens();
-        let view = queued
-            .view_with_transfers(&[], stagings, imports, active_transfers)?
-            .with_engine(engine)
-            .with_bus_topology(self.bus_topology);
-        let decision = match &mut self.policy {
-            StepPolicyKind::Full(policy) => policy.plan_import(&view, &self.cost),
-            StepPolicyKind::CaptureOnly(gate) => gate.plan_import(&view, &self.cost),
-        };
-        match decision {
-            Ok(Some(decision)) if decision.class == StepClass::CacheImport => Some(decision),
+    ) -> Option<skippy_scheduler::step_plan::StepDecision> {
+        match self.plan_import_step_detailed_with_engine(
+            runtime,
+            queue,
+            limits,
+            engine,
+            imports,
+            stagings,
+            active_transfers,
+        ) {
+            Some(StepImportOutcome::Admitted(decision)) => Some(*decision),
             _ => None,
         }
     }
 
     /// Populate reusable import offers and select the next admitted staged
-    /// import's queue order under live KV-pool room, decode stall caps, and
-    /// live active bus transfers.
+    /// import's queue order (or exact per-offer hold reasons) under live
+    /// physical KV-pool room, decode stall caps, and active bus transfers.
     pub(super) fn select_staged_import_order(
         &mut self,
         runtime: &mut RuntimeState,
@@ -514,39 +556,49 @@ impl StepPlannerState {
         limits: BatchLimits,
         engine: EngineFacts,
         populate_imports: impl FnOnce(&mut Vec<DeviceImportOffer>),
-    ) -> Option<u64> {
+    ) -> StagedImportSelection {
         let mut offers = std::mem::take(&mut self.import_offers);
         populate_imports(&mut offers);
-        let selected_order = if offers.is_empty() {
-            None
+        let selection = if offers.is_empty() {
+            StagedImportSelection::Empty
         } else {
             let mut transfers = std::mem::take(&mut self.active_transfers_scratch);
             self.active_transfers.snapshot_into(&mut transfers);
-            let order = self
-                .plan_import_step_with_engine(
-                    runtime,
-                    queue,
-                    limits,
-                    engine,
-                    &offers,
-                    &[],
-                    &transfers,
-                )
-                .and_then(|decision| {
-                    decision
-                        .plan
-                        .imports()
-                        .first()
-                        .map(|planned| planned.import)
-                })
-                .and_then(|idx| offers.get(idx).map(|offer| offer.order));
+            let outcome = self.plan_import_step_detailed_with_engine(
+                runtime,
+                queue,
+                limits,
+                engine,
+                &offers,
+                &[],
+                &transfers,
+            );
             transfers.clear();
             self.active_transfers_scratch = transfers;
-            order
+            match outcome {
+                Some(StepImportOutcome::Admitted(decision)) => decision
+                    .plan
+                    .imports()
+                    .first()
+                    .and_then(|planned| offers.get(planned.import))
+                    .map_or(StagedImportSelection::Empty, |offer| {
+                        StagedImportSelection::Admitted(offer.order)
+                    }),
+                Some(StepImportOutcome::AllHeld(held)) => StagedImportSelection::AllHeld(
+                    held.into_iter()
+                        .filter_map(|entry| {
+                            offers
+                                .get(entry.import)
+                                .map(|offer| (offer.order, entry.reason))
+                        })
+                        .collect(),
+                ),
+                None => StagedImportSelection::Empty,
+            }
         };
         offers.clear();
         self.import_offers = offers;
-        selected_order
+        selection
     }
 
     /// Choose and remove the next direct batch from `queue` using the active
@@ -1827,7 +1879,8 @@ mod tests {
                 |offers| offers.push(offer),
             );
             assert_eq!(
-                held, None,
+                held,
+                StagedImportSelection::AllHeld(vec![(42, TransferHoldReason::BusContention)]),
                 "{kind:?}: active HostToDevice bus transfer must hold import behind BusContention"
             );
 
@@ -1842,7 +1895,7 @@ mod tests {
             );
             assert_eq!(
                 admitted,
-                Some(42),
+                StagedImportSelection::Admitted(42),
                 "{kind:?}: import must be admitted once active HostToDevice guard drops"
             );
         }
@@ -1882,7 +1935,7 @@ mod tests {
                 EngineFacts::default(),
                 |offers| offers.push(offer),
             ),
-            Some(42),
+            StagedImportSelection::Admitted(42),
             "active L3ToHost staging transfer must not starve HostToDevice imports"
         );
         drop(guard);

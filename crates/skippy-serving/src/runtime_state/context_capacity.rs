@@ -81,7 +81,7 @@ impl RuntimeState {
             .saturating_sub(materialized)
     }
 
-    /// Remaining device KV-pool tokens available for new imports or prefills,
+    /// Remaining device KV-pool tokens available for new unbudgeted admissions,
     /// or `None` when the runtime does not expose a bounded KV pool (e.g. modelless fixtures).
     pub(crate) fn kv_pool_room_tokens(&self) -> Option<usize> {
         let pool_tokens = u64::from(self.kv_pool_tokens());
@@ -94,6 +94,25 @@ impl RuntimeState {
             .fold(0u64, |total, tokens| total.saturating_add(*tokens));
         let reserved = materialized.saturating_add(self.unmaterialized_generation_tokens());
         usize::try_from(pool_tokens.saturating_sub(reserved)).ok()
+    }
+
+    /// Physical device KV-pool tokens currently free for importing an already
+    /// budget-admitted staged prefix (`pool_tokens - materialized`).
+    ///
+    /// Admitted local requests have already reserved their prompt+headroom in
+    /// `generation_token_budget.active_tokens()`, so subtracting
+    /// `unmaterialized_generation_tokens()` would double-count the importing
+    /// request's own `kv_room_tokens` and cause false `KvHeadroom` starvation.
+    pub(crate) fn kv_pool_import_room_tokens(&self) -> Option<usize> {
+        let pool_tokens = u64::from(self.kv_pool_tokens());
+        if pool_tokens == 0 {
+            return None;
+        }
+        let materialized = self
+            .session_token_counts
+            .values()
+            .fold(0u64, |total, tokens| total.saturating_add(*tokens));
+        usize::try_from(pool_tokens.saturating_sub(materialized)).ok()
     }
 }
 

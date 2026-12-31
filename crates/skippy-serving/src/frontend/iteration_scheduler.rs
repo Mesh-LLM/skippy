@@ -2518,7 +2518,7 @@ impl SchedulerWorker {
             }
             self.drain_deferred_commands();
             for _ in 0..self.max_commands_per_turn {
-                match self.commands.try_recv() {
+                match self.try_recv_command() {
                     Ok(SchedulerCommand::Shutdown) | Err(std_mpsc::TryRecvError::Disconnected) => {
                         self.shutdown_and_fail_all();
                         return;
@@ -2635,8 +2635,34 @@ impl SchedulerWorker {
         }
     }
 
+    pub(super) fn try_recv_command(&self) -> Result<SchedulerCommand, std_mpsc::TryRecvError> {
+        let received = self.commands.try_recv();
+        if received.is_ok() {
+            self.direct_sessions.notify_command_room();
+        }
+        received
+    }
+
+    pub(super) fn recv_command(&self) -> Result<SchedulerCommand, std_mpsc::RecvError> {
+        let received = self.commands.recv();
+        if received.is_ok() {
+            self.direct_sessions.notify_command_room();
+        }
+        received
+    }
+
+    pub(super) fn recv_command_timeout(
+        &self,
+        timeout: Duration,
+    ) -> Result<SchedulerCommand, std_mpsc::RecvTimeoutError> {
+        let received = self.commands.recv_timeout(timeout);
+        if received.is_ok() {
+            self.direct_sessions.notify_command_room();
+        }
+        received
+    }
+
     fn handle_command(&mut self, command: SchedulerCommand) {
-        self.direct_sessions.notify_command_room();
         match command {
             SchedulerCommand::ExecuteLaneRuntime(session_id, operation) => {
                 while self.has_draft_for(&session_id) {
@@ -2719,15 +2745,18 @@ impl SchedulerWorker {
         if self.cache_runtime_queue.is_empty() || self.should_defer_cache_runtime() {
             return None;
         }
-        if self.step_planner.is_none() || !self.cache_runtime_queue.has_staged_imports() {
+        if self.step_planner.is_none()
+            || !self.cache_runtime_queue.has_staged_imports()
+            || self.cache_runtime_queue.top_operation_is_non_staged()
+        {
             return self.cache_runtime_queue.pop_next();
         }
         let limits = self.batch_limits();
-        let (admitted_order, off_primary_cycling) = {
+        let (selection, off_primary_cycling) = {
             let mut runtime = lock_runtime(&self.runtime);
             let engine = self.capture_engine_facts(&runtime);
             let off_primary_cycling = engine.off_primary_cycling;
-            let admitted = self
+            let selection = self
                 .step_planner
                 .as_mut()
                 .expect("checked step_planner.is_some()")
@@ -2736,20 +2765,29 @@ impl SchedulerWorker {
                     &self.direct_iterations,
                     limits,
                     engine,
-                    |offers| self.cache_runtime_queue.device_import_offers_into(offers),
+                    |offers| {
+                        self.cache_runtime_queue
+                            .ordered_device_import_offers_into(offers)
+                    },
                 );
-            (admitted, off_primary_cycling)
+            (selection, off_primary_cycling)
         };
-        if let Some(order) = admitted_order {
-            return self.cache_runtime_queue.pop_by_order(order);
-        }
+        let held = match selection {
+            step_planner::StagedImportSelection::Admitted(order) => {
+                return self.cache_runtime_queue.pop_by_order(order);
+            }
+            step_planner::StagedImportSelection::AllHeld(held) => held,
+            step_planner::StagedImportSelection::Empty => {
+                return self.cache_runtime_queue.pop_next_non_staged();
+            }
+        };
         if let Some(non_staged) = self.cache_runtime_queue.pop_next_non_staged() {
             return Some(non_staged);
         }
-        if self.direct_iterations.is_empty()
-            && self.requests.is_empty()
-            && !self.cache_runtime_queue.has_non_staged()
-        {
+        if self.direct_iterations.is_empty() && self.requests.is_empty() {
+            // Idle deadlock guard: nothing else is running to free parked KV cells or
+            // finish decode, so drain the oldest staged import (even if held on KvHeadroom)
+            // so the operation can evict parked lanes or fall back cleanly.
             if !off_primary_cycling
                 && let Some(oldest_order) = self.cache_runtime_queue.oldest_staged_order()
             {
@@ -2762,6 +2800,17 @@ impl SchedulerWorker {
             {
                 return self.cache_runtime_queue.pop_by_order(oldest_order);
             }
+            return None;
+        }
+        if let Some((oldest_order, waited)) = self
+            .cache_runtime_queue
+            .oldest_non_headroom_staged_wait(&held, Instant::now())
+            && waited >= Duration::from_millis(500)
+        {
+            // Bounded starvation cap for large staged imports (e.g. 70B / Hybrid /
+            // DiscretePcie) held on StallCap/BusContention behind sustained decode,
+            // while never bypassing KvHeadroom while active work holds device KV.
+            return self.cache_runtime_queue.pop_by_order(oldest_order);
         }
         None
     }
@@ -3313,7 +3362,7 @@ impl SchedulerWorker {
 
     fn fail_all(&mut self, error: InferenceError) {
         if self.stopping {
-            while let Ok(command) = self.commands.try_recv() {
+            while let Ok(command) = self.try_recv_command() {
                 DeferredCommandQueue::fail_command(
                     command,
                     &error,
@@ -3322,6 +3371,7 @@ impl SchedulerWorker {
                 );
             }
         }
+        self.direct_sessions.notify_command_room();
         self.deferred_commands
             .fail_all(&error, &mut self.verifications, &mut self.drafts);
         self.fail_verifications(&error);

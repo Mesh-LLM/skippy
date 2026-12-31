@@ -83,14 +83,14 @@ impl BatchPlatform {
         };
         if devices
             .iter()
-            .any(|device| device.device_type == BackendDeviceType::IntegratedGpu)
-        {
-            BusTopology::UnifiedMemory
-        } else if devices
-            .iter()
             .any(|device| device.device_type == BackendDeviceType::Gpu)
         {
             BusTopology::DiscretePcie
+        } else if devices
+            .iter()
+            .any(|device| device.device_type == BackendDeviceType::IntegratedGpu)
+        {
+            BusTopology::UnifiedMemory
         } else if !devices.is_empty() {
             BusTopology::CpuOnly
         } else {

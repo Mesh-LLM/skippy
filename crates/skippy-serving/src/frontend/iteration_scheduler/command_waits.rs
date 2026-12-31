@@ -80,7 +80,7 @@ impl SchedulerWorker {
             return true;
         }
         loop {
-            match self.commands.try_recv() {
+            match self.try_recv_command() {
                 Ok(SchedulerCommand::OffPrimaryPeerExited) => continue,
                 Ok(SchedulerCommand::Shutdown) | Err(std_mpsc::TryRecvError::Disconnected) => {
                     drop(runtime);
@@ -138,7 +138,7 @@ impl SchedulerWorker {
     /// the next probe check. When no copy can run at all, block for commands.
     pub(super) fn wait_idle(&mut self) -> bool {
         loop {
-            match self.commands.try_recv() {
+            match self.try_recv_command() {
                 Ok(SchedulerCommand::OffPrimaryPeerExited) => continue,
                 Ok(SchedulerCommand::Shutdown) | Err(std_mpsc::TryRecvError::Disconnected) => {
                     self.shutdown_and_fail_all();
@@ -171,7 +171,7 @@ impl SchedulerWorker {
             "stage.scheduler_idle",
             SpanLevel::Debug,
         );
-        let command = self.commands.recv();
+        let command = self.recv_command();
         span.end();
         match command {
             Ok(SchedulerCommand::Shutdown) | Err(_) => {
@@ -193,7 +193,7 @@ impl SchedulerWorker {
         timeout: Duration,
     ) -> bool {
         let span = ActiveSpan::start(self.telemetry.as_ref(), name, SpanLevel::Debug);
-        let command = self.commands.recv_timeout(timeout);
+        let command = self.recv_command_timeout(timeout);
         span.end();
         match command {
             Ok(SchedulerCommand::Shutdown) | Err(std_mpsc::RecvTimeoutError::Disconnected) => {

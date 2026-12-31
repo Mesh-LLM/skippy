@@ -1092,7 +1092,7 @@ impl SchedulerWorker {
             }
             let remaining = gather_deadline.saturating_duration_since(Instant::now());
             let received = if remaining.is_zero() {
-                match self.commands.try_recv() {
+                match self.try_recv_command() {
                     Ok(command) => Ok(command),
                     Err(std_mpsc::TryRecvError::Empty) => Err(std_mpsc::RecvTimeoutError::Timeout),
                     Err(std_mpsc::TryRecvError::Disconnected) => {
@@ -1100,7 +1100,7 @@ impl SchedulerWorker {
                     }
                 }
             } else {
-                self.commands.recv_timeout(remaining)
+                self.recv_command_timeout(remaining)
             };
             match received {
                 Ok(SchedulerCommand::Shutdown) | Err(std_mpsc::RecvTimeoutError::Disconnected) => {
@@ -1164,6 +1164,9 @@ impl SchedulerWorker {
                         current_window = plan.gather_window();
                         gather_deadline =
                             (gather_started + plan.gather_window()).min(max_gather_deadline);
+                    }
+                    if Instant::now() >= max_gather_deadline {
+                        break;
                     }
                 }
                 Err(std_mpsc::RecvTimeoutError::Timeout) => break,

@@ -6,7 +6,7 @@ use super::{
 use crate::kv_integration::PreparedStagedRestore;
 use crate::kv_integration::scheduling::CacheSchedulingPolicy;
 use skippy_inference_api::InferenceResult;
-use skippy_scheduler::step_plan::DeviceImportOffer;
+use skippy_scheduler::step_plan::{DeviceImportOffer, TransferHoldReason};
 use skippy_scheduler::{
     CacheAffinity, CacheAwareCandidate, PriorityPassovers, order_cache_aware_candidates,
 };
@@ -212,12 +212,6 @@ impl CacheRuntimeQueue {
             .any(CacheAwareRuntimeOperation::has_staged_import)
     }
 
-    pub(super) fn has_non_staged(&self) -> bool {
-        self.operations
-            .iter()
-            .any(|queued| !queued.has_staged_import())
-    }
-
     pub(super) fn oldest_staged_order(&self) -> Option<u64> {
         self.operations
             .iter()
@@ -239,9 +233,25 @@ impl CacheRuntimeQueue {
             })
     }
 
-    pub(super) fn device_import_offers_into(&self, out: &mut Vec<DeviceImportOffer>) {
+    pub(super) fn top_operation_is_non_staged(&mut self) -> bool {
+        self.refresh_affinities();
+        self.reorder_if_dirty();
+        self.operations.last().is_some_and(|queued| {
+            queued
+                .staged
+                .as_ref()
+                .and_then(PreparedStagedRestore::lease)
+                .is_none()
+        })
+    }
+
+    pub(super) fn ordered_device_import_offers_into(&mut self, out: &mut Vec<DeviceImportOffer>) {
+        self.refresh_affinities();
+        self.reorder_if_dirty();
         out.clear();
-        for queued in &self.operations {
+        // `self.operations` keeps the highest-ranked operation at the back (for `pop()`),
+        // so emit offers in reverse so the step planner evaluates highest-priority/affinity first.
+        for queued in self.operations.iter().rev() {
             if queued
                 .operation
                 .control
@@ -259,6 +269,29 @@ impl CacheRuntimeQueue {
                 out.push(offer);
             }
         }
+    }
+
+    /// Return the oldest staged operation whose hold reason is not `KvHeadroom`
+    /// (`StallCap` or `BusContention`) together with how long it has waited.
+    pub(super) fn oldest_non_headroom_staged_wait(
+        &self,
+        held: &[(u64, TransferHoldReason)],
+        now: Instant,
+    ) -> Option<(u64, std::time::Duration)> {
+        self.operations
+            .iter()
+            .filter(|queued| {
+                held.iter().any(|&(order, reason)| {
+                    order == queued.order && reason != TransferHoldReason::KvHeadroom
+                })
+            })
+            .min_by_key(|queued| queued.order)
+            .map(|queued| {
+                (
+                    queued.order,
+                    now.saturating_duration_since(queued.enqueued_at),
+                )
+            })
     }
 
     pub(super) fn advance_turn(&mut self) {
@@ -838,7 +871,7 @@ mod tests {
             Some(prepared),
         );
         let mut offers = Vec::new();
-        queue.device_import_offers_into(&mut offers);
+        queue.ordered_device_import_offers_into(&mut offers);
         assert_eq!(offers.len(), 1);
         assert_eq!(offers[0].prefix, PrefixKey(42));
         assert_eq!(offers[0].kv_room_tokens, 64);

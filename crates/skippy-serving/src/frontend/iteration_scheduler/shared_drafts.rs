@@ -188,7 +188,7 @@ impl SchedulerWorker {
                 "stage.scheduler_drafts_coalesce",
                 SpanLevel::Debug,
             );
-            let received = self.commands.recv_timeout(idle_budget);
+            let received = self.recv_command_timeout(idle_budget);
             span.end();
             idle_budget = idle_budget.saturating_sub(started.elapsed());
             match received {
