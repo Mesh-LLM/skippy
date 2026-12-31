@@ -39,6 +39,8 @@
 //!
 //! `skippy-server` wires this tier as a bounded mirror of repeated or
 //! high-value L3 fills. An L2 hit rewarms L1.
+mod ownership;
+
 use std::{
     collections::HashMap,
     ops::Range,
@@ -225,17 +227,6 @@ impl ExactStatePayloadMirror {
             | Self::RecurrentOnly { layout }
             | Self::KvRecurrent { layout } => layout,
         }
-    }
-
-    /// Segment digests in wire order, deduplicated.
-    fn segment_digests(&self) -> Vec<&str> {
-        let mut seen = Vec::new();
-        for (digest, _) in &self.layout().segments {
-            if !seen.contains(&digest.as_str()) {
-                seen.push(digest.as_str());
-            }
-        }
-        seen
     }
 }
 
@@ -835,7 +826,7 @@ impl L2Tier {
                     let replacing_same_key = inner
                         .map
                         .get(&cache_key)
-                        .is_some_and(|entry| entry.payload.segment_digests().contains(&digest));
+                        .is_some_and(|entry| entry.payload.references(digest));
                     if !replacing_same_key {
                         return Err(L2InsertRefusal::ConflictingSegment {
                             digest: digest.to_string(),
@@ -931,7 +922,7 @@ impl L2Tier {
                 let still_referenced = inner
                     .map
                     .values()
-                    .any(|other| other.payload.segment_digests().contains(&digest));
+                    .any(|other| other.payload.references(digest));
                 if still_referenced {
                     continue;
                 }
@@ -1019,7 +1010,6 @@ impl L2Tier {
             Some(entry) => entry
                 .payload
                 .segment_digests()
-                .into_iter()
                 .map(str::to_string)
                 .collect(),
             // Absent key: a miss, never an LRU touch.
@@ -1099,7 +1089,7 @@ impl L2Tier {
             let referenced_elsewhere = inner
                 .map
                 .values()
-                .any(|other| other.payload.segment_digests().contains(&digest));
+                .any(|other| other.payload.references(digest));
             if referenced_elsewhere {
                 retained = retained.saturating_add(
                     inner
@@ -1153,7 +1143,7 @@ impl L2Tier {
                 if inner
                     .map
                     .values()
-                    .any(|other| other.payload.segment_digests().contains(&digest))
+                    .any(|other| other.payload.references(digest))
                 {
                     retained = retained.saturating_add(
                         inner
@@ -1232,34 +1222,6 @@ impl L2Tier {
         }
     }
 
-    /// Recompute every entry's charge from the live map: each pooled
-    /// segment is assigned exactly once, to its lowest-cache-key live
-    /// reference, and each entry's `charge_bytes` is the sum of the
-    /// segments it owns. The sum of all charges therefore always equals
-    /// the physical pool bytes — after admission, eviction, removal,
-    /// corruption cleanup, and rollback alike. Deterministic: identical
-    /// map states produce identical ownership.
-    fn recompute_all_charges(inner: &mut L2Inner) {
-        let mut ownership: HashMap<String, u64> = HashMap::new();
-        for digest in inner.segments.keys() {
-            let Some(bytes) = inner.segments.get(digest).map(|h| h.bytes.len() as u64) else {
-                continue;
-            };
-            let owner = inner
-                .map
-                .iter()
-                .filter(|(_, entry)| entry.payload.segment_digests().contains(&digest.as_str()))
-                .map(|(key, _)| key.clone())
-                .min();
-            if let Some(owner) = owner {
-                *ownership.entry(owner).or_insert(0) += bytes;
-            }
-        }
-        for (key, entry) in inner.map.iter_mut() {
-            entry.charge_bytes = ownership.get(key).copied().unwrap_or(0);
-        }
-    }
-
     /// Drop an entry's segments from the pool, decrementing the pool byte
     /// total. Segments still referenced by another live entry, or pinned by
     /// an in-flight admission (`protected`), stay. Zero-byte segments are
@@ -1273,7 +1235,7 @@ impl L2Tier {
             let still_referenced = inner
                 .map
                 .values()
-                .any(|other| other.payload.segment_digests().contains(&digest));
+                .any(|other| other.payload.references(digest));
             if still_referenced {
                 continue;
             }
@@ -1322,7 +1284,7 @@ impl L2Tier {
                 let referenced_elsewhere = inner
                     .map
                     .values()
-                    .any(|other| other.payload.segment_digests().contains(&digest))
+                    .any(|other| other.payload.references(digest))
                     || protected.iter().any(|p| p == digest);
                 if referenced_elsewhere {
                     retained = retained.saturating_add(
@@ -1345,7 +1307,7 @@ impl L2Tier {
                 let still_referenced = inner
                     .map
                     .values()
-                    .any(|other| other.payload.segment_digests().contains(&digest));
+                    .any(|other| other.payload.references(digest));
                 if still_referenced {
                     continue;
                 }
