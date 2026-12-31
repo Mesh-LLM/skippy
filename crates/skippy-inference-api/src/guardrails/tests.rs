@@ -285,6 +285,34 @@ async fn policy_handle_enables_same_guarded_backend_without_reconstruction() {
 }
 
 #[tokio::test]
+async fn compacting_backend_refuses_a_mesh_compact_that_is_not_a_boolean() {
+    let backend = Arc::new(RecordingBackend::default());
+    let compacting = CompactingInferenceBackend::new(backend.clone(), CompactionConfig::default());
+    for value in [json!("false"), json!(0), json!(null)] {
+        let request: GenerationRequest = serde_json::from_value::<ChatCompletionRequest>(json!({
+            "model": "tiny",
+            "messages": [{"role": "user", "content": "continue"}],
+            "mesh_compact": value
+        }))
+        .unwrap()
+        .into();
+        let error = compacting
+            .chat_completion(request.clone())
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("mesh_compact must be a boolean"));
+        assert!(
+            compacting
+                .chat_completion_stream(request, InferenceRequestContext::new())
+                .await
+                .is_err()
+        );
+    }
+    assert!(backend.seen_chat.lock().unwrap().is_none());
+    assert!(backend.seen_chat_stream.lock().unwrap().is_none());
+}
+
+#[tokio::test]
 async fn compacting_backend_applies_forced_mesh_compact_override() {
     let backend = Arc::new(RecordingBackend::default());
     let compacting = CompactingInferenceBackend::new(backend.clone(), CompactionConfig::default());

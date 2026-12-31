@@ -36,7 +36,8 @@ pub const CONTEXT_BUDGET_MAX_TOKENS: u32 = u32::MAX;
 /// rather than rejected — see `GenerationTokenLimit::resolve`.
 pub const DEFAULT_EMBEDDED_MAX_TOKENS: u32 = skippy_config::local_serving::MAX_OUTPUT_TOKENS;
 pub(in crate::frontend) const GENERATION_RETRY_AFTER_SECS: u64 = 1;
-pub(in crate::frontend) const MAX_EXACT_REPLAY_TOKENS: usize = 8;
+/// Longest answer replayed from the prefix cache, in tokens.
+pub(crate) const MAX_EXACT_REPLAY_TOKENS: usize = 8;
 
 #[derive(Clone)]
 pub(in crate::frontend) struct InferenceGenerationIds {

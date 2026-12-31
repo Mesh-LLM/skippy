@@ -126,124 +126,111 @@ If quorum is not reached, the coordinator must not load the split.
 
 ## Topology Planning
 
-`skippy-coordinator` also owns the pure split-topology planner. The planner
-does not inspect machines directly; the host runtime passes in the model shape
-and each node's usable memory budget. Runtime-specific concerns such as
-`--max-vram` and local headroom are applied before or while building those
-inputs, then the coordinator planner makes a deterministic stage plan.
+The host supplies model metadata, memory budgets, and any speed and network
+measurements. The coordinator returns a context length, a lane count and a
+sequence of contiguous, nonempty layer ranges. A required stage zero stays
+first. Duplicate node IDs are rejected so a budget cannot be spent twice.
+If supplied, per-layer weights, KV and recurrent costs must each cover every
+layer. For a nonuniform KV cache, pass `kv_bytes_per_token_by_layer` with
+one entry per split layer, summing to `kv_bytes_per_token`. An empty vector
+uses the uniform share of the total.
 
-The planner inputs are:
+For a model with a known token table, use
+`let request = input.with_embedding(embedding);` and pass that request to
+placement, locked placement, rebalancing and throughput estimation.
+`TokenEmbedding` distinguishes a tied projection, a table borrowed only
+by NextN and a separate output. The layout takes precedence over the
+scalar lookup size. A single stage holds a shared table once. Separate
+stages each need a copy. With no layout, `&input` retains both endpoint
+charges and a one-layer model keeps the full projection cost.
 
-- native GGUF context length
-- model layer count
-- model weight bytes
-- KV bytes per token for the selected KV cache type
-- minimum node count
-- available nodes, each with detected VRAM, optional max VRAM, and runtime
-  headroom, plus optional stage-transfer latency
-- optional explicit context or parallel-lane overrides
-- optional decode TPOT target
+After moving a cut, call
+`request.required_stage_bytes(start..end, context, lanes)` to repeat
+the memory calculation with the same layer costs and final-stage KV.
+The free `required_stage_bytes` function only supports uniform KV with
+no additional final cache or endpoint sharing.
 
-The planner output is:
+### Admission and workload
 
-- selected context length
-- selected parallel lanes
-- ordered stage list, with one contiguous layer range per selected node
-- optional estimated decode-network milliseconds per output token
-- optional TPOT target-met flag
+Each stage must fit after the device cap and runtime headroom. The cost of a
+layer includes its weights, KV allocation at the selected context and lane
+count, and per-sequence recurrent state. The final layer also carries any
+extra final-stage KV. Native sequence limits and reserved IDs constrain lanes.
+A fast node cannot borrow memory from another stage.
 
-Without latency inputs, planning priority is deliberately ordered for decode
-speed:
+Hosts with additional placement constraints can supply a per-range check
+to `plan_topology_with_stage_admission`. The predicate receives the
+owner, first layer, resident costs, context length and parallel lane
+count. The planner checks those limits at each workload and cut.
+Changing a boundary can move a whole block
+between devices, so failure on one range does not reduce the host's
+budget for every other range.
 
-1. Choose the highest valid context length, never exceeding the model's native
-   GGUF context length.
-2. Within that context length, choose the fewest nodes that can run the full
-   model.
-3. Within that node count, choose the highest parallel lane count that fits.
-4. If several node sets produce the same shape, choose the set with the best
-   remaining VRAM margin.
+Automatic context selection starts at the model's native context and uses
+the shared context floor, capped at native. An explicit positive context can
+request a smaller window. Without network measurements, size for the highest
+feasible context, then the fewest stages, then the most lanes. With network
+measurements, prefer lower network time, then higher context and more lanes.
+The cost search holds that context and lane count fixed across orders. If
+the winning cut still has room, increase context or lanes only when the same
+assignment fits without shrinking either dimension. When more lanes fit,
+repeat throughput placement at the larger workload, since the best cut can
+change before the pipeline saturates.
 
-This means extra nodes are not added just to increase lanes once a smaller node
-set can already run the chosen context. More nodes add split boundaries and
-network hops, which can reduce decode speed, so the planner treats fewer nodes
-as more important than additional parallel lanes.
+### Choosing stages and cuts
 
-When stage-transfer latency or a target decode TPOT is provided, the planner
-enumerates every feasible context/node/lane candidate and chooses by estimated
-decode-network TPOT first. The network estimate is:
+With `auto_balance` off, the planner uses capacity and network placement.
+When enabled, it first tries nodes with positive decode rates. The required
+coordinator must still lead the plan. An unrated node remains available if
+the rated pool cannot fit the workload, including device and stage-count
+constraints. For automatic sizing, keep the full pool's capacity plan if
+it offers more context or, at equal context, more lanes. At equal workload
+it can also satisfy a network target the rated plan misses. A timing estimate
+for the selected stages alone does not imply complete pool coverage.
 
-```text
-estimated_decode_network_ms_per_token =
-    selected_stage_count * max(selected_stage_transfer_latency_ms)
-```
+With comparable rates, assess subsets and orders before committing to a
+worker. For each order, dynamic programming finds an admissible cut using
+stage weight bytes divided by estimated decode bytes per second. When the
+host supplies `input_lookup_bytes`, the input table still occupies memory
+but only the output projection streams the full table during decode.
+Use zero with unknown layouts. When calibrating with observed busy times,
+discount the same lookup bytes from the input stage's measured workload.
 
-Candidates that meet the TPOT target beat candidates that miss it. Within the
-same target-met bucket, lower estimated network TPOT wins before context length,
-parallel lanes, and remaining VRAM margin. This lets a lower-context two-stage
-topology beat a higher-context four-stage topology when the deeper topology
-cannot hit the decode budget.
+- `Latency` minimises the sum of stage times for one serial request. Equal
+  sums favour a lower bottleneck.
+- `Throughput` (the library default) minimises the larger of the slowest
+  stage time and total compute time divided by the available lanes.
+  Under saturation the slowest stage sets the pace. With one lane this
+  reduces to serial time. Ties favour lower total work.
 
-```mermaid
-flowchart TD
-    Input["Model metadata and node VRAM budgets"]
-    Context["Try context candidates from native down to 64k"]
-    Nodes["Try node counts from minimum upward"]
-    Lanes["Try parallel lanes from 4 down to 1"]
-    Fit{"Can all layers fit?"}
-    Latency{"Latency inputs?"}
-    Score["Score by TPOT, then context, lanes, VRAM"]
-    Plan["Return selected plan"]
-    Reject["Reject topology"]
+A complete pairwise RTT matrix prices the closed ring, including the return
+to stage zero. An incomplete matrix is discarded. With only coordinator
+probes, use the largest selected hop times the stage count, charging a
+missing remote probe at the worst observed hop in the pool. Capacity and
+speed-aware placement use the same probe policy within each pool. Without
+observations, both network time and target status stay unknown. At the
+selected workload, minimise stage count first, then compute time. A measured
+zero still counts as an observation. With measurements the optional TPOT
+target applies to the network term alone. Prefer candidates meeting it, then
+minimise compute plus network time. Break ties by fewer stages, the other compute metric,
+fewer inferred probes, greater minimum headroom and deterministic ordering.
 
-    Input --> Context
-    Context --> Nodes
-    Nodes --> Lanes
-    Lanes --> Fit
-    Fit -- "yes" --> Latency
-    Latency -- "no" --> Plan
-    Latency -- "yes" --> Score
-    Score --> Plan
-    Fit -- "no" --> Lanes
-    Context -- "below 64k floor" --> Reject
-```
+Search all orders through six nodes. For larger pools, retain permutations
+of the largest budgets up to that limit, individual worker alternatives and
+prefixes by capacity, speed and proximity, including reversed workers and
+network ordering. When workload sizing is open or the shortlist finds no
+fit, include the order from capacity placement so the shortlist cannot
+hide a larger feasible window at the same network cost.
 
-The planner refuses bad topologies. A split does not launch when the layers
-cannot be distributed over the selected nodes, or when the highest feasible
-context would fall below the shared 64k context floor. For models with native
-context below 64k, the floor is capped at the model's native context length.
-Explicit context overrides are also rejected if they exceed the native context
-or fall below that shared floor.
+Capacity placement checks every subset through ten nodes. Larger fleets
+use the largest budgets with any pinned head, every single-worker alternative
+and the nearest budgets. With a full RTT matrix they also vary each member
+of the capacity prefix in turn. This bounds search on infeasible fleets.
+Heuristic subsets and ring orders can miss a better or feasible placement
+on large heterogeneous fleets.
 
-Memory fitting is approximate and intentionally conservative. For each
-candidate shape, the planner estimates per-layer memory as:
-
-```text
-bytes_per_layer =
-    ceil(model_weight_bytes / layer_count)
-    + ceil(kv_bytes_per_token / layer_count) * context_length
-```
-
-Parallel lanes share a single unified KV cache (`kv_unified=true` in
-llama.cpp) and do not multiply KV memory cost. The planner defaults to 4
-parallel lanes (matching llama-server's default `--parallel 4`). Users can
-override via `gpu.parallel` in `config.toml` or the per-model `parallel`
-setting.
-
-Each selected node must fit at least one layer, and the selected nodes together
-must fit all layers. Layer ranges are contiguous, but they do not have to be
-evenly sized; smaller nodes can receive fewer layers so they do not force the
-whole topology down to a smaller context.
-
-The Qwen 480B simulations in `src/topology.rs` document representative
-outcomes:
-
-- `4 x 70 GiB`: rejected because the model cannot fit above the 64k context
-  floor.
-- `4 x 80 GiB`: `4` stages, `65_536` context, `4` lanes.
-- `5 x 80 GiB`: `5` stages, native `262_144` context, `4` lanes.
-- `10 x 80 GiB`: still `5` stages, native `262_144` context, `4` lanes,
-  because five nodes are enough and fewer nodes wins before more lanes.
-- capped or lower-VRAM nodes receive fewer layers than larger peers.
+`rebalance_topology` uses the same cut solver on an **existing** ordered
+set. It does not replace workers or renegotiate the workload.
 
 ## Load Fencing
 

@@ -1,4 +1,5 @@
 use super::*;
+use crate::frontend::util::{NUL_IN_TEXT, is_nul_in_text};
 use crate::runtime_state::panic_recovery::lock_runtime;
 use skippy_inference_api::{
     MAX_EMBEDDING_INPUT_TOKENS, MAX_EMBEDDING_REQUEST_TOKENS, embedding_input_error,
@@ -196,7 +197,18 @@ fn workload_error(error: anyhow::Error) -> InferenceError {
     if let Some(openai_error) = error.downcast_ref::<InferenceError>() {
         return openai_error.clone();
     }
+    if is_nul_in_text(&error) {
+        return InferenceError::invalid_request(NUL_IN_TEXT);
+    }
     InferenceError::backend(format!("workload execution failed: {error:#}"))
+}
+
+/// Name the embedding input that native tokenization refused.
+fn embedding_tokenize_error(member: Option<usize>, error: anyhow::Error) -> InferenceError {
+    if is_nul_in_text(&error) {
+        return embedding_input_error(member, NUL_IN_TEXT);
+    }
+    InferenceError::backend(format!("tokenize embedding: {error:#}"))
 }
 
 /// Accept only the implemented default speaker; do not reinterpret voice as language.
@@ -350,18 +362,21 @@ impl StageOpenAiBackend {
         let reader = lock_runtime(&self.runtime).model.reader();
         let (inputs, batched) = match request.input {
             EmbeddingInput::Text(text) => (
-                vec![reader.tokenize(&text, true).map_err(|error| {
-                    InferenceError::backend(format!("tokenize embedding: {error:#}"))
-                })?],
+                vec![
+                    reader
+                        .tokenize(&text, true)
+                        .map_err(|error| embedding_tokenize_error(None, error))?,
+                ],
                 false,
             ),
             EmbeddingInput::Texts(texts) => (
                 texts
                     .into_iter()
-                    .map(|text| {
-                        reader.tokenize(&text, true).map_err(|error| {
-                            InferenceError::backend(format!("tokenize embedding: {error:#}"))
-                        })
+                    .enumerate()
+                    .map(|(index, text)| {
+                        reader
+                            .tokenize(&text, true)
+                            .map_err(|error| embedding_tokenize_error(Some(index), error))
                     })
                     .collect::<InferenceResult<Vec<_>>>()?,
                 true,
@@ -811,6 +826,16 @@ mod tests {
                 MAX_EMBEDDING_INPUT_TOKENS + 1
             )
         );
+    }
+
+    #[test]
+    /// Text the C API cannot take is the client's to fix, not a failed host.
+    fn a_nul_character_in_rerank_text_is_the_clients_error() {
+        let native = anyhow::Error::new(std::ffi::CString::new("a\0b").unwrap_err())
+            .context("rerank query contains an interior NUL byte");
+        let error = workload_error(native);
+        assert_eq!(error.status(), axum::http::StatusCode::BAD_REQUEST);
+        assert!(error.to_string().contains("NUL"), "{error}");
     }
 
     #[test]

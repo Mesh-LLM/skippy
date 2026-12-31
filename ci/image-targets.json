@@ -1,34 +1,46 @@
 {
   "include": [
     {
+      "backend": "runtime",
+      "arch": "amd64",
+      "toolkit_version": "22.04.0",
+      "toolkit_base": "ubuntu:22.04@sha256:9040fa528ca1bf83869d9572c53fa2047335e980ac5606774b369d3363d97591"
+    },
+    {
+      "backend": "runtime",
+      "arch": "arm64",
+      "toolkit_version": "22.04.0",
+      "toolkit_base": "ubuntu:22.04@sha256:477286735e8d748f06cd3ed2891148bf5cdd1cd1651f1ec6931b79b5d308c056"
+    },
+    {
       "backend": "cuda12",
       "arch": "amd64",
       "toolkit_version": "12.9.2",
-      "toolkit_base": "nvidia/cuda:12.9.2-devel-ubuntu24.04@sha256:420850a3fd665171b3f1fd08946c51d50468d732a46d6c42345ea04444755048"
+      "toolkit_base": "nvidia/cuda:12.9.2-devel-ubuntu22.04@sha256:ff8bc916e2028aaada10b3ba014b2bc507c46d848834414a758e2511641bb7c3"
     },
     {
       "backend": "cuda12",
       "arch": "arm64",
       "toolkit_version": "12.9.2",
-      "toolkit_base": "nvidia/cuda:12.9.2-devel-ubuntu24.04@sha256:fd13aa4b2b769b9ffece066fbf6ca7cf733509f85fef4b5e432fe7c0b5782f70"
+      "toolkit_base": "nvidia/cuda:12.9.2-devel-ubuntu22.04@sha256:76a5f8b89b0d51390be63666eee112c2a27a0494e3db8eb8092cd00d926c4964"
     },
     {
       "backend": "cuda13",
       "arch": "amd64",
       "toolkit_version": "13.1.2",
-      "toolkit_base": "nvidia/cuda:13.1.2-devel-ubuntu24.04@sha256:952e42d23230610a2714c8484f38e9c934ed68e6f9c9c7fac62dcd5f98858a6e"
+      "toolkit_base": "nvidia/cuda:13.1.2-devel-ubuntu22.04@sha256:7d1c645f99a4829ae31ceb88cce3bcf330ce45486e48abc68400764d581c07cd"
     },
     {
       "backend": "cuda13",
       "arch": "arm64",
       "toolkit_version": "13.1.2",
-      "toolkit_base": "nvidia/cuda:13.1.2-devel-ubuntu24.04@sha256:369b61cfc40a36830d246f0a14004a716aee72f4c520ee719b73d2b47e8bd9ce"
+      "toolkit_base": "nvidia/cuda:13.1.2-devel-ubuntu22.04@sha256:1e9407b9bd590c66031cf4771651423454edca3af0d06f021923ef1b3e02a49e"
     },
     {
       "backend": "rocm",
       "arch": "amd64",
       "toolkit_version": "7.2.4",
-      "toolkit_base": "rocm/dev-ubuntu-24.04:7.2.4@sha256:bdc8e61026cbb844ede93d44d2c50055f51ebb2041906b60182bf3bee3139054"
+      "toolkit_base": "rocm/dev-ubuntu-22.04:7.2.4@sha256:a50a8547101ac9e7c35848ff609a56335214b789b468c9eb05dcd006a4a38c25"
     }
   ]
 }

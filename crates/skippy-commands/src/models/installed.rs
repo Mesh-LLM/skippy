@@ -22,6 +22,7 @@ fn build_installed_rows(cache_root: &Path) -> Vec<InstalledRow> {
         .into_iter()
         .map(|artifact| {
             let onnx = artifact.format == ModelFormat::Onnx;
+            let pinned = onnx || artifact.format == ModelFormat::Ninfer;
             let name = artifact.model_ref;
             let path = artifact.path;
             let catalog_model = find_cached_remote_catalog_model_exact(&name);
@@ -31,7 +32,7 @@ fn build_installed_rows(cache_root: &Path) -> Vec<InstalledRow> {
                 .unwrap_or_else(|| name.clone());
             let layer_count =
                 installed_layer_package_count(&name, layered_package_layer_count_for_path(&path));
-            let model_ref = if onnx || layer_count.is_some() {
+            let model_ref = if pinned || layer_count.is_some() {
                 name.clone()
             } else if let Some(model) = catalog_model.as_ref() {
                 remote_catalog_model_ref(model)
@@ -191,6 +192,41 @@ mod tests {
         assert_eq!(
             row.delete_command,
             "skippy models delete meshllm/Qwen3-8B-Q4_K_M-layers"
+        );
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn installed_rows_name_the_exact_ninfer_file_in_every_command() {
+        let _catalog = skippy_model_hf::remote_catalog::set_catalog_entries_for_test(Vec::new());
+        let temp = tempfile::tempdir().unwrap();
+        let path = create_cache_repo_file(
+            temp.path(),
+            "example/model-NInfer",
+            "abcdef1234567890",
+            "model.ninfer",
+            6,
+        );
+
+        let rows = build_installed_rows(temp.path());
+        assert_eq!(rows.len(), 1);
+        let row = &rows[0];
+        let reference = "example/model-NInfer@abcdef1234567890:model.ninfer";
+        assert_eq!(row.format, skippy_model_artifact::ModelFormat::Ninfer);
+        assert_eq!(row.path, path);
+        assert_eq!(row.size, Some(6));
+        assert_eq!(row.model_ref, reference);
+        assert_eq!(
+            row.show_command.as_deref(),
+            Some(format!("skippy models show {reference}").as_str())
+        );
+        assert_eq!(
+            row.download_command.as_deref(),
+            Some(format!("skippy models download {reference}").as_str())
+        );
+        assert_eq!(
+            row.delete_command,
+            format!("skippy models delete {reference}")
         );
     }
 }

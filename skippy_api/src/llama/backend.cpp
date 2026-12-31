@@ -579,7 +579,7 @@ LlamaBackend::load_model(const ModelConfig& config) {
 
     const llama_vocab& vocab = *llama_model_get_vocab(model.get());
     const enum llama_pooling_type declared_pooling = model_pooling_type(*model);
-    // n_cls_out defaults to 1; the head is the cls.output.weight tensor (AGENTS.md Traps).
+    // n_cls_out defaults to 1; the head is read from the tensors (AGENTS.md Traps).
     const auto inventory = probe::cached_inventory(config.path);
     if (!inventory) {
         // A card that cannot be read is a load failure, not a model without a
