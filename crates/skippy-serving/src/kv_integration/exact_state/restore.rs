@@ -93,7 +93,12 @@ pub(super) trait StagedRestoreRuntime {
 
     fn restore_token_history(&mut self, session_id: &str, tokens: &[i32]) -> Result<()>;
 
-    fn note_restore(&mut self, shape: CacheRestoreShape, staging: Duration, import: Duration);
+    fn note_restore(
+        &mut self,
+        shape: CacheRestoreShape,
+        staging: Option<Duration>,
+        import: Duration,
+    );
 
     fn rewarm_resident_prefix(
         &mut self,
@@ -188,7 +193,12 @@ impl StagedRestoreRuntime for RuntimeState {
         RuntimeState::restore_token_history(self, session_id, tokens)
     }
 
-    fn note_restore(&mut self, shape: CacheRestoreShape, staging: Duration, import: Duration) {
+    fn note_restore(
+        &mut self,
+        shape: CacheRestoreShape,
+        staging: Option<Duration>,
+        import: Duration,
+    ) {
         RuntimeState::note_restore(self, shape, staging, import);
     }
 

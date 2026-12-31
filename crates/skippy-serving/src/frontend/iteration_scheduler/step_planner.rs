@@ -344,8 +344,13 @@ impl StepPlannerState {
     pub(super) fn observe_restores(&mut self, runtime: &mut RuntimeState) {
         let mut observed = false;
         for sample in runtime.take_restore_samples() {
-            self.cost
-                .observe_restore_parts(&sample.shape, sample.staging, sample.import);
+            match sample.staging {
+                Some(staging) => {
+                    self.cost
+                        .observe_restore_parts(&sample.shape, staging, sample.import);
+                }
+                None => self.cost.observe_import(&sample.shape, sample.import),
+            }
             observed = true;
         }
         if observed {
@@ -1139,7 +1144,7 @@ mod tests {
                 bytes: 4 << 20,
                 chain_depth: 1,
             },
-            Duration::from_millis(6),
+            Some(Duration::from_millis(6)),
             Duration::from_millis(3),
         );
         let empty = VecDeque::new();

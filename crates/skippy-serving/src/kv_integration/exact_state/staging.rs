@@ -8,7 +8,7 @@
 use std::{
     num::{NonZeroU64, NonZeroUsize},
     sync::{
-        Arc, OnceLock,
+        Arc, Mutex,
         atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering, fence},
         mpsc,
     },
@@ -88,6 +88,7 @@ fn decode_transfer_direction(raw: u8) -> Option<TransferDirection> {
     }
 }
 
+#[repr(align(128))]
 #[derive(Debug)]
 struct AtomicTransferSlot {
     seq: AtomicU64,
@@ -97,6 +98,18 @@ struct AtomicTransferSlot {
     has_prefix: AtomicBool,
     prefix: AtomicU64,
     target_tokens: AtomicUsize,
+}
+
+const TRANSFER_SPIN_LIMIT: u32 = 64;
+
+fn spin_or_yield_transfer(spins: &mut u32) {
+    if *spins < TRANSFER_SPIN_LIMIT {
+        *spins += 1;
+        std::hint::spin_loop();
+    } else {
+        *spins = 0;
+        thread::yield_now();
+    }
 }
 
 impl AtomicTransferSlot {
@@ -113,10 +126,11 @@ impl AtomicTransferSlot {
     }
 
     fn read_snapshot(&self) -> Option<(ActiveBusTransfer, Option<NonZeroUsize>)> {
+        let mut spins = 0u32;
         loop {
             let seq1 = self.seq.load(Ordering::Acquire);
             if seq1 & 1 != 0 {
-                std::hint::spin_loop();
+                spin_or_yield_transfer(&mut spins);
                 continue;
             }
             let state = self.state.load(Ordering::Relaxed);
@@ -125,6 +139,7 @@ impl AtomicTransferSlot {
                 if self.seq.load(Ordering::Relaxed) == seq1 {
                     return None;
                 }
+                spin_or_yield_transfer(&mut spins);
                 continue;
             }
             let direction = decode_transfer_direction(self.direction.load(Ordering::Relaxed));
@@ -144,7 +159,7 @@ impl AtomicTransferSlot {
                     target_tokens,
                 ));
             }
-            std::hint::spin_loop();
+            spin_or_yield_transfer(&mut spins);
         }
     }
 }
@@ -174,39 +189,46 @@ impl ActiveBusTransferTracker {
         prefix: Option<PrefixKey>,
         target_tokens: Option<NonZeroUsize>,
     ) -> ActiveTransferGuard {
-        for (idx, slot) in self.slots.iter().enumerate() {
-            if slot
-                .state
-                .compare_exchange(
+        for attempt in 0..2 {
+            let mut saw_writing = false;
+            for (idx, slot) in self.slots.iter().enumerate() {
+                match slot.state.compare_exchange(
                     TRANSFER_SLOT_EMPTY,
                     TRANSFER_SLOT_WRITING,
                     Ordering::AcqRel,
                     Ordering::Acquire,
-                )
-                .is_err()
-            {
-                continue;
+                ) {
+                    Ok(_) => {
+                        let seq = slot.seq.load(Ordering::Relaxed);
+                        slot.seq.store(seq.wrapping_add(1), Ordering::Relaxed);
+                        fence(Ordering::Release);
+                        slot.direction
+                            .store(encode_transfer_direction(direction), Ordering::Relaxed);
+                        slot.bytes_remaining
+                            .store(bytes_remaining.get(), Ordering::Relaxed);
+                        slot.has_prefix.store(prefix.is_some(), Ordering::Relaxed);
+                        slot.prefix
+                            .store(prefix.map_or(0, |key| key.0), Ordering::Relaxed);
+                        slot.target_tokens.store(
+                            target_tokens.map_or(0, NonZeroUsize::get),
+                            Ordering::Relaxed,
+                        );
+                        slot.state.store(TRANSFER_SLOT_ACTIVE, Ordering::Relaxed);
+                        slot.seq.store(seq.wrapping_add(2), Ordering::Release);
+                        return ActiveTransferGuard {
+                            tracker: Arc::clone(self),
+                            slot: Some(idx),
+                        };
+                    }
+                    Err(TRANSFER_SLOT_WRITING) => saw_writing = true,
+                    Err(_) => {}
+                }
             }
-            let seq = slot.seq.load(Ordering::Relaxed);
-            slot.seq.store(seq.wrapping_add(1), Ordering::Relaxed);
-            fence(Ordering::Release);
-            slot.direction
-                .store(encode_transfer_direction(direction), Ordering::Relaxed);
-            slot.bytes_remaining
-                .store(bytes_remaining.get(), Ordering::Relaxed);
-            slot.has_prefix.store(prefix.is_some(), Ordering::Relaxed);
-            slot.prefix
-                .store(prefix.map_or(0, |key| key.0), Ordering::Relaxed);
-            slot.target_tokens.store(
-                target_tokens.map_or(0, NonZeroUsize::get),
-                Ordering::Relaxed,
-            );
-            slot.state.store(TRANSFER_SLOT_ACTIVE, Ordering::Relaxed);
-            slot.seq.store(seq.wrapping_add(2), Ordering::Release);
-            return ActiveTransferGuard {
-                tracker: Arc::clone(self),
-                slot: Some(idx),
-            };
+            if saw_writing && attempt == 0 {
+                thread::yield_now();
+            } else {
+                break;
+            }
         }
         let prev = self.overflow_count.fetch_add(1, Ordering::Relaxed);
         let overflows = prev.saturating_add(1);
@@ -301,31 +323,55 @@ impl Drop for ActiveTransferGuard {
 
 type StagingJob = Box<dyn FnOnce() + Send + 'static>;
 
+struct WorkerHandle {
+    tx: mpsc::SyncSender<StagingJob>,
+    join: Option<thread::JoinHandle<()>>,
+}
+
 struct WorkerSlot {
     busy: Arc<AtomicBool>,
-    sender: OnceLock<Option<mpsc::SyncSender<StagingJob>>>,
+    worker: Mutex<Option<WorkerHandle>>,
 }
 
 impl WorkerSlot {
     fn new() -> Self {
         Self {
             busy: Arc::new(AtomicBool::new(false)),
-            sender: OnceLock::new(),
+            worker: Mutex::new(None),
         }
     }
 
-    fn ensure_sender(&self, index: usize) -> Option<&mpsc::SyncSender<StagingJob>> {
-        self.sender
-            .get_or_init(|| {
-                let (tx, rx) = mpsc::sync_channel::<StagingJob>(1);
-                let busy = Arc::clone(&self.busy);
-                thread::Builder::new()
-                    .name(format!("skippy-staging-worker-{index}"))
-                    .spawn(move || run_staging_worker(rx, busy))
-                    .ok()
-                    .map(|_| tx)
-            })
-            .as_ref()
+    fn try_send_job(&self, index: usize, job: StagingJob) -> Result<(), StagingJob> {
+        let mut guard = self
+            .worker
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if guard.is_none() {
+            let (tx, rx) = mpsc::sync_channel::<StagingJob>(1);
+            let busy = Arc::clone(&self.busy);
+            match thread::Builder::new()
+                .name(format!("skippy-staging-worker-{index}"))
+                .spawn(move || run_staging_worker(rx, busy))
+            {
+                Ok(join) => {
+                    *guard = Some(WorkerHandle {
+                        tx,
+                        join: Some(join),
+                    });
+                }
+                Err(_) => return Err(job),
+            }
+        }
+        let handle = guard.as_ref().expect("worker initialized above");
+        match handle.tx.try_send(job) {
+            Ok(()) => Ok(()),
+            Err(mpsc::TrySendError::Full(returned)) => Err(returned),
+            Err(mpsc::TrySendError::Disconnected(returned)) => {
+                // Worker exited unexpectedly; clear handle so a later caller can respawn.
+                *guard = None;
+                Err(returned)
+            }
+        }
     }
 }
 
@@ -460,21 +506,40 @@ impl StagingPool {
             {
                 continue;
             }
-            let Some(sender) = slot.ensure_sender(index) else {
-                slot.busy.store(false, Ordering::Release);
-                continue;
-            };
-            match sender.try_send(job) {
+            match slot.try_send_job(index, job) {
                 Ok(()) => return Ok(()),
-                Err(
-                    mpsc::TrySendError::Full(returned) | mpsc::TrySendError::Disconnected(returned),
-                ) => {
+                Err(returned) => {
                     slot.busy.store(false, Ordering::Release);
                     job = returned;
                 }
             }
         }
         Err(job)
+    }
+}
+
+impl Drop for StagingPool {
+    fn drop(&mut self) {
+        let mut joins = Vec::with_capacity(self.slots.len());
+        for slot in &self.slots {
+            if let Some(mut handle) = slot
+                .worker
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take()
+            {
+                drop(handle.tx);
+                if let Some(join) = handle.join.take() {
+                    joins.push(join);
+                }
+            }
+        }
+        let current = thread::current().id();
+        for join in joins {
+            if join.thread().id() != current {
+                let _ = join.join();
+            }
+        }
     }
 }
 
@@ -490,6 +555,30 @@ fn run_staging_worker(rx: mpsc::Receiver<StagingJob>, busy: Arc<AtomicBool>) {
         let _clear = ClearBusy(&busy);
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job));
     }
+}
+
+enum DurableStagingStep {
+    Ready(Box<PreparedStagedRestore>),
+    AwaitInFlight(PendingInflightWait),
+}
+
+struct PendingInflightWait {
+    claim_key: String,
+    index: usize,
+    identities: Vec<PrefillKvIdentity>,
+    locations: Vec<Option<L3Location>>,
+    shared_durable_fallback: bool,
+    policy: RestorePolicy,
+    shape: L3RestoreShape,
+    token_count: NonZeroUsize,
+    lookup: Duration,
+    prep_started: Instant,
+}
+
+enum StageCandidateOutcome {
+    Staged(Box<StagingLease>),
+    AwaitInFlight(String),
+    None,
 }
 
 /// Durable tier and archive format from which a staged payload was read.
@@ -891,16 +980,23 @@ impl KvStageIntegration {
                 preparation_time: prep_started.elapsed(),
             };
         }
-        self.run_durable_staging(
-            identities.to_vec(),
-            views,
-            probes,
-            shared_durable_fallback,
-            policy,
-            prep_started,
-            None,
-        )
-        .expect("uncancellable stage_exact_state_restore cannot return cancel/deadline error")
+        match self
+            .run_durable_staging(
+                identities.to_vec(),
+                views,
+                probes,
+                shared_durable_fallback,
+                policy,
+                prep_started,
+                None,
+            )
+            .expect("uncancellable stage_exact_state_restore cannot return cancel/deadline error")
+        {
+            DurableStagingStep::Ready(prepared) => *prepared,
+            DurableStagingStep::AwaitInFlight(_) => {
+                unreachable!("uncancellable stage_exact_state_restore never awaits inflight fills")
+            }
+        }
     }
 
     /// Stage a durable restore on this stage's bounded cancellable staging pool.
@@ -911,6 +1007,8 @@ impl KvStageIntegration {
     /// When a durable probe runs on the pool, cancellation or deadline expiry
     /// returns immediately while the worker retains `FillClaim`,
     /// `SnapshotReservation`, and `ActiveTransferGuard` until OS I/O finishes.
+    /// Sibling waiters coalesce on the caller thread so waiting siblings never
+    /// occupy bounded `StagingPool` I/O worker slots.
     pub(crate) fn stage_exact_state_restore_for_request(
         self: &Arc<Self>,
         identities: &[PrefillKvIdentity],
@@ -943,7 +1041,7 @@ impl KvStageIntegration {
             });
         }
 
-        let (tx, rx) = mpsc::sync_channel::<InferenceResult<PreparedStagedRestore>>(1);
+        let (tx, rx) = mpsc::sync_channel::<InferenceResult<DurableStagingStep>>(1);
         let kv = Arc::clone(self);
         let job_identities = identities.to_vec();
         let job_control = control.clone();
@@ -974,7 +1072,62 @@ impl KvStageIntegration {
             });
         }
 
-        wait_for_cache_result(rx, control, "kv staging worker stopped")
+        match wait_for_cache_result(rx, control, "kv staging worker stopped")? {
+            DurableStagingStep::Ready(prepared) => Ok(*prepared),
+            DurableStagingStep::AwaitInFlight(pending) => {
+                self.finish_awaited_inflight_fill(pending, control)
+            }
+        }
+    }
+
+    fn finish_awaited_inflight_fill(
+        &self,
+        pending: PendingInflightWait,
+        control: &CacheRuntimeContext,
+    ) -> InferenceResult<PreparedStagedRestore> {
+        let PendingInflightWait {
+            claim_key,
+            index,
+            identities,
+            locations,
+            shared_durable_fallback,
+            policy,
+            shape,
+            token_count,
+            lookup,
+            prep_started,
+        } = pending;
+        let outcome = self.inflight_fills.wait_for_release(&claim_key, || {
+            control.ensure_active()?;
+            Ok(control.deadline().saturating_duration_since(Instant::now()))
+        })?;
+        let lease = if outcome == FillWaitOutcome::Completed {
+            let identity = &identities[index];
+            let refreshed = self
+                .snapshot_ram_candidates(std::slice::from_ref(identity), shared_durable_fallback);
+            let ram_covers = refreshed.first().is_some_and(|view| {
+                view.radix_tokens.max(view.resident_tokens) >= token_count.get()
+            });
+            if !ram_covers
+                && let Some(location) = locations[index].as_ref()
+                && location.kv_archive.is_none()
+                && let Some(l2) = &self.l2
+            {
+                self.try_stage_from_l2(index, identity, l2, location, shape, token_count, lookup)
+                    .ok()
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        Ok(PreparedStagedRestore {
+            policy,
+            identities,
+            locations,
+            lease,
+            preparation_time: prep_started.elapsed(),
+        })
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -987,7 +1140,7 @@ impl KvStageIntegration {
         policy: RestorePolicy,
         prep_started: Instant,
         control: Option<&CacheRuntimeContext>,
-    ) -> InferenceResult<PreparedStagedRestore> {
+    ) -> InferenceResult<DurableStagingStep> {
         let mut locations = vec![None; identities.len()];
         let mut shapes = vec![None; identities.len()];
         let lookup_started = Instant::now();
@@ -1060,30 +1213,46 @@ impl KvStageIntegration {
                 let location = locations[index].as_ref();
                 let shape = shapes[index];
                 match (location, shape) {
-                    (Some(location), Some(shape)) => self.stage_durable_candidate(
+                    (Some(location), Some(shape)) => match self.stage_durable_candidate(
                         index,
                         &identities[index],
-                        shared_durable_fallback,
                         l3,
                         location,
                         shape,
                         token_count,
                         lookup_time,
                         control,
-                    )?,
+                    )? {
+                        StageCandidateOutcome::Staged(lease) => Some(*lease),
+                        StageCandidateOutcome::None => None,
+                        StageCandidateOutcome::AwaitInFlight(claim_key) => {
+                            return Ok(DurableStagingStep::AwaitInFlight(PendingInflightWait {
+                                claim_key,
+                                index,
+                                identities,
+                                locations,
+                                shared_durable_fallback,
+                                policy,
+                                shape,
+                                token_count,
+                                lookup: lookup_time,
+                                prep_started,
+                            }));
+                        }
+                    },
                     _ => None,
                 }
             }
             _ => None,
         };
 
-        Ok(PreparedStagedRestore {
+        Ok(DurableStagingStep::Ready(Box::new(PreparedStagedRestore {
             policy,
             identities,
             locations,
             lease,
             preparation_time: prep_started.elapsed(),
-        })
+        })))
     }
 
     fn plan_restore_with_cost(
@@ -1274,7 +1443,8 @@ impl KvStageIntegration {
         let committed = staged
             .resolve(StagingOutcome::Commit, self)
             .expect("StagingOutcome::Commit always yields CommittedStaging");
-        runtime.note_restore(committed.shape, committed.fill, import_took);
+        let staging_sample = (committed.source != StagedSource::L2).then_some(committed.fill);
+        runtime.note_restore(committed.shape, staging_sample, import_took);
 
         if committed.source != StagedSource::L2
             && let (Some(l3), Some(location)) = (&self.l3, location)
@@ -1586,16 +1756,15 @@ impl KvStageIntegration {
         &self,
         index: usize,
         identity: &PrefillKvIdentity,
-        shared_durable_fallback: bool,
         l3: &Arc<skippy_cache::L3Tier>,
         location: &L3Location,
         shape: L3RestoreShape,
         token_count: NonZeroUsize,
         lookup: Duration,
         control: Option<&CacheRuntimeContext>,
-    ) -> InferenceResult<Option<StagingLease>> {
+    ) -> InferenceResult<StageCandidateOutcome> {
         let Ok(native_kv_desc) = preflight_l3_kv_location(location) else {
-            return Ok(None);
+            return Ok(StageCandidateOutcome::None);
         };
 
         if location.kv_archive.is_none()
@@ -1603,8 +1772,8 @@ impl KvStageIntegration {
         {
             match self.try_stage_from_l2(index, identity, l2, location, shape, token_count, lookup)
             {
-                Ok(lease) => return Ok(Some(lease)),
-                Err(L2StageMiss::HeadroomRefused) => return Ok(None),
+                Ok(lease) => return Ok(StageCandidateOutcome::Staged(Box::new(lease))),
+                Err(L2StageMiss::HeadroomRefused) => return Ok(StageCandidateOutcome::None),
                 Err(L2StageMiss::MissOrEvicted) => {}
             }
         }
@@ -1613,40 +1782,10 @@ impl KvStageIntegration {
         let claim = match self.inflight_fills.try_acquire(&claim_key) {
             FillAcquireOutcome::Claimed(claim) => claim,
             FillAcquireOutcome::InFlight => {
-                let Some(ctrl) = control else {
-                    return Ok(None);
-                };
-                let outcome = self.inflight_fills.wait_for_release(&claim_key, || {
-                    ctrl.ensure_active()?;
-                    Ok(ctrl.deadline().saturating_duration_since(Instant::now()))
-                })?;
-                if outcome != FillWaitOutcome::Completed {
-                    return Ok(None);
+                if control.is_some() {
+                    return Ok(StageCandidateOutcome::AwaitInFlight(claim_key));
                 }
-                let refreshed = self.snapshot_ram_candidates(
-                    std::slice::from_ref(identity),
-                    shared_durable_fallback,
-                );
-                if let Some(view) = refreshed.first()
-                    && view.radix_tokens.max(view.resident_tokens) >= token_count.get()
-                {
-                    return Ok(None);
-                }
-                if location.kv_archive.is_none()
-                    && let Some(l2) = &self.l2
-                    && let Ok(lease) = self.try_stage_from_l2(
-                        index,
-                        identity,
-                        l2,
-                        location,
-                        shape,
-                        token_count,
-                        lookup,
-                    )
-                {
-                    return Ok(Some(lease));
-                }
-                return Ok(None);
+                return Ok(StageCandidateOutcome::None);
             }
             FillAcquireOutcome::Saturated => {
                 tracing::debug!(
@@ -1654,11 +1793,11 @@ impl KvStageIntegration {
                     saturated_count = self.inflight_fills.saturated_count(),
                     "single-flight L3 fill table saturated; skipping durable stage"
                 );
-                return Ok(None);
+                return Ok(StageCandidateOutcome::None);
             }
         };
         let Some(reservation) = snapshot_headroom::reserve_staging(shape.bytes) else {
-            return Ok(None);
+            return Ok(StageCandidateOutcome::None);
         };
         let transfer_guard = NonZeroU64::new(shape.bytes).map(|bytes| {
             self.active_transfers().register(
@@ -1681,7 +1820,7 @@ impl KvStageIntegration {
                 {
                     l2.invalidate_digest(&location.manifest_key);
                 }
-                return Ok(None);
+                return Ok(StageCandidateOutcome::None);
             }
         };
         let fill_time = fill_started.elapsed();
@@ -1693,7 +1832,7 @@ impl KvStageIntegration {
             if let Some(l2) = &self.l2 {
                 l2.invalidate_digest(&location.manifest_key);
             }
-            return Ok(None);
+            return Ok(StageCandidateOutcome::None);
         }
         if (location.native_kv_passthrough || location.kv_archive.is_some())
             && (fill.kv_desc_json != location.kv_desc_json
@@ -1703,10 +1842,10 @@ impl KvStageIntegration {
             if let Some(l2) = &self.l2 {
                 l2.invalidate_digest(&location.manifest_key);
             }
-            return Ok(None);
+            return Ok(StageCandidateOutcome::None);
         }
         if !self.native_payload_is_complete(fill.payload.kind()) {
-            return Ok(None);
+            return Ok(StageCandidateOutcome::None);
         }
         let kv_desc = match native_kv_desc {
             Some(desc) => Some(desc),
@@ -1717,7 +1856,7 @@ impl KvStageIntegration {
                         if let Some(l2) = &self.l2 {
                             l2.invalidate_digest(&location.manifest_key);
                         }
-                        return Ok(None);
+                        return Ok(StageCandidateOutcome::None);
                     }
                 },
                 None => None,
@@ -1729,7 +1868,7 @@ impl KvStageIntegration {
             if let Some(l2) = &self.l2 {
                 l2.invalidate_digest(&location.manifest_key);
             }
-            return Ok(None);
+            return Ok(StageCandidateOutcome::None);
         };
 
         let logical_bytes = if fill.kv_archive.is_some() {
@@ -1749,7 +1888,7 @@ impl KvStageIntegration {
             Some(KvArchiveCodec::TurboQuant) => StagedSource::L3TurboQuant,
             None => StagedSource::L3,
         };
-        Ok(Some(StagingLease {
+        Ok(StageCandidateOutcome::Staged(Box::new(StagingLease {
             index,
             prefix_key: prefix_key_of(&location.prefix_key),
             token_count,
@@ -1769,7 +1908,7 @@ impl KvStageIntegration {
             reconstruct,
             claim: Some(claim),
             reservation,
-        }))
+        })))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2328,8 +2467,14 @@ mod tests {
             Ok(())
         }
 
-        fn note_restore(&mut self, shape: CacheRestoreShape, staging: Duration, import: Duration) {
-            self.restore_samples.push((shape, staging, import));
+        fn note_restore(
+            &mut self,
+            shape: CacheRestoreShape,
+            staging: Option<Duration>,
+            import: Duration,
+        ) {
+            self.restore_samples
+                .push((shape, staging.unwrap_or(Duration::ZERO), import));
         }
 
         fn rewarm_resident_prefix(

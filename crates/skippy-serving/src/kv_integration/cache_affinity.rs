@@ -60,15 +60,23 @@ impl KvStageIntegration {
             return CacheAffinity::default();
         }
         // Layer count is a deterministic first-order proxy for work saved on
-        // heterogeneous stages. The policy type supports measured weights once
-        // stage timing calibration is available.
+        // heterogeneous stages. Staged host payloads still pay a Host->Device
+        // import transfer, so price the extra staged tokens non-zero to prefer
+        // already-on-device hits when matched lengths tie.
         let prefill_cost_per_token =
             u64::from(config.layer_end.saturating_sub(config.layer_start).max(1));
+        let restore_cost = if staged_matched > radix_matched {
+            let extra_tokens =
+                u64::try_from(staged_matched.saturating_sub(radix_matched)).unwrap_or(u64::MAX);
+            (extra_tokens.saturating_mul(prefill_cost_per_token) / 8).max(1)
+        } else {
+            0
+        };
         CacheAffinity::from_stage(StageCacheAffinity {
             stage_index: config.stage_index,
             matched_tokens,
             prefill_cost_per_token,
-            restore_cost: 0,
+            restore_cost,
             cache_epoch,
         })
     }

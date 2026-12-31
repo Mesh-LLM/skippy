@@ -78,7 +78,7 @@ const MAX_PENDING_PREFIX_CAPTURES: usize = 16;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct RestoreSample {
     pub shape: CacheRestoreShape,
-    pub staging: Duration,
+    pub staging: Option<Duration>,
     pub import: Duration,
 }
 
@@ -393,10 +393,12 @@ impl RuntimeState {
     }
 
     /// Record how long a restore took, for the step planner's cost model.
+    /// `staging` is `None` for already-in-RAM L2 hits so sub-microsecond RAM
+    /// lookups do not pollute the L3 staging rate estimate.
     pub(crate) fn note_restore(
         &mut self,
         shape: CacheRestoreShape,
-        staging: Duration,
+        staging: Option<Duration>,
         import: Duration,
     ) {
         if self.restore_samples.len() >= RESTORE_SAMPLES {
@@ -699,7 +701,11 @@ mod tests {
             chain_depth: 2,
         };
         for _ in 0..RESTORE_SAMPLES + 3 {
-            runtime.note_restore(shape, Duration::from_millis(2), Duration::from_millis(1));
+            runtime.note_restore(
+                shape,
+                Some(Duration::from_millis(2)),
+                Duration::from_millis(1),
+            );
         }
         let samples = runtime.take_restore_samples();
         assert_eq!(samples.len(), RESTORE_SAMPLES);
@@ -707,7 +713,7 @@ mod tests {
             samples[0],
             RestoreSample {
                 shape,
-                staging: Duration::from_millis(2),
+                staging: Some(Duration::from_millis(2)),
                 import: Duration::from_millis(1),
             }
         );
