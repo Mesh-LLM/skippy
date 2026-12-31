@@ -314,7 +314,8 @@ impl StepPlannerState {
     pub(super) fn observe_restores(&mut self, runtime: &mut RuntimeState) {
         let mut observed = false;
         for sample in runtime.take_restore_samples() {
-            self.cost.observe_restore(&sample.shape, sample.took);
+            self.cost
+                .observe_restore_parts(&sample.shape, sample.staging, sample.import);
             observed = true;
         }
         if observed {
@@ -372,22 +373,25 @@ impl StepPlannerState {
         }
         runtime.prefix_capture_offers_into(&mut self.capture_offers);
         if !self.capture_offers.is_empty()
-            && let Some(queued) = self.queued_view(queue, limits)
-            && let Some(view) = queued
+            && let Some(mut queued) = self.queued_view(queue, limits)
+        {
+            queued.limits.pool_room_tokens = runtime.kv_pool_room_tokens();
+            if let Some(view) = queued
                 .view(&self.capture_offers)
                 .map(|view| view.with_engine(engine))
-        {
-            let decision = match &mut self.policy {
-                StepPolicyKind::Full(policy) => policy.plan_capture(&view, &self.cost),
-                StepPolicyKind::CaptureOnly(gate) => gate.plan(&view, &self.cost),
-            };
-            if let Ok(Some(decision)) = decision
-                && decision.class == StepClass::CacheCapture
-                && let Some(selected_idx) = decision.plan.captures().first().map(|c| c.capture)
-                && let Some(order) = self.capture_offers.get(selected_idx).map(|o| o.order)
             {
-                return self
-                    .timed_capture_step(|| runtime.run_prefix_capture_step_for_order(order));
+                let decision = match &mut self.policy {
+                    StepPolicyKind::Full(policy) => policy.plan_capture(&view, &self.cost),
+                    StepPolicyKind::CaptureOnly(gate) => gate.plan(&view, &self.cost),
+                };
+                if let Ok(Some(decision)) = decision
+                    && decision.class == StepClass::CacheCapture
+                    && let Some(selected_idx) = decision.plan.captures().first().map(|c| c.capture)
+                    && let Some(order) = self.capture_offers.get(selected_idx).map(|o| o.order)
+                {
+                    return self
+                        .timed_capture_step(|| runtime.run_prefix_capture_step_for_order(order));
+                }
             }
         }
         let has_waiting_prompt = queue
@@ -1016,7 +1020,8 @@ mod tests {
                 bytes: 4 << 20,
                 chain_depth: 1,
             },
-            Duration::from_millis(9),
+            Duration::from_millis(6),
+            Duration::from_millis(3),
         );
         let empty = VecDeque::new();
 
@@ -1034,9 +1039,15 @@ mod tests {
         );
         let io = planner.cost.cache_io();
         assert_eq!(
+            io.staging_per_mib_ms(),
+            1.125,
+            "6 ms less 1 fixed and 0.5 hop over 4 MiB"
+        );
+        assert_eq!(io.import_per_mib_ms(), 0.75, "3 ms over 4 MiB");
+        assert_eq!(
             io.restore_per_mib_ms(),
             1.875,
-            "9 ms less 1 fixed and 1 hop over 4 MiB"
+            "staging 1.125 + import 0.75 ms/MiB"
         );
         // The fixture's closure reports the copy on its layout step as well as on the priced
         // step, so both are observed. Its wall time is overhead that a loaded host can stretch

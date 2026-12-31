@@ -1141,7 +1141,8 @@ impl KvStageIntegration {
         if !self.native_payload_is_complete(fill.payload.kind()) {
             return Ok(None);
         }
-        let fill_ms = fill_started.elapsed().as_secs_f64() * 1000.0;
+        let fill_took = fill_started.elapsed();
+        let fill_ms = fill_took.as_secs_f64() * 1000.0;
         let token_count = fill.token_count;
         let kv_desc: Option<skippy_runtime::RuntimeKvPageDesc> = native_kv_desc.or_else(|| {
             fill.kv_desc_json
@@ -1149,11 +1150,13 @@ impl KvStageIntegration {
                 .and_then(|json| serde_json::from_str(json).ok())
         });
         let lookup_ms = lookup_started.elapsed().as_secs_f64() * 1000.0;
+        let import_started = Instant::now();
         let Some((kv_import_ms, recurrent_import_ms)) =
             self.import_l3_payload(runtime, session_id, &fill, kv_desc.as_ref())?
         else {
             return Ok(None);
         };
+        let import_took = import_started.elapsed();
         let logical_bytes = if fill.kv_archive.is_some() {
             fill.kv_decoded_bytes.saturating_add(
                 fill.payload
@@ -1165,13 +1168,14 @@ impl KvStageIntegration {
             fill.payload.byte_len()
         };
         let payload_kind = fill.payload.kind();
-        let restore_took = lookup_started.elapsed();
+        let restore_took = fill_took + import_took;
         runtime.note_restore(
             CacheRestoreShape {
                 bytes: logical_bytes,
                 chain_depth: fill.chain_depth,
             },
-            restore_took,
+            fill_took,
+            import_took,
         );
         l3.benefit_observe_l3_restore(
             &identity.namespace,

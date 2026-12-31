@@ -80,6 +80,21 @@ impl RuntimeState {
             .unwrap_or(u64::MAX)
             .saturating_sub(materialized)
     }
+
+    /// Remaining device KV-pool tokens available for new imports or prefills,
+    /// or `None` when the runtime does not expose a bounded KV pool (e.g. modelless fixtures).
+    pub(crate) fn kv_pool_room_tokens(&self) -> Option<usize> {
+        let pool_tokens = u64::from(self.kv_pool_tokens());
+        if pool_tokens == 0 {
+            return None;
+        }
+        let materialized = self
+            .session_token_counts
+            .values()
+            .fold(0u64, |total, tokens| total.saturating_add(*tokens));
+        let reserved = materialized.saturating_add(self.unmaterialized_generation_tokens());
+        usize::try_from(pool_tokens.saturating_sub(reserved)).ok()
+    }
 }
 
 /// Encoder output is context-global, so native admits only one execution lane
