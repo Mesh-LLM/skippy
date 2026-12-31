@@ -15,6 +15,37 @@ use skippy_protocol::WaitSessions;
 /// copy as soon as the probe answers.
 const CAPTURE_STEP_WAIT: Duration = Duration::from_millis(25);
 
+/// `recv_timeout` for a window of a few milliseconds.
+///
+/// Windows ends a timed wait at a tick of its system timer, 15.6 ms apart, so
+/// a 2 ms window would hold every batch for up to a whole tick. A sleep uses a
+/// precise timer there, so the window is made of short ones instead.
+pub(super) fn recv_within<T>(
+    receiver: &std_mpsc::Receiver<T>,
+    window: Duration,
+) -> Result<T, std_mpsc::RecvTimeoutError> {
+    const SYSTEM_TIMER_TICK: Duration = Duration::from_millis(16);
+    const STEP: Duration = Duration::from_micros(250);
+    if cfg!(not(windows)) || window >= SYSTEM_TIMER_TICK {
+        return receiver.recv_timeout(window);
+    }
+    let started = Instant::now();
+    loop {
+        match receiver.try_recv() {
+            Ok(message) => return Ok(message),
+            Err(std_mpsc::TryRecvError::Disconnected) => {
+                return Err(std_mpsc::RecvTimeoutError::Disconnected);
+            }
+            Err(std_mpsc::TryRecvError::Empty) => {}
+        }
+        let remaining = window.saturating_sub(started.elapsed());
+        if remaining.is_zero() {
+            return Err(std_mpsc::RecvTimeoutError::Timeout);
+        }
+        thread::sleep(remaining.min(STEP));
+    }
+}
+
 /// One capture step under the runtime lock: through the step policy when one
 /// plans steps, as before otherwise. `Some(bytes)` says a step ran and what
 /// it copied; `None` says nothing ran — the policy held the step, or no
@@ -193,7 +224,7 @@ impl SchedulerWorker {
         timeout: Duration,
     ) -> bool {
         let span = ActiveSpan::start(self.telemetry.as_ref(), name, SpanLevel::Debug);
-        let command = self.commands.recv_timeout(timeout);
+        let command = recv_within(&self.commands, timeout);
         span.end();
         match command {
             Ok(SchedulerCommand::Shutdown) | Err(std_mpsc::RecvTimeoutError::Disconnected) => {
@@ -221,7 +252,7 @@ impl SchedulerWorker {
         self.coalesce_direct_iterations_with(
             |commands, timeout| {
                 let wait_started = Instant::now();
-                let received = commands.recv_timeout(timeout);
+                let received = recv_within(commands, timeout);
                 (received, wait_started.elapsed())
             },
             |worker, command| {
@@ -392,5 +423,43 @@ impl SchedulerWorker {
             return true;
         }
         self.wait_for_scheduler_command("stage.scheduler_interval", self.iteration_interval)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The median of several tries, so one late wake on a busy machine doesn't
+    /// decide the test.
+    #[test]
+    fn a_short_window_ends_before_the_next_system_timer_tick() {
+        let (_sender, receiver) = std_mpsc::channel::<()>();
+        let window = Duration::from_millis(2);
+        let mut waits: Vec<Duration> = (0..21)
+            .map(|_| {
+                let started = Instant::now();
+                assert_eq!(
+                    recv_within(&receiver, window),
+                    Err(std_mpsc::RecvTimeoutError::Timeout)
+                );
+                started.elapsed()
+            })
+            .collect();
+        waits.sort();
+        assert!(waits[0] >= window);
+        assert!(waits[10] < Duration::from_millis(8), "waits: {waits:?}");
+    }
+
+    #[test]
+    fn a_short_window_reports_a_message_and_a_closed_channel() {
+        let (sender, receiver) = std_mpsc::channel();
+        sender.send(7).unwrap();
+        assert_eq!(recv_within(&receiver, Duration::from_millis(2)), Ok(7));
+        drop(sender);
+        assert_eq!(
+            recv_within(&receiver, Duration::from_millis(2)),
+            Err(std_mpsc::RecvTimeoutError::Disconnected)
+        );
     }
 }

@@ -309,7 +309,15 @@ impl L2Hit {
                 let len = storage.len() as u64;
                 let from = (block_start - segment_range.start).min(len);
                 let to = (block_end - segment_range.start).min(len);
-                Some((digest.clone(), storage, (from as usize)..(to as usize)))
+                let range = (from as usize)..(to as usize);
+                // Radix dedupe identifies a block by its actual bytes. A segment
+                // straddling the KV/recurrent split supplies two different blocks.
+                let hash = if from == 0 && to == len {
+                    digest.clone()
+                } else {
+                    segment_digest(&storage[range.clone()])
+                };
+                Some((hash, storage, range))
             })
             .collect::<Vec<_>>();
         CacheBytes::from_shared_blocks(end.saturating_sub(start), blocks)
@@ -1455,7 +1463,7 @@ mod tests {
         let tier = L2Tier::new(1 << 20);
         let k = key("ns", &[1, 2, 3]);
         let kv = vec![1, 2, 3, 4];
-        let recurrent = vec![5, 6, 7];
+        let recurrent = vec![5, 6, 7, 8];
         let descriptor = r#"{"token_start":0,"token_count":3}"#.to_string();
         let expected_digest = segment_digest(&[kv.as_slice(), recurrent.as_slice()].concat());
 
@@ -1471,7 +1479,8 @@ mod tests {
 
         let hit = tier.get(&k).expect("admitted payload must hit");
         assert_eq!(hit.payload.kv_desc_json(), Some(descriptor.as_str()));
-        let payload = hit.to_payload();
+        let mut blobs = crate::payload::CacheBlobStore::default();
+        let (payload, _) = hit.to_payload().dedupe_into(&mut blobs);
         assert_eq!(
             payload
                 .kv_bytes()
@@ -2691,6 +2700,28 @@ mod tests {
         let payload = hit.to_payload();
         let (bytes, _) = payload.full_state_bytes_timed().expect("bytes");
         assert_eq!(bytes.as_ref(), &w1[..]);
+    }
+
+    #[test]
+    fn missing_single_segment_cannot_masquerade_as_contiguous_bytes() {
+        let tier = L2Tier::new(1 << 20);
+        let k = key("ns", &[5]);
+        let (wire, digest) = wire(64, 51);
+        tier.admit(
+            k.clone(),
+            1,
+            digest,
+            &wire,
+            single_segment_mirror(&wire),
+            L2Origin::FromL3,
+        )
+        .unwrap();
+        let mut hit = tier.get(&k).unwrap();
+        hit.segments.clear();
+        let bytes = hit.wire_view(0..hit.payload.byte_len());
+        assert_eq!(bytes.len(), 64);
+        assert!(bytes.as_cow().is_err());
+        assert!(bytes.shared_bytes().is_err());
     }
 
     #[test]

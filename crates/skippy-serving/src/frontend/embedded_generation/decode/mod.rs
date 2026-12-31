@@ -51,7 +51,6 @@ pub(super) fn run_embedded_decode(
             .expect("checked non-empty prompt"),
         context: request.prompt_token_ids.to_vec(),
         decoded: 0,
-        exact_replay: Vec::new(),
     };
     let mut message = ReusableDecodeMessage::new(ReusableDecodeMessageArgs {
         request_id: request.ids.request_id,
@@ -88,7 +87,6 @@ pub(super) fn run_embedded_decode(
             native_mtp: &mut native_mtp,
             current: &mut tokens.current,
             decoded_tokens: &mut tokens.decoded,
-            exact_replay_tokens: &mut tokens.exact_replay,
             context_tokens: &mut tokens.context,
             decode_stage0_compute_ms: &mut metrics.stage0_compute_ms,
             decode_runtime_lock_wait_ms: &mut metrics.runtime_lock_wait_ms,
@@ -170,8 +168,8 @@ struct DecodeLoop<'a, 'request> {
 struct DecodeTokens {
     current: i32,
     decoded: usize,
+    /// The prompt, then every committed token.
     context: Vec<i32>,
-    exact_replay: Vec<i32>,
 }
 
 #[derive(Default)]

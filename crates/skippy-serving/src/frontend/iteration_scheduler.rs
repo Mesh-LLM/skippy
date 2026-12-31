@@ -607,7 +607,7 @@ pub(crate) struct CacheRuntimeContext {
 }
 
 impl CacheRuntimeContext {
-    fn new(
+    pub(crate) fn new(
         operation_id: String,
         deadline: Instant,
         cancellation: Option<&skippy_inference_api::CancellationToken>,
@@ -2177,10 +2177,11 @@ impl<T> PendingRuntime<T> {
     }
 }
 
-fn wait_for_cache_runtime<T>(
-    result: std_mpsc::Receiver<InferenceResult<SchedulerRuntimeOutcome<T>>>,
+pub(crate) fn wait_for_cache_result<T>(
+    result: std_mpsc::Receiver<InferenceResult<T>>,
     control: &CacheRuntimeContext,
-) -> InferenceResult<SchedulerRuntimeOutcome<T>> {
+    disconnected: &'static str,
+) -> InferenceResult<T> {
     loop {
         control.ensure_active()?;
         let remaining = control
@@ -2191,7 +2192,8 @@ fn wait_for_cache_runtime<T>(
             Ok(outcome) => return outcome,
             Err(std_mpsc::RecvTimeoutError::Timeout) => continue,
             Err(std_mpsc::RecvTimeoutError::Disconnected) => {
-                return Err(InferenceError::backend("iteration scheduler stopped"));
+                control.ensure_active()?;
+                return Err(InferenceError::backend(disconnected));
             }
         }
     }

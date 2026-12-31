@@ -5,6 +5,7 @@ impl SchedulerWorker {
     /// Refresh only while cache work needs wave admission. A sampling setup may
     /// allocate a lane before its required restore/prefill has been scheduled.
     pub(super) fn refresh_cache_wave_sessions(&mut self) {
+        self.cache_runtime_queue.prune_inactive();
         if !self.cache_runtime_queue.has_wave_aware_operations() {
             return;
         }
@@ -24,11 +25,15 @@ impl SchedulerWorker {
     }
 
     pub(super) fn run_work_turn(&mut self) {
+        self.cache_runtime_queue.prune_inactive();
         let has_cache_runtime = !self.cache_runtime_queue.is_empty();
         let has_wave_aware_cache_runtime = self.cache_runtime_queue.has_wave_aware_operations();
         let has_direct = !self.direct_iterations.is_empty();
         let has_planned = !self.requests.is_empty();
         let has_iteration = has_planned || has_direct;
+        if !has_cache_runtime && !has_iteration {
+            return;
+        }
         if has_wave_aware_cache_runtime
             && has_direct
             && self.cache_wave_sessions >= self.max_direct_batch_size
@@ -136,6 +141,55 @@ mod tests {
             direct.deadline = Some(Instant::now());
             worker.direct_iterations.push_back(direct);
         }
+    }
+
+    #[test]
+    fn full_wave_releases_cancelled_and_expired_staged_claims() {
+        use crate::kv_integration::restore_fixture;
+        let root = tempfile::tempdir().unwrap();
+        let (kv, identity) = restore_fixture::fixture(root.path());
+        restore_fixture::spill(&kv, &identity);
+        let runtime = Arc::new(Mutex::new(RuntimeState::new_modelless_for_test(4)));
+        let mut worker = worker(runtime, 4);
+        for expired in [false, true] {
+            let cancellation = skippy_inference_api::CancellationToken::new();
+            let prepared = kv.prepare_local_restore(std::slice::from_ref(&identity));
+            assert_eq!(kv.inflight_fills.lock().unwrap().len(), 1);
+            let deadline = if expired {
+                Instant::now()
+            } else {
+                Instant::now() + Duration::from_secs(30)
+            };
+            let (operation, _result, _) = cache_runtime_operation::<()>(
+                "queued-restore",
+                "request".to_string(),
+                deadline,
+                Some(&cancellation),
+                move |_, _| {
+                    drop(prepared);
+                    panic!("inactive restore ran")
+                },
+            );
+            worker.cache_runtime_queue.enqueue_with_policy(
+                operation,
+                skippy_scheduler::CacheAffinity::default(),
+                Arc::from([1]),
+                0,
+                CacheSchedulingPolicy::Cooperative,
+                None,
+            );
+            assert!(worker.should_defer_cache_runtime());
+            if expired {
+                worker.refresh_cache_wave_sessions();
+            } else {
+                cancellation.cancel();
+                worker.run_work_turn();
+            }
+            assert!(worker.cache_runtime_queue.is_empty());
+            assert!(kv.inflight_fills.lock().unwrap().is_empty());
+        }
+        drop(kv);
+        root.close().unwrap();
     }
 
     #[test]
