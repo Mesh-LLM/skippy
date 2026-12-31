@@ -852,7 +852,7 @@ mod tests {
         fs::create_dir_all(target.parent().unwrap()).unwrap();
         let mut abandoned = StagingDir::create(&target).unwrap();
         copy_dir_recursive(&source, &abandoned.path.join("runtime")).unwrap();
-        abandoned.lock = None;
+        release_lock(&mut abandoned);
 
         assert!(cache.installed().unwrap().is_empty());
         assert!(cache.installed_for_version("0.68.0").unwrap().is_empty());
@@ -882,6 +882,13 @@ mod tests {
             .unwrap();
     }
 
+    /// What the system does when the writer's process ends. Closing the file is
+    /// not enough in a test: on Unix, a child that another test starts at that
+    /// moment has a copy of it, and the lock lasts until both are closed.
+    fn release_lock(staging: &mut StagingDir) {
+        staging.lock.take().unwrap().unlock().unwrap();
+    }
+
     #[test]
     fn staging_is_not_reported_and_is_removed_once_abandoned() {
         let temp = tempfile::tempdir().unwrap();
@@ -896,7 +903,7 @@ mod tests {
         // may or may not have had a lock, and one that no install made.
         let in_use = StagingDir::create(&target).unwrap();
         let mut killed = StagingDir::create(&target).unwrap();
-        killed.lock = None;
+        release_lock(&mut killed);
         let version_dir = target.parent().unwrap();
         let recent = version_dir.join(".incoming-1-1-2");
         let old = version_dir.join(".incoming-1-1-3");
@@ -928,7 +935,7 @@ mod tests {
         let target = temp.path().join("runtime-a");
         // Paused between the two halves of `StagingDir::remove`.
         let mut finishing = StagingDir::create(&target).unwrap();
-        finishing.lock = None;
+        release_lock(&mut finishing);
 
         let next = StagingDir::create(&target).unwrap();
         assert!(!finishing.path.exists());
