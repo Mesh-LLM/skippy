@@ -2663,10 +2663,10 @@ impl SchedulerWorker {
             return self.cache_runtime_queue.pop_next();
         }
         let limits = self.batch_limits();
-        let (admitted_order, runtime_idle) = {
+        let (admitted_order, off_primary_cycling) = {
             let mut runtime = lock_runtime(&self.runtime);
             let engine = self.capture_engine_facts(&runtime);
-            let runtime_idle = runtime.active_session_count() == 0;
+            let off_primary_cycling = engine.off_primary_cycling;
             let admitted = self
                 .step_planner
                 .as_mut()
@@ -2678,7 +2678,7 @@ impl SchedulerWorker {
                     engine,
                     |offers| self.cache_runtime_queue.device_import_offers_into(offers),
                 );
-            (admitted, runtime_idle)
+            (admitted, off_primary_cycling)
         };
         if let Some(order) = admitted_order {
             return self.cache_runtime_queue.pop_by_order(order);
@@ -2688,7 +2688,7 @@ impl SchedulerWorker {
         }
         if self.direct_iterations.is_empty()
             && self.requests.is_empty()
-            && runtime_idle
+            && !off_primary_cycling
             && !self.cache_runtime_queue.has_non_staged()
             && let Some(oldest_order) = self.cache_runtime_queue.oldest_staged_order()
         {

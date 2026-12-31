@@ -50,6 +50,8 @@ pub(super) trait StagedRestoreRuntime {
         restore: impl FnOnce(&mut Self) -> Result<T>,
     ) -> Result<T>;
 
+    fn ensure_session_lane(&mut self, session_id: &str) -> Result<()>;
+
     fn canonical_session_position(&self, session_id: &str) -> Result<u64>;
 
     fn import_full_state_for_token_count(
@@ -123,6 +125,10 @@ impl StagedRestoreRuntime for RuntimeState {
         restore: impl FnOnce(&mut Self) -> Result<T>,
     ) -> Result<T> {
         RuntimeState::restore_transaction(self, session_id, restore)
+    }
+
+    fn ensure_session_lane(&mut self, session_id: &str) -> Result<()> {
+        RuntimeState::ensure_session_lane(self, session_id)
     }
 
     fn canonical_session_position(&self, session_id: &str) -> Result<u64> {
@@ -342,7 +348,7 @@ pub(super) fn finish_restore<R: StagedRestoreRuntime + ?Sized>(
     session_id: &str,
     identity: &PrefillKvIdentity,
     restored: ExactStateRestore,
-) -> Result<Option<ExactStateRestore>> {
+) -> Result<ExactStateRestore> {
     // A longest-prefix lookup may restore fewer tokens than the candidate.
     // Keep this inside the restore transaction: a history failure must retire
     // the imported state rather than allow a partially restored cache hit.
@@ -351,5 +357,5 @@ pub(super) fn finish_restore<R: StagedRestoreRuntime + ?Sized>(
         .get(..restored.token_count)
         .context("restored state extends beyond its prefix token identity")?;
     runtime.restore_token_history(session_id, tokens)?;
-    Ok(Some(restored))
+    Ok(restored)
 }

@@ -314,7 +314,6 @@ mod tests {
 
         let cancel_token = skippy_inference_api::CancellationToken::new();
         let cancel_for_caller = cancel_token.clone();
-        let expired_deadline = Instant::now() + Duration::from_millis(25);
         let prepared_cancelled = StagingLease::for_scheduler_test(
             PrefixKey(101),
             NonZeroUsize::new(64).unwrap(),
@@ -339,7 +338,7 @@ mod tests {
         let closure_ran = Arc::new(AtomicBool::new(false));
         let ran_cancelled = Arc::clone(&closure_ran);
         let ran_expired = Arc::clone(&closure_ran);
-        let (gate_tx, gate_rx) = std_mpsc::channel::<()>();
+        let expired_deadline = Instant::now() + Duration::from_millis(250);
 
         std::thread::scope(|scope| {
             let sched_a = &scheduler;
@@ -348,7 +347,7 @@ mod tests {
                     "staged-cancelled",
                     CacheAwareRuntimeRequest {
                         operation_id: "op-cancelled".to_string(),
-                        deadline: Instant::now() + Duration::from_secs(5),
+                        deadline: Instant::now() + Duration::from_secs(1),
                         cancellation: Some(&cancel_for_caller),
                         prompt_tokens: Arc::from([1, 2, 3]),
                         priority: 0,
@@ -413,8 +412,6 @@ mod tests {
             assert!(claims.lock().unwrap().is_empty());
             // Empty queue + no direct/planned work returns early safely.
             worker.run_work_turn();
-            let _ = gate_tx.send(());
-            let _ = gate_rx.recv();
 
             let err_cancelled = caller_cancelled.join().unwrap().unwrap_err();
             let err_expired = caller_expired.join().unwrap().unwrap_err();
@@ -643,7 +640,7 @@ mod tests {
         static RESERVED: Mutex<u64> = Mutex::new(0);
         let claims = Arc::new(Mutex::new(BTreeSet::new()));
 
-        // With an active session occupying the stage, an oversized staged import stays held.
+        // While off-primary compute is actively cycling, an oversized staged import stays held.
         let busy_runtime = Arc::new(Mutex::new(
             RuntimeState::new_modelless_with_capacity_for_test(4, 128),
         ));
@@ -655,6 +652,10 @@ mod tests {
             Some(512),
             NonZeroU32::new(20),
         ));
+        let _cycling = DirectSession::enter(
+            &busy_worker.direct_sessions,
+            DirectRole::OffPrimarySpeculating,
+        );
         let busy_ran = Arc::new(AtomicBool::new(false));
         queue_staged_import(
             &mut busy_worker,
@@ -669,11 +670,12 @@ mod tests {
         assert!(!busy_worker.run_work_turn());
         assert!(!busy_ran.load(Ordering::Acquire));
         assert!(!busy_worker.cache_runtime_queue.is_empty());
+        drop(_cycling);
         busy_worker.cache_runtime_queue.clear();
         assert_eq!(*RESERVED.lock().unwrap(), 0);
         assert!(claims.lock().unwrap().is_empty());
 
-        // On an empty stage (active_session_count == 0), the deadlock guard pops it anyway.
+        // On an empty stage with no active compute, the deadlock guard pops it anyway.
         let idle_runtime = Arc::new(Mutex::new(
             RuntimeState::new_modelless_with_capacity_for_test(4, 128),
         ));
@@ -698,6 +700,62 @@ mod tests {
         assert!(idle_worker.run_work_turn());
         assert!(idle_ran.load(Ordering::Acquire));
         assert!(idle_worker.cache_runtime_queue.is_empty());
+        assert_eq!(*RESERVED.lock().unwrap(), 0);
+        assert!(claims.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn parked_session_deadlock_guard_drains_staged_import_when_scheduler_idle() {
+        use skippy_protocol::BatchPolicyKind;
+        use std::collections::BTreeSet;
+        use std::num::NonZeroU32;
+
+        static RESERVED: Mutex<u64> = Mutex::new(0);
+        let claims = Arc::new(Mutex::new(BTreeSet::new()));
+
+        let runtime = Arc::new(Mutex::new(
+            RuntimeState::new_modelless_with_capacity_for_test(4, 128),
+        ));
+        {
+            let mut rt = lock_runtime(&runtime);
+            rt.insert_detached_lane_for_test("parked");
+            rt.set_session_token_count_for_test("parked", 128);
+            assert_eq!(rt.kv_pool_room_tokens(), Some(0));
+            assert_eq!(rt.active_session_count(), 1);
+        }
+
+        let mut w = worker(runtime, 0);
+        w.direct_wave_full = false;
+        w.step_planner = Some(StepPlannerState::for_scheduler(
+            BatchPolicyKind::ShortestFirst,
+            Some(512),
+            NonZeroU32::new(20),
+        ));
+        let ran = Arc::new(AtomicBool::new(false));
+        queue_staged_import(
+            &mut w,
+            "staged-over-parked",
+            30,
+            256,
+            4096,
+            &RESERVED,
+            &claims,
+            Arc::clone(&ran),
+        );
+
+        // With active direct work queued, the staged import remains held so
+        // compute can finish and free cells.
+        w.direct_iterations
+            .push_back(super::super::tests::direct_iteration("active-gen", 1));
+        assert!(w.pop_admitted_cache_runtime_operation().is_none());
+        assert!(!w.cache_runtime_queue.is_empty());
+
+        // Once no direct iterations or off-primary cycling remain, a parked
+        // session holding all 128 KV cells must not deadlock the staged import.
+        w.direct_iterations.clear();
+        assert!(w.run_work_turn());
+        assert!(ran.load(Ordering::Acquire));
+        assert!(w.cache_runtime_queue.is_empty());
         assert_eq!(*RESERVED.lock().unwrap(), 0);
         assert!(claims.lock().unwrap().is_empty());
     }

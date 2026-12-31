@@ -386,6 +386,12 @@ impl RuntimeState {
         );
     }
 
+    #[cfg(test)]
+    pub(crate) fn set_session_token_count_for_test(&mut self, session_id: &str, token_count: u64) {
+        self.session_token_counts
+            .insert(session_id.to_owned(), token_count);
+    }
+
     /// Record how long a restore took, for the step planner's cost model.
     pub(crate) fn note_restore(
         &mut self,

@@ -327,9 +327,9 @@ impl KvStageIntegration {
             self.import_radix_payload(runtime, session_id, token_count, &lookup.value, &mut stats);
         let restored_payload = match restore_result {
             Ok(restored_payload) => restored_payload,
-            Err(error) => {
+            Err(failure) => {
                 drop(lease);
-                if (stats.deterministic_failure || is_deterministic_native_import_error(&error))
+                if failure.kind == ImportFailureKind::CorruptPayload
                     && let Err(quarantine_error) = self.quarantine_exact_state_entry(
                         &identity.namespace,
                         &lookup.stored_tokens,
@@ -345,11 +345,11 @@ impl KvStageIntegration {
                             )),
                         },
                     );
-                    return Err(error.context(format!(
+                    return Err(failure.error.context(format!(
                         "failed to fully quarantine corrupt exact-state entry: {quarantine_error:#}"
                     )));
                 }
-                return Err(error);
+                return Err(failure.error);
             }
         };
         if !restored_payload {
@@ -382,10 +382,7 @@ impl KvStageIntegration {
             rewarm_enqueued: false,
         };
         // Commit sampler history before any irreversible observation or L3 promotion.
-        let Some(mut restored) = restore::finish_restore(runtime, session_id, identity, restored)?
-        else {
-            return Ok(None);
-        };
+        let mut restored = restore::finish_restore(runtime, session_id, identity, restored)?;
         let promote_to_l3 = l3_promotion_eligible
             && self.l3.as_ref().is_some_and(|l3| {
                 l3.benefit_observe_memory_hit(
@@ -434,19 +431,18 @@ impl KvStageIntegration {
         token_count: u64,
         entry: &super::RadixExactEntry,
         stats: &mut RadixImportStats,
-    ) -> Result<bool> {
+    ) -> std::result::Result<bool, ImportFailure> {
         match entry.payload.kind().into() {
             StagePrefixCachePayload::FullState => {
                 let (full_state, reconstruction) = entry
                     .payload
                     .full_state_bytes_timed()
                     .context("reconstruct cached full-state payload")
-                    .map_err(|error| {
-                        mark_deterministic_failure(&mut stats.deterministic_failure, error)
-                    })?;
+                    .map_err(ImportFailure::corrupt)?;
                 if full_state.is_empty() {
-                    stats.deterministic_failure = true;
-                    return Err(anyhow::anyhow!("cached full-state payload is empty"));
+                    return Err(ImportFailure::corrupt(anyhow::anyhow!(
+                        "cached full-state payload is empty"
+                    )));
                 }
                 add_reconstruct_stats(
                     &mut stats.reconstruct_ms,
@@ -454,22 +450,21 @@ impl KvStageIntegration {
                     &mut stats.reconstruct_blocks,
                     reconstruction,
                 );
+                runtime
+                    .ensure_session_lane(session_id)
+                    .map_err(ImportFailure::transient)?;
                 let import_started = Instant::now();
-                runtime.import_full_state_for_token_count(
-                    session_id,
-                    full_state.as_ref(),
-                    token_count,
-                )?;
+                runtime
+                    .import_full_state_for_token_count(session_id, full_state.as_ref(), token_count)
+                    .map_err(ImportFailure::from_payload_import)?;
                 stats.kv_import_ms = import_started.elapsed().as_secs_f64() * 1000.0;
             }
             StagePrefixCachePayload::KvRecurrent => {
-                if let Some((kv, reconstruction)) = entry
+                let kv_page = if let Some((kv, reconstruction)) = entry
                     .payload
                     .kv_bytes_timed()
                     .context("reconstruct cached KV payload")
-                    .map_err(|error| {
-                        mark_deterministic_failure(&mut stats.deterministic_failure, error)
-                    })?
+                    .map_err(ImportFailure::corrupt)?
                 {
                     add_reconstruct_stats(
                         &mut stats.reconstruct_ms,
@@ -478,35 +473,33 @@ impl KvStageIntegration {
                         reconstruction,
                     );
                     if let Some(desc) = entry.extra.kv_desc.as_ref() {
-                        desc.validate_payload(kv.len()).map_err(|error| {
-                            mark_deterministic_failure(&mut stats.deterministic_failure, error)
-                        })?;
+                        desc.validate_payload(kv.len())
+                            .map_err(ImportFailure::corrupt)?;
                         if desc.token_start != 0 || desc.token_count != token_count {
-                            stats.deterministic_failure = true;
-                            return Err(anyhow::anyhow!(
+                            return Err(ImportFailure::corrupt(anyhow::anyhow!(
                                 "cached KV page token range mismatch for exact-state checkpoint"
-                            ));
+                            )));
                         }
-                        let import_started = Instant::now();
-                        runtime.import_kv_page(session_id, desc, kv.as_ref())?;
-                        stats.kv_import_ms = import_started.elapsed().as_secs_f64() * 1000.0;
+                        Some((desc, kv))
                     } else if !kv.is_empty() {
-                        stats.deterministic_failure = true;
-                        return Err(anyhow::anyhow!(
+                        return Err(ImportFailure::corrupt(anyhow::anyhow!(
                             "cached KV payload is missing its descriptor"
-                        ));
+                        )));
+                    } else {
+                        None
                     }
-                }
+                } else {
+                    None
+                };
                 let (recurrent, reconstruction) = entry
                     .payload
                     .recurrent_state_bytes_timed()
                     .context("reconstruct cached recurrent payload")
-                    .map_err(|error| {
-                        mark_deterministic_failure(&mut stats.deterministic_failure, error)
-                    })?;
+                    .map_err(ImportFailure::corrupt)?;
                 if recurrent.is_empty() && !self.dense_without_recurrent {
-                    stats.deterministic_failure = true;
-                    return Err(anyhow::anyhow!("cached recurrent-state payload is empty"));
+                    return Err(ImportFailure::corrupt(anyhow::anyhow!(
+                        "cached recurrent-state payload is empty"
+                    )));
                 }
                 add_reconstruct_stats(
                     &mut stats.reconstruct_ms,
@@ -514,17 +507,41 @@ impl KvStageIntegration {
                     &mut stats.reconstruct_blocks,
                     reconstruction,
                 );
+                runtime
+                    .ensure_session_lane(session_id)
+                    .map_err(ImportFailure::transient)?;
+                if let Some((desc, kv)) = kv_page {
+                    if desc.has_sliding_window_component() {
+                        let pos = runtime
+                            .canonical_session_position(session_id)
+                            .map_err(ImportFailure::transient)?;
+                        if pos != 0 {
+                            return Err(ImportFailure::transient(anyhow::anyhow!(
+                                "composite ISWA KV page import requires a fresh session"
+                            )));
+                        }
+                    }
+                    let import_started = Instant::now();
+                    runtime
+                        .import_kv_page(session_id, desc, kv.as_ref())
+                        .map_err(ImportFailure::from_payload_import)?;
+                    stats.kv_import_ms = import_started.elapsed().as_secs_f64() * 1000.0;
+                }
                 let import_started = Instant::now();
                 if recurrent.is_empty() {
                     // Known-dense model: there is no snapshot to
                     // import, only a position to finalize.
-                    runtime.set_session_position(session_id, token_count)?;
+                    runtime
+                        .set_session_position(session_id, token_count)
+                        .map_err(ImportFailure::from_payload_import)?;
                 } else {
-                    runtime.import_recurrent_state_for_token_count(
-                        session_id,
-                        recurrent.as_ref(),
-                        token_count,
-                    )?;
+                    runtime
+                        .import_recurrent_state_for_token_count(
+                            session_id,
+                            recurrent.as_ref(),
+                            token_count,
+                        )
+                        .map_err(ImportFailure::from_payload_import)?;
                 }
                 stats.recurrent_import_ms = import_started.elapsed().as_secs_f64() * 1000.0;
             }
@@ -986,7 +1003,6 @@ struct RadixImportStats {
     reconstruct_blocks: usize,
     kv_import_ms: f64,
     recurrent_import_ms: f64,
-    deterministic_failure: bool,
 }
 
 struct ExactStateLease {
@@ -1038,45 +1054,50 @@ fn is_native_kv_unavailable(error: &anyhow::Error) -> bool {
     })
 }
 
-fn mark_deterministic_failure(
-    deterministic_failure: &mut bool,
-    error: anyhow::Error,
-) -> anyhow::Error {
-    *deterministic_failure = true;
-    error
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ImportFailureKind {
+    CorruptPayload,
+    Transient,
 }
 
-/// Classifies native/decode import errors as deterministic payload corruption
-/// (`true` -> evict/quarantine) vs transient lane/runtime failures (`false` ->
-/// preserve healthy L2/L3 entries).
-fn is_deterministic_native_import_error(error: &anyhow::Error) -> bool {
-    if let Some(native) = skippy_runtime::NativeError::find(error) {
-        return matches!(
-            native.status,
-            skippy_runtime::Status::InvalidArgument | skippy_runtime::Status::ModelError
-        );
+#[derive(Debug)]
+pub(super) struct ImportFailure {
+    pub(super) kind: ImportFailureKind,
+    pub(super) error: anyhow::Error,
+}
+
+impl ImportFailure {
+    pub(super) fn corrupt(error: anyhow::Error) -> Self {
+        Self {
+            kind: ImportFailureKind::CorruptPayload,
+            error,
+        }
     }
-    let is_session_or_lane = error.chain().any(|cause| {
-        let msg = cause.to_string().to_ascii_lowercase();
-        msg.contains("fresh session")
-            || msg.contains("is not active")
-            || msg.contains("no free")
-            || msg.contains("lane")
-    });
-    if is_session_or_lane {
-        return false;
+
+    pub(super) fn transient(error: anyhow::Error) -> Self {
+        Self {
+            kind: ImportFailureKind::Transient,
+            error,
+        }
     }
-    error.chain().any(|cause| {
-        let msg = cause.to_string().to_ascii_lowercase();
-        msg.contains("corrupt")
-            || msg.contains("checksum")
-            || msg.contains("invalid")
-            || msg.contains("mismatch")
-            || msg.contains("truncated")
-            || msg.contains("malformed")
-            || msg.contains("turboquant")
-            || msg.contains("cachegen")
-    })
+
+    /// Classify a payload/archive import failure raised on an already-acquired
+    /// session lane with a loaded model.
+    pub(super) fn from_payload_import(error: anyhow::Error) -> Self {
+        let kind = match skippy_runtime::NativeError::find(&error) {
+            Some(native)
+                if matches!(
+                    native.status,
+                    skippy_runtime::Status::InvalidArgument | skippy_runtime::Status::ModelError
+                ) =>
+            {
+                ImportFailureKind::CorruptPayload
+            }
+            Some(_) => ImportFailureKind::Transient,
+            None => ImportFailureKind::CorruptPayload,
+        };
+        Self { kind, error }
+    }
 }
 
 impl StagePrefixCachePayload {

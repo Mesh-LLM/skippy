@@ -40,9 +40,9 @@ use super::restore::{self, StagedRestoreRuntime};
 use super::snapshot_headroom::{self, SnapshotReservation};
 use super::{
     CaptureAdmission, ExactStateAdmissionCredit, ExactStateExtra, ExactStateRecordAdmission,
-    ExactStateRestore, KvStageIntegration, MAX_PREFIX_PROBES, PendingExactStateRecord,
-    PrefillKvIdentity, RestoreProbe, archive_valid, is_deterministic_native_import_error,
-    l3_fill_claim_key, preflight_l3_kv_location,
+    ExactStateRestore, ImportFailure, ImportFailureKind, KvStageIntegration, MAX_PREFIX_PROBES,
+    PendingExactStateRecord, PrefillKvIdentity, RestoreProbe, archive_valid, l3_fill_claim_key,
+    preflight_l3_kv_location,
 };
 
 /// Typed key identifying an entry inside [`super::super::l2_serving::StageL2`].
@@ -1270,14 +1270,13 @@ impl KvStageIntegration {
         drop(transfer_guard);
         let (kv_import_ms, recurrent_import_ms) = match import_result {
             Ok(timings) => timings,
-            Err(error) => {
-                let outcome = if is_deterministic_native_import_error(&error) {
-                    StagingOutcome::CorruptPayload
-                } else {
-                    StagingOutcome::TransientAbort
+            Err(failure) => {
+                let outcome = match failure.kind {
+                    ImportFailureKind::CorruptPayload => StagingOutcome::CorruptPayload,
+                    ImportFailureKind::Transient => StagingOutcome::TransientAbort,
                 };
                 staged.resolve(outcome, self);
-                return Err(error);
+                return Err(failure.error);
             }
         };
         let import_took = import_started.elapsed();
@@ -1300,18 +1299,14 @@ impl KvStageIntegration {
             rewarm_enqueued: false,
         };
         // Commit sampler history before any irreversible observation, cost
-        // sample, or rewarm side effect.
-        let Some(mut restored) =
-            (match restore::finish_restore(runtime, session_id, identity, restored) {
-                Ok(restored) => restored,
-                Err(error) => {
-                    staged.resolve(StagingOutcome::TransientAbort, self);
-                    return Err(error);
-                }
-            })
-        else {
-            staged.resolve(StagingOutcome::TransientAbort, self);
-            return Ok(None);
+        // sample, or rewarm side effect. A history failure is always transient
+        // (never evicts L2/L3).
+        let mut restored = match restore::finish_restore(runtime, session_id, identity, restored) {
+            Ok(restored) => restored,
+            Err(error) => {
+                staged.resolve(StagingOutcome::TransientAbort, self);
+                return Err(error);
+            }
         };
 
         let committed = staged
@@ -1343,37 +1338,54 @@ impl KvStageIntegration {
         session_id: &str,
         token_count: u64,
         payload: &ValidatedPayload,
-    ) -> Result<(f64, f64)> {
+    ) -> std::result::Result<(f64, f64), ImportFailure> {
+        runtime
+            .ensure_session_lane(session_id)
+            .map_err(ImportFailure::transient)?;
         match payload {
             ValidatedPayload::FullState(bytes) => {
                 let started = Instant::now();
-                runtime.import_full_state_for_token_count(
-                    session_id,
-                    bytes.as_ref(),
-                    token_count,
-                )?;
+                runtime
+                    .import_full_state_for_token_count(session_id, bytes.as_ref(), token_count)
+                    .map_err(ImportFailure::from_payload_import)?;
                 Ok((started.elapsed().as_secs_f64() * 1000.0, 0.0))
             }
             ValidatedPayload::KvRecurrent { page, recurrent } => {
                 let kv_import_ms = if let Some(page) = page {
+                    if page.desc.has_sliding_window_component() {
+                        let pos = runtime
+                            .canonical_session_position(session_id)
+                            .map_err(ImportFailure::transient)?;
+                        if pos != 0 {
+                            return Err(ImportFailure::transient(anyhow::anyhow!(
+                                "composite ISWA KV page import requires a fresh session"
+                            )));
+                        }
+                    }
                     let started = Instant::now();
                     match page.archive {
                         Some(KvArchiveCodec::CacheGen) => {
-                            runtime.import_cachegen_kv_page(
-                                session_id,
-                                &page.desc,
-                                page.bytes.as_ref(),
-                            )?;
+                            runtime
+                                .import_cachegen_kv_page(
+                                    session_id,
+                                    &page.desc,
+                                    page.bytes.as_ref(),
+                                )
+                                .map_err(ImportFailure::from_payload_import)?;
                         }
                         Some(KvArchiveCodec::TurboQuant) => {
-                            runtime.import_turboquant_kv_page(
-                                session_id,
-                                &page.desc,
-                                page.bytes.as_ref(),
-                            )?;
+                            runtime
+                                .import_turboquant_kv_page(
+                                    session_id,
+                                    &page.desc,
+                                    page.bytes.as_ref(),
+                                )
+                                .map_err(ImportFailure::from_payload_import)?;
                         }
                         None => {
-                            runtime.import_kv_page(session_id, &page.desc, page.bytes.as_ref())?;
+                            runtime
+                                .import_kv_page(session_id, &page.desc, page.bytes.as_ref())
+                                .map_err(ImportFailure::from_payload_import)?;
                         }
                     }
                     started.elapsed().as_secs_f64() * 1000.0
@@ -1382,13 +1394,17 @@ impl KvStageIntegration {
                 };
                 let started = Instant::now();
                 if recurrent.is_empty() {
-                    runtime.set_session_position(session_id, token_count)?;
+                    runtime
+                        .set_session_position(session_id, token_count)
+                        .map_err(ImportFailure::from_payload_import)?;
                 } else {
-                    runtime.import_recurrent_state_for_token_count(
-                        session_id,
-                        recurrent.as_ref(),
-                        token_count,
-                    )?;
+                    runtime
+                        .import_recurrent_state_for_token_count(
+                            session_id,
+                            recurrent.as_ref(),
+                            token_count,
+                        )
+                        .map_err(ImportFailure::from_payload_import)?;
                 }
                 let recurrent_import_ms = started.elapsed().as_secs_f64() * 1000.0;
                 Ok((kv_import_ms, recurrent_import_ms))
@@ -2230,8 +2246,9 @@ mod tests {
         position: u64,
         rollback_position: u64,
         rollbacks: usize,
+        fail_lane_acquire: Option<String>,
         fail_kv_imports: std::collections::VecDeque<Result<()>>,
-        fail_token_history: bool,
+        fail_token_history: Option<String>,
         restore_samples: Vec<(CacheRestoreShape, Duration, Duration)>,
         rewarm_resident_calls: usize,
         resident_fallback: Option<crate::kv_integration::ResidentPrefixRestore>,
@@ -2251,6 +2268,13 @@ mod tests {
                     Err(error)
                 }
             }
+        }
+
+        fn ensure_session_lane(&mut self, _session_id: &str) -> Result<()> {
+            if let Some(message) = &self.fail_lane_acquire {
+                anyhow::bail!("{message}");
+            }
+            Ok(())
         }
 
         fn canonical_session_position(&self, _session_id: &str) -> Result<u64> {
@@ -2316,8 +2340,8 @@ mod tests {
         }
 
         fn restore_token_history(&mut self, _session_id: &str, _tokens: &[i32]) -> Result<()> {
-            if self.fail_token_history {
-                anyhow::bail!("injected token history failure");
+            if let Some(message) = &self.fail_token_history {
+                anyhow::bail!("{message}");
             }
             Ok(())
         }
@@ -2528,7 +2552,7 @@ mod tests {
         );
 
         let mut runtime = TestRestoreRuntime {
-            fail_token_history: true,
+            fail_token_history: Some("injected token history failure".to_string()),
             ..TestRestoreRuntime::default()
         };
         let err = kv
@@ -2639,6 +2663,108 @@ mod tests {
         assert!(format!("{err:#}").contains("transient backend error"));
         assert_eq!(dirty_runtime.rollbacks, 1);
         assert!(kv.inflight_fills.lock().unwrap().is_empty());
+        root.close().unwrap();
+    }
+
+    #[test]
+    fn typed_import_failure_ignores_misleading_error_substrings() {
+        let _guard = super::super::TEST_HEADROOM_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let root = tempfile::tempdir().unwrap();
+        let (kv, config, base) = fixture(root.path());
+        let tokens = [1, 2, 3, 4, 5, 6, 7, 8];
+        let identity = kv.prefill_identity(&config, &base, 0, &tokens);
+        let manifest_key = spill_kv(&kv, &identity, &tokens);
+        let l3 = kv.l3.as_ref().unwrap();
+        let loc = l3
+            .locate_longest(&identity.namespace, &tokens, 8)
+            .unwrap()
+            .unwrap();
+        let fill = l3.load(&loc).unwrap();
+        let desc: RuntimeKvPageDesc =
+            serde_json::from_str(fill.kv_desc_json.as_deref().unwrap()).unwrap();
+        assert!(kv.l2.as_ref().unwrap().promote(
+            &identity.namespace,
+            &tokens,
+            &manifest_key,
+            &fill.payload,
+            &ExactStateExtra {
+                kv_desc: Some(desc)
+            },
+        ));
+
+        // 1. finish_restore failure mentioning "token position mismatch" is
+        // always Transient and must preserve the healthy L2 entry.
+        let prepared = kv.stage_exact_state_restore(
+            std::slice::from_ref(&identity),
+            false,
+            RestorePolicy::SplitBoundary,
+        );
+        assert_eq!(
+            prepared.lease().expect("staged from L2").source(),
+            StagedSource::L2
+        );
+        let mut history_runtime = TestRestoreRuntime {
+            fail_token_history: Some("token position mismatch".to_string()),
+            ..TestRestoreRuntime::default()
+        };
+        let err = kv
+            .restore_staged_exact_state_with(&mut history_runtime, "sess", prepared, None)
+            .expect_err("finish_restore failure must propagate");
+        assert!(format!("{err:#}").contains("token position mismatch"));
+        assert!(
+            kv.l2.as_ref().unwrap().get(&identity, &loc).is_some(),
+            "finish_restore error with 'mismatch' must stay Transient and preserve L2"
+        );
+
+        // 2. Lane acquisition failure mentioning "invalid corrupt" is Transient
+        // and must preserve the healthy L2 entry.
+        let prepared = kv.stage_exact_state_restore(
+            std::slice::from_ref(&identity),
+            false,
+            RestorePolicy::SplitBoundary,
+        );
+        assert_eq!(
+            prepared.lease().expect("staged from L2").source(),
+            StagedSource::L2
+        );
+        let mut lane_runtime = TestRestoreRuntime {
+            fail_lane_acquire: Some("invalid corrupt lane state".to_string()),
+            ..TestRestoreRuntime::default()
+        };
+        let err = kv
+            .restore_staged_exact_state_with(&mut lane_runtime, "sess", prepared, None)
+            .expect_err("lane acquisition failure must propagate");
+        assert!(format!("{err:#}").contains("invalid corrupt lane state"));
+        assert!(
+            kv.l2.as_ref().unwrap().get(&identity, &loc).is_some(),
+            "lane acquisition failure must stay Transient and preserve L2"
+        );
+
+        // 3. Payload import failure mentioning "lane" on an acquired lane is
+        // CorruptPayload and must evict L2.
+        let prepared = kv.stage_exact_state_restore(
+            std::slice::from_ref(&identity),
+            false,
+            RestorePolicy::SplitBoundary,
+        );
+        assert_eq!(
+            prepared.lease().expect("staged from L2").source(),
+            StagedSource::L2
+        );
+        let mut payload_runtime = TestRestoreRuntime::default();
+        payload_runtime
+            .fail_kv_imports
+            .push_back(Err(anyhow::anyhow!("kv archive lane header truncated")));
+        let err = kv
+            .restore_staged_exact_state_with(&mut payload_runtime, "sess", prepared, None)
+            .expect_err("payload import failure must propagate");
+        assert!(format!("{err:#}").contains("kv archive lane header truncated"));
+        assert!(
+            kv.l2.as_ref().unwrap().get(&identity, &loc).is_none(),
+            "payload import failure mentioning 'lane' must be CorruptPayload and evict L2"
+        );
         root.close().unwrap();
     }
 

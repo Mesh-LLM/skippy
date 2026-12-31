@@ -99,8 +99,14 @@ impl Drop for StagedRestoreSlot {
 }
 
 impl StagedRestoreHandoff {
-    /// Disarms the worker slot and extracts any unstarted staged restore before
-    /// `ensure_active()` verifies the caller has not withdrawn the operation.
+    /// Disarms the worker slot and extracts any unstarted staged restore.
+    ///
+    /// Safety against racing with [`StagedRestoreCallerRelease::release`]
+    /// relies on monotonic cancellation/deadline state in
+    /// [`CacheRuntimeContext`]: the caller invokes `release()` only after
+    /// `wait_for_cache_runtime` has observed an inactive or error state, and
+    /// the worker checks `control.ensure_active()?` after taking `prepared`
+    /// and before invoking the user closure.
     pub(super) fn take_for_execution(self) -> Option<PreparedStagedRestore> {
         self.inner.armed.store(false, Ordering::Release);
         self.inner
