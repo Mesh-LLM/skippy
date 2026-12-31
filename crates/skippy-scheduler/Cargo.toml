@@ -15,15 +15,15 @@ ane-async = ["skippy-ane-scheduler/ane-async"]
 scheduler-lab = ["runtime", "skippy-runtime/dynamic-native-runtime"]
 
 [dependencies]
-skippy-ane-scheduler = { path = "../skippy-ane-scheduler", version = "0.80.0" }
-skippy-offload = { path = "../skippy-offload", version = "0.80.0" }
-skippy-runtime = { path = "../skippy-runtime", version = "0.80.0", optional = true }
+skippy-ane-scheduler = { path = "../skippy-ane-scheduler", version = "0.80.19" }
+skippy-offload = { path = "../skippy-offload", version = "0.80.19" }
+skippy-runtime = { path = "../skippy-runtime", version = "0.80.19", optional = true }
 thiserror = "2"
 
 [dev-dependencies]
 serde = { workspace = true }
 serde_json = { workspace = true }
-skippy-cache = { path = "../skippy-cache", version = "0.80.0" }
+skippy-cache = { path = "../skippy-cache", version = "0.80.19" }
 tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }
 
 [[test]]
