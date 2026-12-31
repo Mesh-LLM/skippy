@@ -78,12 +78,14 @@ pub struct CacheRestoreShape {
     pub chain_depth: u16,
 }
 
-/// Linear wall-time terms for prefix-cache capture and restore I/O, in milliseconds.
+/// Linear wall-time terms for prefix-cache capture, off-GPU staging, and on-GPU
+/// device import, in milliseconds.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CacheIoCostTerms {
     fixed_ms: f64,
     capture_per_mib_ms: f64,
-    restore_per_mib_ms: f64,
+    staging_per_mib_ms: f64,
+    import_per_mib_ms: f64,
     per_chain_hop_ms: f64,
 }
 
@@ -91,7 +93,8 @@ impl CacheIoCostTerms {
     pub const DEFAULT: Self = Self {
         fixed_ms: 1.0,
         capture_per_mib_ms: 0.25,
-        restore_per_mib_ms: 0.25,
+        staging_per_mib_ms: 0.125,
+        import_per_mib_ms: 0.125,
         per_chain_hop_ms: 0.5,
     };
 
@@ -101,15 +104,35 @@ impl CacheIoCostTerms {
         restore_per_mib_ms: f64,
         per_chain_hop_ms: f64,
     ) -> Option<Self> {
+        let staging_per_mib_ms = restore_per_mib_ms * 0.5;
+        let import_per_mib_ms = restore_per_mib_ms - staging_per_mib_ms;
+        Self::with_restore_split(
+            fixed_ms,
+            capture_per_mib_ms,
+            staging_per_mib_ms,
+            import_per_mib_ms,
+            per_chain_hop_ms,
+        )
+    }
+
+    pub fn with_restore_split(
+        fixed_ms: f64,
+        capture_per_mib_ms: f64,
+        staging_per_mib_ms: f64,
+        import_per_mib_ms: f64,
+        per_chain_hop_ms: f64,
+    ) -> Option<Self> {
         let valid = |v: f64| v.is_finite() && v >= 0.0;
         (valid(fixed_ms)
             && valid(capture_per_mib_ms)
-            && valid(restore_per_mib_ms)
+            && valid(staging_per_mib_ms)
+            && valid(import_per_mib_ms)
             && valid(per_chain_hop_ms))
         .then_some(Self {
             fixed_ms,
             capture_per_mib_ms,
-            restore_per_mib_ms,
+            staging_per_mib_ms,
+            import_per_mib_ms,
             per_chain_hop_ms,
         })
     }
@@ -122,8 +145,16 @@ impl CacheIoCostTerms {
         self.capture_per_mib_ms
     }
 
+    pub const fn staging_per_mib_ms(&self) -> f64 {
+        self.staging_per_mib_ms
+    }
+
+    pub const fn import_per_mib_ms(&self) -> f64 {
+        self.import_per_mib_ms
+    }
+
     pub const fn restore_per_mib_ms(&self) -> f64 {
-        self.restore_per_mib_ms
+        self.staging_per_mib_ms + self.import_per_mib_ms
     }
 
     pub const fn per_chain_hop_ms(&self) -> f64 {
@@ -135,11 +166,28 @@ impl CacheIoCostTerms {
         duration_from_millis(self.fixed_ms + self.capture_per_mib_ms * mib)
     }
 
+    /// Off-GPU `L3/L2 -> Host` staging time, including fixed I/O and delta-chain hops.
+    pub fn predict_staging(&self, shape: &CacheRestoreShape) -> Duration {
+        let mib = shape.bytes as f64 / BYTES_PER_MIB;
+        let hops = f64::from(shape.chain_depth);
+        duration_from_millis(
+            self.fixed_ms + self.staging_per_mib_ms * mib + self.per_chain_hop_ms * hops,
+        )
+    }
+
+    /// On-GPU `Host -> Device` import time that stalls the compute lane.
+    pub fn predict_import(&self, shape: &CacheRestoreShape) -> Duration {
+        let mib = shape.bytes as f64 / BYTES_PER_MIB;
+        duration_from_millis(self.import_per_mib_ms * mib)
+    }
+
     pub fn predict_restore(&self, shape: &CacheRestoreShape) -> Duration {
         let mib = shape.bytes as f64 / BYTES_PER_MIB;
         let hops = f64::from(shape.chain_depth);
         duration_from_millis(
-            self.fixed_ms + self.restore_per_mib_ms * mib + self.per_chain_hop_ms * hops,
+            self.fixed_ms
+                + (self.staging_per_mib_ms + self.import_per_mib_ms) * mib
+                + self.per_chain_hop_ms * hops,
         )
     }
 }
@@ -204,13 +252,35 @@ pub trait StepCostModel: Send {
     }
     /// A prefix-cache capture of `shape` took `actual`.
     fn observe_capture(&mut self, _shape: &CacheCaptureShape, _actual: Duration) {}
-    /// Wall time of a prefix-cache restore.
+    /// Off-GPU wall time to stage a prefix-cache checkpoint into host memory.
+    fn predict_staging(&self, shape: &CacheRestoreShape) -> Duration {
+        CacheIoCostTerms::DEFAULT.predict_staging(shape)
+    }
+    /// Off-GPU staging of `shape` took `actual`.
+    fn observe_staging(&mut self, _shape: &CacheRestoreShape, _actual: Duration) {}
+    /// On-GPU wall time to import an already-staged checkpoint onto the device.
+    fn predict_import(&self, shape: &CacheRestoreShape) -> Duration {
+        CacheIoCostTerms::DEFAULT.predict_import(shape)
+    }
+    /// On-GPU device import of `shape` took `actual`.
+    fn observe_import(&mut self, _shape: &CacheRestoreShape, _actual: Duration) {}
+    /// Wall time of a full prefix-cache restore (staging plus device import).
     fn predict_restore(&self, shape: &CacheRestoreShape) -> Duration {
         CacheIoCostTerms::DEFAULT.predict_restore(shape)
     }
-    /// A prefix-cache restore of `shape` took `actual`.
+    /// A prefix-cache restore of `shape` took `actual` end-to-end.
     fn observe_restore(&mut self, _shape: &CacheRestoreShape, _actual: Duration) {}
-    /// Whether restoring `restore` is predicted faster than prefilling `prefill_tokens`.
+    /// Record separate off-GPU `staging` and on-GPU `import` timings for one restore.
+    fn observe_restore_parts(
+        &mut self,
+        shape: &CacheRestoreShape,
+        staging: Duration,
+        import: Duration,
+    ) {
+        self.observe_staging(shape, staging);
+        self.observe_import(shape, import);
+    }
+    /// Whether restoring `restore` end-to-end is predicted faster than prefilling `prefill_tokens`.
     fn restore_beats_prefill(
         &self,
         restore: &CacheRestoreShape,
@@ -221,6 +291,19 @@ pub trait StepCostModel: Send {
             return false;
         }
         self.predict_restore(restore)
+            < self.predict(&StepShape::prompt_only(prefill_tokens, 1, deepest_context))
+    }
+    /// Whether importing an already-staged `restore` is predicted faster than prefilling `prefill_tokens`.
+    fn import_beats_prefill(
+        &self,
+        restore: &CacheRestoreShape,
+        prefill_tokens: usize,
+        deepest_context: usize,
+    ) -> bool {
+        if prefill_tokens == 0 {
+            return false;
+        }
+        self.predict_import(restore)
             < self.predict(&StepShape::prompt_only(prefill_tokens, 1, deepest_context))
     }
 }
@@ -568,9 +651,24 @@ impl StepCostModel for FixedStepCost {
         self.cache_io.predict_capture(shape)
     }
 
+    fn predict_staging(&self, shape: &CacheRestoreShape) -> Duration {
+        self.cache_io.predict_staging(shape)
+    }
+
+    fn predict_import(&self, shape: &CacheRestoreShape) -> Duration {
+        self.cache_io.predict_import(shape)
+    }
+
     fn predict_restore(&self, shape: &CacheRestoreShape) -> Duration {
         self.cache_io.predict_restore(shape)
     }
+}
+
+#[derive(Clone, Copy)]
+enum CacheIoRateKind {
+    Capture,
+    Staging,
+    Import,
 }
 
 /// The linear terms refitted on every finished step by recursive least
@@ -588,6 +686,8 @@ pub struct OnlineStepCost {
     ubatch: Ubatch,
     cache_io: CacheIoCostTerms,
     capture_observed: u64,
+    staging_observed: u64,
+    import_observed: u64,
     restore_observed: u64,
 }
 
@@ -653,6 +753,8 @@ impl OnlineStepCost {
             ubatch,
             cache_io: CacheIoCostTerms::DEFAULT,
             capture_observed: 0,
+            staging_observed: 0,
+            import_observed: 0,
             restore_observed: 0,
         }
     }
@@ -661,34 +763,43 @@ impl OnlineStepCost {
         self.cache_io
     }
 
-    fn update_cache_io_per_mib(
+    fn update_cache_io_rate(
         &mut self,
-        is_capture: bool,
+        kind: CacheIoRateKind,
         bytes: u64,
         chain_depth: u16,
         actual: Duration,
-    ) {
+    ) -> bool {
         if bytes < Self::CACHE_IO_MIN_RATE_BYTES {
-            return;
+            return false;
         }
         let actual_ms = actual.as_secs_f64() * 1_000.0;
         if !actual_ms.is_finite() || actual_ms < 0.0 {
-            return;
+            return false;
         }
         let mib = bytes as f64 / BYTES_PER_MIB;
-        let hop_ms = self.cache_io.per_chain_hop_ms * f64::from(chain_depth);
-        let sample = ((actual_ms - self.cache_io.fixed_ms - hop_ms).max(0.0) / mib)
-            .min(Self::CACHE_IO_MAX_SAMPLE_PER_MIB_MS);
-        let (rate, count) = if is_capture {
-            (
+        let overhead_ms = match kind {
+            CacheIoRateKind::Capture => self.cache_io.fixed_ms,
+            CacheIoRateKind::Staging => {
+                self.cache_io.fixed_ms + self.cache_io.per_chain_hop_ms * f64::from(chain_depth)
+            }
+            CacheIoRateKind::Import => 0.0,
+        };
+        let sample =
+            ((actual_ms - overhead_ms).max(0.0) / mib).min(Self::CACHE_IO_MAX_SAMPLE_PER_MIB_MS);
+        let (rate, count) = match kind {
+            CacheIoRateKind::Capture => (
                 &mut self.cache_io.capture_per_mib_ms,
                 &mut self.capture_observed,
-            )
-        } else {
-            (
-                &mut self.cache_io.restore_per_mib_ms,
-                &mut self.restore_observed,
-            )
+            ),
+            CacheIoRateKind::Staging => (
+                &mut self.cache_io.staging_per_mib_ms,
+                &mut self.staging_observed,
+            ),
+            CacheIoRateKind::Import => (
+                &mut self.cache_io.import_per_mib_ms,
+                &mut self.import_observed,
+            ),
         };
         let innovation = (sample - *rate).clamp(
             -Self::CACHE_IO_MAX_INNOVATION_MS,
@@ -700,6 +811,39 @@ impl OnlineStepCost {
             *rate = (*rate + Self::CACHE_IO_EWMA_ALPHA * innovation).max(0.0);
         }
         *count = count.saturating_add(1);
+        true
+    }
+
+    fn update_combined_restore_rate(&mut self, shape: &CacheRestoreShape, actual: Duration) {
+        if shape.bytes < Self::CACHE_IO_MIN_RATE_BYTES {
+            return;
+        }
+        let actual_ms = actual.as_secs_f64() * 1_000.0;
+        if !actual_ms.is_finite() || actual_ms < 0.0 {
+            return;
+        }
+        let mib = shape.bytes as f64 / BYTES_PER_MIB;
+        let hop_ms = self.cache_io.per_chain_hop_ms * f64::from(shape.chain_depth);
+        let sample = ((actual_ms - self.cache_io.fixed_ms - hop_ms).max(0.0) / mib)
+            .min(Self::CACHE_IO_MAX_SAMPLE_PER_MIB_MS);
+        let current_total = self.cache_io.restore_per_mib_ms();
+        let innovation = (sample - current_total).clamp(
+            -Self::CACHE_IO_MAX_INNOVATION_MS,
+            Self::CACHE_IO_MAX_INNOVATION_MS,
+        );
+        let new_total = if self.restore_observed == 0 {
+            (current_total + innovation).max(0.0)
+        } else {
+            (current_total + Self::CACHE_IO_EWMA_ALPHA * innovation).max(0.0)
+        };
+        let staging_share = if current_total > 0.0 {
+            (self.cache_io.staging_per_mib_ms / current_total).clamp(0.0, 1.0)
+        } else {
+            0.5
+        };
+        self.cache_io.staging_per_mib_ms = new_total * staging_share;
+        self.cache_io.import_per_mib_ms = new_total - self.cache_io.staging_per_mib_ms;
+        self.restore_observed = self.restore_observed.saturating_add(1);
     }
 
     fn scaled_features(&self, shape: &StepShape) -> [f64; StepCostTerms::COUNT] {
@@ -746,6 +890,18 @@ impl OnlineStepCost {
 
     pub fn capture_observed(&self) -> u64 {
         self.capture_observed
+    }
+
+    pub fn staging_observed(&self) -> u64 {
+        self.staging_observed
+    }
+
+    pub fn import_observed(&self) -> u64 {
+        self.import_observed
+    }
+
+    pub fn restore_observed(&self) -> u64 {
+        self.restore_observed
     }
 }
 
@@ -850,7 +1006,28 @@ impl StepCostModel for OnlineStepCost {
     }
 
     fn observe_capture(&mut self, shape: &CacheCaptureShape, actual: Duration) {
-        self.update_cache_io_per_mib(true, shape.bytes, 0, actual);
+        self.update_cache_io_rate(CacheIoRateKind::Capture, shape.bytes, 0, actual);
+    }
+
+    fn predict_staging(&self, shape: &CacheRestoreShape) -> Duration {
+        self.cache_io.predict_staging(shape)
+    }
+
+    fn observe_staging(&mut self, shape: &CacheRestoreShape, actual: Duration) {
+        self.update_cache_io_rate(
+            CacheIoRateKind::Staging,
+            shape.bytes,
+            shape.chain_depth,
+            actual,
+        );
+    }
+
+    fn predict_import(&self, shape: &CacheRestoreShape) -> Duration {
+        self.cache_io.predict_import(shape)
+    }
+
+    fn observe_import(&mut self, shape: &CacheRestoreShape, actual: Duration) {
+        self.update_cache_io_rate(CacheIoRateKind::Import, shape.bytes, 0, actual);
     }
 
     fn predict_restore(&self, shape: &CacheRestoreShape) -> Duration {
@@ -858,7 +1035,25 @@ impl StepCostModel for OnlineStepCost {
     }
 
     fn observe_restore(&mut self, shape: &CacheRestoreShape, actual: Duration) {
-        self.update_cache_io_per_mib(false, shape.bytes, shape.chain_depth, actual);
+        self.update_combined_restore_rate(shape, actual);
+    }
+
+    fn observe_restore_parts(
+        &mut self,
+        shape: &CacheRestoreShape,
+        staging: Duration,
+        import: Duration,
+    ) {
+        let staging_ok = self.update_cache_io_rate(
+            CacheIoRateKind::Staging,
+            shape.bytes,
+            shape.chain_depth,
+            staging,
+        );
+        let import_ok = self.update_cache_io_rate(CacheIoRateKind::Import, shape.bytes, 0, import);
+        if staging_ok && import_ok {
+            self.restore_observed = self.restore_observed.saturating_add(1);
+        }
     }
 }
 
@@ -919,5 +1114,39 @@ mod tests {
         }
         assert!((cost.cache_io().restore_per_mib_ms() - 1.025).abs() < 0.1);
         assert!(cost.restore_beats_prefill(&restore, 4_096, 4_096));
+    }
+
+    #[test]
+    fn split_staging_and_import_rates_learn_independently_and_price_sunk_staging() {
+        assert!(CacheIoCostTerms::with_restore_split(1.0, 0.25, -0.1, 0.2, 0.5).is_none());
+        assert!(CacheIoCostTerms::with_restore_split(1.0, 0.25, 0.2, f64::NAN, 0.5).is_none());
+
+        let mut cost = OnlineStepCost::seeded(StepCostTerms::GB10_QWEN35_4B, Ubatch::DEFAULT);
+        let shape = CacheRestoreShape {
+            bytes: 10 * 1_048_576,
+            chain_depth: 2,
+        };
+        // Staging: (42 - 1 fixed - 2*0.5 hops) / 10 = 4.0 ms/MiB.
+        // Import: 5 / 10 = 0.5 ms/MiB (no chain hops or staging fixed latency).
+        cost.observe_restore_parts(&shape, Duration::from_millis(42), Duration::from_millis(5));
+        assert_eq!(cost.staging_observed(), 1);
+        assert_eq!(cost.import_observed(), 1);
+        assert_eq!(cost.restore_observed(), 1);
+        assert!((cost.cache_io().staging_per_mib_ms() - 4.0).abs() < 1e-6);
+        assert!((cost.cache_io().import_per_mib_ms() - 0.5).abs() < 1e-6);
+        assert!((cost.cache_io().restore_per_mib_ms() - 4.5).abs() < 1e-6);
+        assert_eq!(
+            cost.predict_staging(&shape) + cost.predict_import(&shape),
+            cost.predict_restore(&shape)
+        );
+
+        // Once staged in host RAM, slow staging must not block a fast device import.
+        let big = CacheRestoreShape {
+            bytes: 100 * 1_048_576,
+            chain_depth: 0,
+        };
+        assert!(!cost.restore_beats_prefill(&big, 512, 512));
+        assert!(cost.import_beats_prefill(&big, 512, 512));
+        assert!(!cost.import_beats_prefill(&big, 0, 0));
     }
 }
