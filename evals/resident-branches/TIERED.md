@@ -143,3 +143,69 @@ GB10 CUDA matched 1,024/1,024 predictions between builds and 1,024/1,024 against
 M5 Pro 48 GiB Metal matched 1,024/1,024 predictions between builds and 1,024/1,024 against the paired direct control. Against uninterrupted execution the candidate matched 1,002/1,024 positions and 12/32 full sequences. The baseline matched 1,002/1,024 positions.
 
 Every cold restore and fresh attach re-exported the original descriptor, KV and recurrent bytes exactly. Host storage for the pair remained 213,223,720 bytes, with 115,867,648 bytes shared. The uninterrupted comparison still fails. The GB10 shared the host with other GPU work and builds. The CUDA measurement order also had separate diagnostics between the first baseline and first candidate. No samples were excluded. The two runs per build reuse the same synthetic sequence and cannot establish tail latency, independence of samples, speculative decoding behavior or 64K-prefix performance.
+
+## CUDA branch export destinations
+
+A GB10 Linux trace spent 1,223.16 ms inside 96 pageable device-to-host copy calls during a 1,223.38 ms attention export. The device intervals overlap the host calls. A separate transfer replay suggested that allocating zero-filled pages lazily accounted for much of the delay. The test below includes allocation and preparation inside the timer for fresh destinations.
+
+Use the same model and settings as above. Run on a Linux CUDA host with the model path set as above.
+
+```sh
+just with-lld cargo test --profile ci-perf --locked -p skippy-serving --lib cuda_branch_destinations -- --include-ignored --nocapture --test-threads=1
+```
+
+Export one immutable 4,096-token branch repeatedly. Rotate the three destinations after each measured round. Round zero warms each path once. Read the six remaining `DESTINATION_NS` rows per path in nanoseconds. Time allocation where needed, page preparation and native KV export. Check the descriptor and all 160,432,128 bytes outside the timer. Overwrite the reused buffer with a sentinel between trials to catch stale output. The reused path starts with a prepared buffer and excludes the one-time allocation. The experiment excludes recurrent state, publication and L2 admission.
+
+| GB10 CUDA destination | Samples | Median ms | Range ms | Change vs fresh |
+|---|---:|---:|---:|---:|
+| Fresh zeroed vector | 6 | 1124.20 | 1077.44–1189.60 | — |
+| Fresh, touch every 4 KiB | 6 | 39.68 | 39.00–41.82 | −96.5% |
+| Reuse prepared vector | 6 | 3.95 | 3.89–5.48 | −99.6% |
+
+```mermaid
+flowchart LR
+    F["Frozen KV page"] --> A["Fresh"]
+    F --> B["Fresh with page touches"]
+    F --> C["Reuse after first export"]
+    A --> V["Check descriptor and every KV byte"]
+    B --> V
+    C --> V
+```
+
+```mermaid
+xychart-beta
+    title "GB10 median attention export · lower is better"
+    x-axis ["Fresh", "Prepared", "Reused"]
+    y-axis "ms" 0 --> 1200
+    bar [1124.20, 39.68, 3.95]
+```
+
+All 21 exports including warmups matched. The estimate was about one second saved by page preparation and up to another 16 ms from reuse. The observed differences were 1,084.52 ms and 35.73 ms.
+
+### Full saves and memory
+
+Only Linux CUDA tiered lanes prepare these pages. The runtime takes an owned vector, and the lane can recover it only after synchronous publication and only with exclusive ownership. The buffer can round up to the next 2 MiB boundary with at most 1/64 extra space. Admission charges the rounded size. The lane retains at most one allocation within the spare L2 budget and drops it on a trim or a stored restore. Other placements keep their ordinary allocation path. This uses pageable memory throughout.
+
+The end-to-end check uses `tiered_branches` with the same optimized profile. Read `OFFLOAD_NS` for the parent and `CHILD_SAVE_NS` for its 32-token extension. These timers include host admission, native export, recurrent state, disk publication, RAM mirroring and sequence release. The prepared-only control allocated exactly the requested bytes and touched each 4 KiB stride for both exports. To reproduce that control, use `export::destination(bytes, true)` for each offload without recycling the destination or asserting reuse. The normal path checks that the extension kept the original pointer and stayed within the 512 MiB budget.
+
+The four full runs used prepared, reuse, reuse, prepared order. Each cell lists both observations in chronological order within that arm. Saves are individual times. Switches are per-run medians of five samples. Changes compare the medians of the two displayed observations per arm.
+
+| GB10 CUDA | Prepared only, ms | Reuse enabled, ms | Median change |
+|---|---:|---:|---:|
+| First full save | 566.16, 687.96 | 495.04, 1068.34 | +24.7% |
+| Extension save | 447.57, 545.79 | 401.03, 535.69 | -5.7% |
+| L1 switch | 1.42, 2.17 | 1.39, 2.04 | -4.2% |
+| L2 switch | 55.74, 342.55 | 62.94, 271.25 | -16.1% |
+| L3 switch | 418.07, 295.65 | 454.88, 419.79 | +22.5% |
+
+```mermaid
+xychart-beta
+    title "GB10 full saves · prepared and reuse enabled"
+    x-axis ["First prepared", "First reuse", "Child prepared", "Child reuse"]
+    y-axis "ms" 0 --> 1100
+    bar [627.06, 781.69, 496.68, 468.36]
+```
+
+The first save in both arms needs a fresh allocation. Only the child can reuse it. The first-save variation, concurrent GPU workloads and builds make the small sample unsuitable for attributing a full-save difference to reuse. No runs were removed. The retained allocation occupied 161,480,704 bytes alongside 213,223,720 bytes of L2 segments, for a combined 374,704,424 bytes of the 536,870,912-byte budget. That combined figure exceeds the two images’ logical size of 329,091,368 bytes by 45,613,056 bytes until the spare is dropped. It excludes live KV, other working memory and the OS file cache.
+
+Across the four runs all 44 exact re-exports and 2,048 paired predictions matched. Each run agreed with uninterrupted execution at 495/512 positions and 6/16 full sequences. These are repeated fixed inputs. No result here establishes equivalence to uninterrupted execution or a user-visible response time.

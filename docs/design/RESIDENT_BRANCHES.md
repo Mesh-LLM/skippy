@@ -91,7 +91,7 @@ writer and leaves the saved path unchanged.
 | `open_tiered(config, manager)` | Open a dedicated lane with a verified model identity and a managed disk store. The configured L2 budget bounds its private RAM mirror. |
 | `offload(&branch)` | Export the exact parked sequence and commit a pinned L3 manifest. Try to mirror it in L2, then free its native sequence. Return a shareable `BranchImage`. Repeated calls reuse that image. |
 | `tier(&branch)` | Report the fastest backing available to the parked branch. The executing lane can still hold the same tokens. |
-| `trim_host(bytes)` | Shrink the disposable L2 mirror. The last image reference keeps L3 protected against eviction. |
+| `trim_host(bytes)` | Release any spare export buffer and shrink the disposable L2 mirror. The last image reference keeps L3 protected against eviction. |
 | `attach(&image)` | Bind the image to a compatible lane on the same managed store without importing KV. |
 | `start(&branch)` | Load an attached checkpoint onto an empty lane. Use `switch` on a running lane. |
 
@@ -110,6 +110,17 @@ complete interior segments. Looped models export all executed layer visits.
 The recurrent tail follows KV. Unsupported geometries use ordinary fixed-size
 cuts. A divergent offload still exports and hashes the entire exact image.
 No background worker or scheduler policy is installed by this API.
+
+When L3 publishes or reads a branch, L2 can use the verified slices directly.
+A disk read still checks the segment and payload digests. The RAM mirror owns
+its own immutable segments, so the lane can reclaim an exclusively owned
+export vector after publication.
+
+On Linux CUDA the lane touches the destination pages before the first transfer.
+It can keep one pageable vector between saves if its full capacity fits in the
+remaining L2 budget. A stored restore or host trim drops this allocation.
+The buffer is scratch space and can outweigh the storage saved by sharing
+segments. Call `trim_host` after a burst of saves to release it.
 
 The owner reserves transfer headroom and checks physical KV occupancy before
 a cold exchange. It stages the exact destination before changing the live lane,
