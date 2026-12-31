@@ -59,8 +59,8 @@ pub use resident::{
 pub use source::{ManifestSource, SegmentSource};
 
 pub use tier::{
-    ChainRef, ChainedDelta, KvArchivePayload, L3Fill, L3Location, L3RestoreShape, L3Status, L3Tier,
-    l3_namespace_key, l3_prefix_key,
+    ChainRef, ChainedDelta, KvArchivePayload, L3Fill, L3LifecycleBusy, L3LoadBoundExceeded,
+    L3Location, L3RestoreShape, L3Status, L3Tier, l3_namespace_key, l3_prefix_key,
 };
 
 /// llama.cpp's hard sequence-id capacity for one context.

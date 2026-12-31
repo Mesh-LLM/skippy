@@ -96,7 +96,9 @@ impl CacheBytes {
                     .bytes
                     .read()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                (bytes.range.start == 0 && bytes.range.end == bytes.storage.len())
+                (bytes.range.start == 0
+                    && bytes.range.end == bytes.storage.len()
+                    && bytes.storage.len() as u64 == len)
                     .then(|| Arc::clone(&bytes.storage))
             }
             _ => None,
@@ -161,6 +163,59 @@ impl CacheBytes {
         }
     }
 
+    pub fn shared_bytes(&self) -> Result<(Arc<Vec<u8>>, CacheBytesReconstructStats)> {
+        match &self.repr {
+            CacheBytesRepr::Inline(bytes) => {
+                if bytes.len() as u64 != self.len {
+                    return Err(anyhow!(
+                        "cache payload length mismatch: expected {} got {}",
+                        self.len,
+                        bytes.len()
+                    ));
+                }
+                Ok((Arc::clone(bytes), CacheBytesReconstructStats::default()))
+            }
+            CacheBytesRepr::Blocks { blocks, contiguous } => {
+                if let Some(bytes) = contiguous {
+                    if bytes.len() as u64 != self.len {
+                        return Err(anyhow!(
+                            "cache payload length mismatch: expected {} got {}",
+                            self.len,
+                            bytes.len()
+                        ));
+                    }
+                    return Ok((Arc::clone(bytes), CacheBytesReconstructStats::default()));
+                }
+                let started = Instant::now();
+                let capacity = usize::try_from(self.len)
+                    .map_err(|_| anyhow!("cache payload too large to reconstruct"))?;
+                let mut out = Vec::with_capacity(capacity);
+                for block in blocks.iter() {
+                    let bytes = block
+                        .bytes
+                        .read()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    out.extend_from_slice(bytes.as_slice());
+                }
+                if out.len() as u64 != self.len {
+                    return Err(anyhow!(
+                        "cache payload reconstruction length mismatch: expected {} got {}",
+                        self.len,
+                        out.len()
+                    ));
+                }
+                Ok((
+                    Arc::new(out),
+                    CacheBytesReconstructStats {
+                        reconstruct_ms: started.elapsed().as_secs_f64() * 1000.0,
+                        reconstruct_bytes: self.len,
+                        reconstruct_blocks: blocks.len(),
+                    },
+                ))
+            }
+        }
+    }
+
     pub fn as_cow_timed(&self) -> Result<(Cow<'_, [u8]>, CacheBytesReconstructStats)> {
         let started = Instant::now();
         let blocks = self.block_ref_count();
@@ -216,4 +271,42 @@ pub struct CacheBytesReconstructStats {
     pub reconstruct_ms: f64,
     pub reconstruct_bytes: u64,
     pub reconstruct_blocks: usize,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn from_shared_blocks_rejects_mismatched_len_and_shared_bytes_validates() {
+        let storage = Arc::new(vec![1u8, 2, 3, 4]);
+        let mismatched =
+            CacheBytes::from_shared_blocks(8, [("b0".to_string(), Arc::clone(&storage), 0..4)]);
+        assert!(mismatched.as_cow().is_err());
+        assert!(mismatched.shared_bytes().is_err());
+
+        let exact =
+            CacheBytes::from_shared_blocks(4, [("b0".to_string(), Arc::clone(&storage), 0..4)]);
+        let (borrowed, stats) = exact.shared_bytes().unwrap();
+        assert!(Arc::ptr_eq(&borrowed, &storage));
+        assert_eq!(stats.reconstruct_bytes, 0);
+        assert_eq!(stats.reconstruct_blocks, 0);
+
+        let split = CacheBytes::from_shared_blocks(
+            4,
+            [
+                ("b0".to_string(), Arc::clone(&storage), 0..2),
+                ("b1".to_string(), Arc::clone(&storage), 2..4),
+            ],
+        );
+        let (rebuilt, stats) = split.shared_bytes().unwrap();
+        assert_eq!(rebuilt.as_slice(), &[1, 2, 3, 4]);
+        assert_eq!(stats.reconstruct_bytes, 4);
+        assert_eq!(stats.reconstruct_blocks, 2);
+
+        let inline = CacheBytes::inline(vec![9, 8]);
+        let (shared_inline, stats) = inline.shared_bytes().unwrap();
+        assert_eq!(shared_inline.as_slice(), &[9, 8]);
+        assert_eq!(stats.reconstruct_bytes, 0);
+    }
 }

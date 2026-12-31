@@ -76,16 +76,32 @@ fn reserve_copies(
         host.available_bytes = host.available_bytes.saturating_sub(others);
         host
     });
+    let Some(reservation_bytes) = bytes.checked_mul(copies) else {
+        drop(reserved);
+        return Err(SnapshotAdmission::Skip {
+            required_bytes: u64::MAX,
+            available_bytes: host.map_or(0, |host| host.available_bytes),
+        });
+    };
+    let Some(next_reserved) = others.checked_add(reservation_bytes) else {
+        drop(reserved);
+        return Err(SnapshotAdmission::Skip {
+            required_bytes: u64::MAX,
+            available_bytes: host.map_or(0, |host| host.available_bytes),
+        });
+    };
     match admit_copies(bytes, copies, host) {
         SnapshotAdmission::Admit => {
-            let bytes = bytes.saturating_mul(copies);
-            *reserved = others.saturating_add(bytes);
+            *reserved = next_reserved;
             if let Some(held) = held.as_mut() {
                 // Taken over above; dropping it must not release it again.
                 held.bytes = 0;
             }
             drop(reserved);
-            Ok(SnapshotReservation { bytes, counter })
+            Ok(SnapshotReservation {
+                bytes: reservation_bytes,
+                counter,
+            })
         }
         skip => {
             // Release the guard before `held` drops and takes the lock.
@@ -93,6 +109,22 @@ fn reserve_copies(
             Err(skip)
         }
     }
+}
+
+fn reserve_staging_with(
+    counter: &'static Mutex<u64>,
+    bytes: u64,
+    host: impl FnOnce() -> Option<HostMemory>,
+) -> Option<SnapshotReservation> {
+    let host = host()?;
+    reserve_copies(counter, bytes, 1, None, || Some(host)).ok()
+}
+
+/// Reserves one host copy of `bytes` for off-lock restore staging against the
+/// shared `RESERVED_BYTES` counter. Fails closed when host memory cannot be
+/// queried or headroom is insufficient.
+pub(super) fn reserve_staging(bytes: u64) -> Option<SnapshotReservation> {
+    reserve_staging_with(&RESERVED_BYTES, bytes, current_host_memory)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -115,12 +147,13 @@ pub(crate) enum SnapshotAdmission {
 #[cfg(test)]
 fn required_headroom_bytes(snapshot_bytes: u64, total_bytes: u64) -> u64 {
     required_headroom_bytes_for_copies(snapshot_bytes, SNAPSHOT_TRANSIENT_COPIES, total_bytes)
+        .unwrap_or(u64::MAX)
 }
 
-fn required_headroom_bytes_for_copies(bytes: u64, copies: u64, total_bytes: u64) -> u64 {
+fn required_headroom_bytes_for_copies(bytes: u64, copies: u64, total_bytes: u64) -> Option<u64> {
     bytes
-        .saturating_mul(copies)
-        .saturating_add(total_bytes / HOST_RESERVE_DIVISOR)
+        .checked_mul(copies)?
+        .checked_add(total_bytes / HOST_RESERVE_DIVISOR)
 }
 
 #[cfg(test)]
@@ -135,7 +168,13 @@ fn admit_copies(bytes: u64, copies: u64, host: Option<HostMemory>) -> SnapshotAd
     let Some(host) = host else {
         return SnapshotAdmission::Admit;
     };
-    let required_bytes = required_headroom_bytes_for_copies(bytes, copies, host.total_bytes);
+    let Some(required_bytes) = required_headroom_bytes_for_copies(bytes, copies, host.total_bytes)
+    else {
+        return SnapshotAdmission::Skip {
+            required_bytes: u64::MAX,
+            available_bytes: host.available_bytes,
+        };
+    };
     if host.available_bytes >= required_bytes {
         SnapshotAdmission::Admit
     } else {
@@ -443,5 +482,32 @@ mod tests {
     #[test]
     fn unknown_host_memory_keeps_recording() {
         assert_eq!(admit_snapshot(40 * GIB, None), SnapshotAdmission::Admit);
+    }
+
+    #[test]
+    fn reserve_copies_fails_closed_on_overflow_without_skewing_counter() {
+        static COUNTER: Mutex<u64> = Mutex::new(0);
+        assert!(reserve_copies(&COUNTER, u64::MAX, 2, None, || None).is_err());
+        assert_eq!(*COUNTER.lock().unwrap(), 0);
+
+        let held = reserve_copies(&COUNTER, 16, 1, None, || None).unwrap();
+        assert!(reserve_copies(&COUNTER, u64::MAX - 8, 1, None, || None).is_err());
+        assert_eq!(*COUNTER.lock().unwrap(), 16);
+        drop(held);
+        assert_eq!(*COUNTER.lock().unwrap(), 0);
+    }
+
+    #[test]
+    fn reserve_staging_fails_closed_on_unknown_memory_overflow_and_insufficient_headroom() {
+        static COUNTER: Mutex<u64> = Mutex::new(0);
+        assert!(reserve_staging_with(&COUNTER, GIB, || None).is_none());
+        assert!(reserve_staging_with(&COUNTER, u64::MAX, || host(64, 32)).is_none());
+        // 64 GiB host with 8 GiB free keeps 4 GiB reserve -> max 4 GiB staging.
+        assert!(reserve_staging_with(&COUNTER, 4 * GIB + 1, || host(64, 8)).is_none());
+        let lease = reserve_staging_with(&COUNTER, 4 * GIB, || host(64, 8)).unwrap();
+        assert_eq!(*COUNTER.lock().unwrap(), 4 * GIB);
+        assert!(reserve_staging_with(&COUNTER, 1, || host(64, 8)).is_none());
+        drop(lease);
+        assert_eq!(*COUNTER.lock().unwrap(), 0);
     }
 }

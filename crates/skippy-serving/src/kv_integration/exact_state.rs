@@ -20,6 +20,7 @@ use resident_preference::DurableRestoreLookup;
 pub(crate) use resident_preference::PreparedExactStateRestore;
 mod restore;
 mod snapshot_headroom;
+pub(crate) mod staging;
 
 /// A cold sample can close the restore gate to the requests that would
 /// teach it about the warm tier. Allow one new sample per stage per interval.

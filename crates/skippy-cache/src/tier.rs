@@ -143,13 +143,49 @@ pub struct L3Fill {
     pub kv_decoded_bytes: u64,
 }
 
+/// Returned when a concurrent disk-cache lifecycle operation (e.g. clear/prune)
+/// holds exclusive access, so a restore load should treat the refusal as
+/// transient rather than corrupting or invalidating L2.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct L3LifecycleBusy;
+
+impl std::fmt::Display for L3LifecycleBusy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("disk cache lifecycle operation in progress")
+    }
+}
+
+impl std::error::Error for L3LifecycleBusy {}
+
+/// Returned when a bounded restore load refuses a manifest whose wire or
+/// decoded size exceeds the caller's staging budget before assembling bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct L3LoadBoundExceeded {
+    pub total_bytes: u64,
+    pub restore_bytes: u64,
+    pub max_bytes: u64,
+}
+
+impl std::fmt::Display for L3LoadBoundExceeded {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "L3 restore payload exceeds staging bound: total_bytes={} restore_bytes={} max_bytes={}",
+            self.total_bytes, self.restore_bytes, self.max_bytes
+        )
+    }
+}
+
+impl std::error::Error for L3LoadBoundExceeded {}
+
 /// The shape of a durable record a restore would read, as its manifest
 /// tells: what a cost model needs to price the restore against the prefill
 /// it saves, without reading a segment.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct L3RestoreShape {
     /// Bytes the restore brings into memory: the assembled payload, or for
-    /// a lossy KV archive envelope the decoded KV plus the recurrent state.
+    /// a lossy KV archive envelope the greater of wire bytes and decoded KV
+    /// plus recurrent state so incompressible archives never under-report.
     pub bytes: u64,
     /// How many records precede this one in its delta chain; zero for a
     /// complete write.
@@ -162,6 +198,7 @@ impl L3RestoreShape {
             manifest
                 .kv_decoded_bytes
                 .saturating_add(manifest.recurrent_bytes)
+                .max(manifest.total_bytes)
         } else {
             manifest.total_bytes
         };
@@ -825,8 +862,32 @@ impl L3Tier {
         token_ids: &[i32],
         max_probes: usize,
     ) -> Result<Option<L3Location>> {
-        let result = self.locate_longest_inner(namespace, token_ids, max_probes);
-        match &result {
+        let result = self.locate_longest_inner(namespace, token_ids, max_probes, 1);
+        self.record_locate_activity(&result);
+        result
+    }
+
+    /// Locate the longest recorded prefix of the query that covers at least
+    /// `min_tokens` tokens. Returns `Ok(None)` without touching disk when
+    /// `min_tokens > token_ids.len() as u64`.
+    pub fn locate_longest_at_least(
+        &self,
+        namespace: &str,
+        token_ids: &[i32],
+        max_probes: usize,
+        min_tokens: u64,
+    ) -> Result<Option<L3Location>> {
+        let min_tokens = min_tokens.max(1);
+        if min_tokens > token_ids.len() as u64 {
+            return Ok(None);
+        }
+        let result = self.locate_longest_inner(namespace, token_ids, max_probes, min_tokens);
+        self.record_locate_activity(&result);
+        result
+    }
+
+    fn record_locate_activity(&self, result: &Result<Option<L3Location>>) {
+        match result {
             Ok(Some(_)) => {
                 self.manager
                     .activity_counters()
@@ -841,7 +902,6 @@ impl L3Tier {
             }
             Err(error) => self.manager.activity_counters().record_error(error),
         }
-        result
     }
 
     fn locate_longest_inner(
@@ -849,13 +909,14 @@ impl L3Tier {
         namespace: &str,
         token_ids: &[i32],
         max_probes: usize,
+        min_tokens: u64,
     ) -> Result<Option<L3Location>> {
         let namespace_key = l3_namespace_key(namespace);
         let query_len = token_ids.len() as u64;
         let lengths = self.store().recorded_prefix_lengths(&namespace_key)?;
         let candidates: Vec<_> = lengths
             .into_iter()
-            .filter(|length| *length > 0 && *length <= query_len)
+            .filter(|length| *length >= min_tokens && *length <= query_len)
             .take(max_probes.max(1))
             .collect();
         // Snapshot each selected prefix from the same token stream. Probe
@@ -919,13 +980,28 @@ impl L3Tier {
     /// itself. Full-state fills are whole-blob by nature; kv-recurrent
     /// fills could stream per segment later.
     pub fn load(&self, location: &L3Location) -> Result<L3Fill> {
+        self.load_with_bound(location, None)
+    }
+
+    /// Load a located entry only if both its wire size (`manifest.total_bytes`)
+    /// and restore shape (`L3RestoreShape::of(&manifest).bytes`) fit within
+    /// `max_bytes`. Checked from the manifest before `assemble()` allocates.
+    pub fn load_bounded_for_restore(
+        &self,
+        location: &L3Location,
+        max_bytes: u64,
+    ) -> Result<L3Fill> {
+        self.load_with_bound(location, Some(max_bytes))
+    }
+
+    fn load_with_bound(&self, location: &L3Location, max_bytes: Option<u64>) -> Result<L3Fill> {
         let Some(_operation) = self.manager.try_operation_guard() else {
-            bail!("disk cache lifecycle operation in progress");
+            return Err(anyhow::Error::new(L3LifecycleBusy));
         };
         // Pinned for the whole load: eviction under a concurrent spill must
         // not remove the segments this fill is assembling.
         let _pin = self.store().pin(&location.manifest_key);
-        let result = self.load_inner(location);
+        let result = self.load_inner(location, max_bytes);
         match &result {
             Ok(fill) => {
                 self.manager
@@ -966,9 +1042,19 @@ impl L3Tier {
         Ok(())
     }
 
-    fn load_inner(&self, location: &L3Location) -> Result<L3Fill> {
+    fn load_inner(&self, location: &L3Location, max_bytes: Option<u64>) -> Result<L3Fill> {
         let manifest = self.store().load_manifest(&location.manifest_key)?;
         self.check_identity(&manifest, &location.manifest_key)?;
+        if let Some(max_bytes) = max_bytes {
+            let shape = L3RestoreShape::of(&manifest);
+            if manifest.total_bytes > max_bytes || shape.bytes > max_bytes {
+                return Err(anyhow::Error::new(L3LoadBoundExceeded {
+                    total_bytes: manifest.total_bytes,
+                    restore_bytes: shape.bytes,
+                    max_bytes,
+                }));
+            }
+        }
         let mut wire = self.store().assemble(&manifest)?;
         let payload_bytes = wire.len() as u64;
         let kv_bytes = usize::try_from(manifest.kv_bytes).context("kv bytes exceed usize")?;
@@ -1444,10 +1530,10 @@ mod tests {
                 tier.restore_shape(&location)
                     .expect("shape from the manifest alone"),
                 L3RestoreShape {
-                    bytes: raw.len() as u64 + recurrent.len() as u64,
+                    bytes: (raw.len() as u64 + recurrent.len() as u64).max(manifest.total_bytes),
                     chain_depth: 0
                 },
-                "an archive envelope counts its decoded KV plus the recurrent state"
+                "an archive envelope counts the larger of its wire bytes and decoded KV plus recurrent state"
             );
             let fill = tier.load(&location).expect("load");
             assert_eq!(fill.kv_archive, Some(codec));
@@ -2437,5 +2523,68 @@ mod tests {
             error.to_string().contains("only a chained spill takes one"),
             "{error}"
         );
+    }
+
+    #[test]
+    fn locate_longest_at_least_and_bounded_load_respect_incompressible_archives() {
+        let root = temp_root("bounded-archive");
+        let tier = L3Tier::open(&root, 1 << 20, "state-a".into(), 64 * 1024).unwrap();
+        let ns = "ns-archive";
+        let rows = 4u64;
+        let toks = tokens(rows as usize);
+        let (raw, archive) = kv_archive(KvArchiveCodec::CacheGen, rows);
+        let wire_archive_len = archive.archive.len() as u64;
+        let recurrent = vec![3u8; 32];
+        assert!(
+            wire_archive_len > raw.len() as u64,
+            "fixture must produce an incompressible archive larger than decoded bytes"
+        );
+        let payload = ExactStatePayload::kv_recurrent(raw.clone(), recurrent.clone());
+        tier.spill_kv_archive_with_cost(
+            ns,
+            &toks,
+            &payload,
+            runtime_kv_desc(0, rows, raw.len() as u64),
+            archive,
+            None,
+        )
+        .unwrap()
+        .unwrap();
+
+        // min_tokens > query length early-returns None without recording a miss.
+        let misses_before = tier.activity().misses;
+        assert!(
+            tier.locate_longest_at_least(ns, &toks, 8, rows + 1)
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(tier.activity().misses, misses_before);
+        // min_tokens above stored length misses; exact length hits.
+        assert!(
+            tier.locate_longest_at_least(ns, &tokens(8), 8, rows + 1)
+                .unwrap()
+                .is_none()
+        );
+        let location = tier
+            .locate_longest_at_least(ns, &tokens(8), 8, rows)
+            .unwrap()
+            .expect("exact min_tokens hits");
+        assert_eq!(location.token_count, rows);
+
+        let expected_wire = wire_archive_len + recurrent.len() as u64;
+        let shape = tier.restore_shape(&location).unwrap();
+        assert_eq!(shape.bytes, expected_wire);
+        let err = tier
+            .load_bounded_for_restore(&location, shape.bytes - 1)
+            .err()
+            .expect("bound below shape must fail before assemble");
+        assert!(err.downcast_ref::<L3LoadBoundExceeded>().is_some());
+        let fill = tier
+            .load_bounded_for_restore(&location, shape.bytes)
+            .expect("bound equal to shape must succeed");
+        assert_eq!(fill.payload_bytes, expected_wire);
+        assert_eq!(fill.kv_archive, Some(KvArchiveCodec::CacheGen));
+        drop(tier);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
