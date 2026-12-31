@@ -9,6 +9,7 @@
 mod cost;
 mod partition;
 mod plan;
+mod restore;
 mod sources;
 mod view;
 
@@ -26,6 +27,11 @@ pub use partition::{
 pub use plan::{
     CaptureHeld, DecodeRows, Held, HoldReason, PlanError, PlannedCapture, PlannedChunk, StepClass,
     StepDecision, StepPlan,
+};
+pub use restore::{
+    DurableCandidate, DurableProbePlan, FallbackCandidate, RestoreCandidatePlan,
+    RestoreCandidateView, RestoreChoice, RestorePolicy, RestorePricingPhase, StagingOutcome,
+    plan_durable_probes, plan_restore_candidates,
 };
 pub use sources::{HostMetrics, HostSample, NoHostMetrics, PublishedTerms, SharedCostTerms};
 pub use view::{
