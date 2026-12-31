@@ -1876,6 +1876,19 @@ impl HandoffSegmentStore {
         Ok(Some((manifest_bytes, index_bytes)))
     }
 
+    /// Unlink a single unpinned corrupt manifest and its packed index without
+    /// acquiring the admission lock or scanning the store for unreferenced
+    /// segments. Dangling links and segments are reclaimed on normal GC.
+    pub(crate) fn unlink_manifest_if_unpinned(&self, key: &str) -> Result<bool> {
+        let removed = self
+            .remove_manifest_if_unpinned(key, "failed to invalidate corrupt manifest", true)?
+            .is_some();
+        if removed {
+            self.invalidate_model_usage();
+        }
+        Ok(removed)
+    }
+
     /// Remove the requested inactive manifests and collect physical objects
     /// that become unreferenced. Missing and pinned keys are skipped. This is
     /// the commit side of an external eviction policy; the store's own LRU
