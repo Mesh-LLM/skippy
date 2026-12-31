@@ -654,10 +654,13 @@ fn a_runtime_install_without_network_reports_the_download() {
 #[test]
 fn a_damaged_cache_entry_is_named_on_stderr() {
     let dir = tempfile::tempdir().unwrap();
+    let cache = dir.path().join("my cache");
     let release = "999.999.999-test";
-    let entry = dir.path().join(release).join("damaged-runtime");
-    std::fs::create_dir_all(&entry).unwrap();
-    std::fs::write(entry.join("manifest.json"), "{").unwrap();
+    for id in ["damaged-runtime", "damaged one", "damaged$(id)", "-damaged"] {
+        let entry = cache.join(release).join(id);
+        std::fs::create_dir_all(&entry).unwrap();
+        std::fs::write(entry.join("manifest.json"), "{").unwrap();
+    }
     for (command, succeeds) in [
         (&["runtime", "list"][..], true),
         (&["doctor"], true),
@@ -670,23 +673,80 @@ fn a_damaged_cache_entry_is_named_on_stderr() {
                 "http://127.0.0.1:1/manifest.json",
             )
             .args(["--runtime-release", release, "--runtime-cache"])
-            .arg(dir.path())
+            .arg(&cache)
             .args(command)
             .output()
             .unwrap();
         assert_eq!(output.status.success(), succeeds, "{output:?}");
         let warnings = String::from_utf8_lossy(&output.stderr);
-        let delete = format!(
-            "skippy --runtime-cache \"{}\" runtime remove damaged-runtime --release {release}",
-            dir.path().display()
-        );
-        assert!(warnings.contains(&delete), "{warnings}");
+        for id in ["damaged-runtime", "\"damaged one\""] {
+            let delete = format!(
+                "skippy --runtime-cache \"{}\" runtime remove {id} --release {release}\n",
+                cache.display()
+            );
+            assert!(warnings.contains(&delete), "{warnings}");
+        }
+        // No command is given for a name that a shell would not leave as it is.
+        for id in ["damaged$(id)", "-damaged"] {
+            let entry = cache.join(release).join(id);
+            let named = format!("{} is damaged", entry.display());
+            assert_eq!(warnings.matches(&named).count(), 1, "{warnings}");
+            assert!(
+                !warnings.contains(&format!("runtime remove {id}")),
+                "{warnings}"
+            );
+        }
+        assert_eq!(warnings.matches("remove that directory").count(), 2);
         // Programs that read stdout get the same JSON as before.
         if succeeds {
             let report = String::from_utf8(output.stdout).unwrap();
             serde_json::from_str::<serde_json::Value>(&report).unwrap();
             assert!(!report.contains("damaged-runtime"), "{report}");
         }
+    }
+}
+
+/// Another runtime takes the place of the damaged one, so nothing fails: only
+/// this message says that the choice was not the usual one.
+#[test]
+fn a_damaged_cache_entry_is_named_when_another_runtime_is_used() {
+    let dir = tempfile::tempdir().unwrap();
+    let release = "999.999.999-test";
+    write_cpu_runtime(&dir.path().join(release).join("standalone-test-runtime"));
+    for release in [release, "999.999.998-test"] {
+        let damaged = dir.path().join(release).join("damaged-runtime");
+        write_cpu_runtime(&damaged);
+        std::fs::remove_dir_all(damaged.join("lib")).unwrap();
+    }
+    let commands: &[&[&str]] = &[
+        &["doctor"],
+        &["gpu-benchmark"],
+        #[cfg(feature = "dynamic-native-runtime")]
+        &["serve", "--config", "/nonexistent/skippy-stage.json"],
+    ];
+    for command in commands {
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_skippy"))
+            .env_remove("SKIPPY_NATIVE_RUNTIME_BUNDLE_DIR")
+            .args(["--output", "human", "--runtime-release", release])
+            .arg("--runtime-cache")
+            .arg(dir.path())
+            .args(*command)
+            .output()
+            .unwrap();
+        let warnings = String::from_utf8_lossy(&output.stderr);
+        // Once, and without the entries of a release that is not in use.
+        assert_eq!(warnings.matches("is damaged").count(), 1, "{warnings}");
+        assert!(
+            warnings.contains("runtime remove damaged-runtime --release 999.999.999-test"),
+            "{warnings}"
+        );
+        // The healthy one was selected.
+        let selected = [&output.stdout[..], &output.stderr].concat();
+        let selected = String::from_utf8_lossy(&selected);
+        assert!(
+            selected.contains("standalone-test-runtime") || selected.contains("GPU benchmark"),
+            "{selected}"
+        );
     }
 }
 

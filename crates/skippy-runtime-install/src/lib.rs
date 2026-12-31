@@ -11,9 +11,10 @@ pub mod test_support;
 mod types;
 
 pub use discovery::{
-    DiscoveredBundles, NATIVE_RUNTIME_BUNDLE_DIR_ENV, discover_local_native_runtimes,
-    discover_local_native_runtimes_in, discover_local_native_runtimes_with_filter,
-    discover_native_runtime_bundle_dirs, discover_native_runtime_bundles,
+    DiscoveredBundles, LocalNativeRuntimes, NATIVE_RUNTIME_BUNDLE_DIR_ENV,
+    discover_local_native_runtimes, discover_local_native_runtimes_in,
+    discover_local_native_runtimes_with_filter, discover_native_runtime_bundle_dirs,
+    discover_native_runtime_bundles, scan_local_native_runtimes_in,
 };
 pub use skippy_native_runtime::{
     CachePrunePlan, CandidateEvaluation, CandidateRejection, HostGpuProfile, HostRuntimeProfile,

@@ -252,25 +252,17 @@ impl NativeRuntimeCache {
     /// never abort runtime resolution while a valid runtime is present or
     /// installable.
     pub fn installed_lenient(&self) -> Result<LenientInstalledScan> {
-        self.scan(None, &[])
+        self.scan(None)
     }
 
-    /// The entries that cannot be used, with the reason, for one release or for
-    /// all. `readable` holds the runtimes already found to be valid: they are
-    /// not read again, because that means hashing all their files.
-    pub fn damaged(
-        &self,
-        release_version: Option<&str>,
-        readable: &[InstalledNativeRuntime],
-    ) -> Result<Vec<SkippedNativeRuntime>> {
-        Ok(self.scan(release_version, readable)?.skipped)
+    /// The entries of one release that cannot be used, with the reason. This
+    /// hashes the files of the others: a caller that already has a scan uses
+    /// its `skipped` instead.
+    pub fn damaged(&self, release_version: &str) -> Result<Vec<SkippedNativeRuntime>> {
+        Ok(self.scan(Some(release_version))?.skipped)
     }
 
-    fn scan(
-        &self,
-        release_version: Option<&str>,
-        readable: &[InstalledNativeRuntime],
-    ) -> Result<LenientInstalledScan> {
+    fn scan(&self, release_version: Option<&str>) -> Result<LenientInstalledScan> {
         let mut scan = LenientInstalledScan::default();
         if !self.root.exists() {
             return Ok(scan);
@@ -323,7 +315,7 @@ impl NativeRuntimeCache {
                         continue;
                     }
                 };
-                if !runtime_is_dir || readable.iter().any(|known| known.path == runtime_dir) {
+                if !runtime_is_dir {
                     continue;
                 }
                 let manifest_path = runtime_dir.join(NATIVE_RUNTIME_MANIFEST_FILE);
@@ -384,7 +376,7 @@ impl NativeRuntimeCache {
         &self,
         release_version: &str,
     ) -> Result<Vec<InstalledNativeRuntime>> {
-        Ok(self.scan(Some(release_version), &[])?.runtimes)
+        Ok(self.scan(Some(release_version))?.runtimes)
     }
 
     pub fn find_installed(
@@ -820,16 +812,16 @@ mod tests {
         assert_eq!(readable.len(), 1);
         assert_eq!(readable[0].native_runtime_id, "runtime-b");
 
-        // A readable entry that the caller did not list is still not damaged.
-        for known in [&readable[..], &[]] {
-            for release in [None, Some("0.68.0")] {
-                let reported = cache.damaged(release, known).unwrap();
-                assert_eq!(reported.len(), 1);
-                assert_eq!(reported[0].path, damaged);
-                assert!(!reported[0].reason.is_empty());
-            }
+        let lists = [
+            cache.damaged("0.68.0").unwrap(),
+            cache.installed_lenient().unwrap().skipped,
+        ];
+        for reported in lists {
+            assert_eq!(reported.len(), 1);
+            assert_eq!(reported[0].path, damaged);
+            assert!(!reported[0].reason.is_empty());
         }
-        assert!(cache.damaged(Some("0.67.0"), &[]).unwrap().is_empty());
+        assert!(cache.damaged("0.67.0").unwrap().is_empty());
     }
 
     #[test]

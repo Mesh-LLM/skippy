@@ -2,6 +2,7 @@ use crate::cli::NativeRuntimeArgs;
 use anyhow::Result;
 use skippy_api::native_runtime::NativeRuntimeOptions;
 use skippy_commands::runtime::RuntimeRunOptions;
+use skippy_runtime_install::{HostRuntimeProfile, InstalledNativeRuntime, NativeRuntimeLoadPlan};
 #[cfg(feature = "dynamic-native-runtime")]
 use std::sync::Arc;
 
@@ -43,12 +44,29 @@ pub fn command_options(options: &NativeRuntimeOptions) -> RuntimeRunOptions {
     }
 }
 
+/// The runtime these options select. Names the damaged cache entries first,
+/// whether or not another runtime takes their place.
+pub fn local_runtime(
+    options: &NativeRuntimeOptions,
+    profile: &HostRuntimeProfile,
+) -> Result<InstalledNativeRuntime> {
+    let local = skippy_api::native_runtime::local_native_runtime_on(options, profile)?;
+    skippy_commands::runtime::report_damaged(&command_options(options), &local.skipped)?;
+    local.selected
+}
+
+fn local_plan(
+    options: &NativeRuntimeOptions,
+    profile: &HostRuntimeProfile,
+) -> Result<NativeRuntimeLoadPlan> {
+    local_runtime(options, profile)?.load_plan()
+}
+
 pub fn doctor(options: &NativeRuntimeOptions, device_inventory: bool) -> Result<()> {
-    // An unreadable cache is part of the report below.
-    let _ = skippy_commands::runtime::report_damaged(&command_options(options));
     let hardware = skippy_api::hardware::physical_hardware();
     let profile = skippy_runtime_install::host_runtime_profile();
-    let runtime = skippy_api::native_runtime::local_native_runtime_plan_on(options, &profile);
+    // An unreadable cache is part of the report below.
+    let runtime = local_plan(options, &profile);
     let runtime_summary = runtime.as_ref().ok().map(|plan| {
         serde_json::json!({
             "id": plan.native_runtime_id,
@@ -123,12 +141,11 @@ pub fn doctor(options: &NativeRuntimeOptions, device_inventory: bool) -> Result<
 #[cfg(feature = "dynamic-native-runtime")]
 pub async fn prepare_native_runtime(options: &NativeRuntimeOptions, automatic: bool) -> Result<()> {
     let profile = skippy_runtime_install::host_runtime_profile();
-    let local = skippy_api::native_runtime::local_native_runtime_plan_on(options, &profile);
+    let local = local_plan(options, &profile);
     if local.is_err() && automatic {
         use skippy_runtime_install::{
             NativeRuntimeInstallOptions, RuntimeSelection, install_native_runtime,
         };
-        skippy_commands::runtime::report_damaged(&command_options(options))?;
         let release = skippy_runtime_install::runtime_release_version();
         let build = option_env!("SKIPPY_BUILD_VERSION").unwrap_or(env!("CARGO_PKG_VERSION"));
         let catalog =

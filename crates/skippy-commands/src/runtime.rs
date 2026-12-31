@@ -1,12 +1,15 @@
 //! Native-runtime commands using the Skippy cache, discovery, and installer.
 
-use std::{path::PathBuf, sync::Arc};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use anyhow::{Context, Result};
 use skippy_runtime_install::{
-    InstalledNativeRuntime, NativeRuntimeBundleInstallPolicy, NativeRuntimeCache,
-    NativeRuntimeCatalog, NativeRuntimeInstallOptions, NativeRuntimeManifestOptions,
-    NativeRuntimePruneMode, NativeRuntimeResolutionError, NativeRuntimeResolver, RuntimeSelection,
+    NativeRuntimeBundleInstallPolicy, NativeRuntimeCache, NativeRuntimeCatalog,
+    NativeRuntimeInstallOptions, NativeRuntimeManifestOptions, NativeRuntimePruneMode,
+    NativeRuntimeResolutionError, NativeRuntimeResolver, RuntimeSelection, SkippedNativeRuntime,
 };
 
 #[derive(Debug, Clone, Default)]
@@ -84,13 +87,14 @@ async fn list(
     let release = release(options, None);
     let cache = cache(options)?;
     if !available {
-        let installed = skippy_runtime_install::discover_local_native_runtimes_in(
+        let local = skippy_runtime_install::scan_local_native_runtimes_in(
             &options.bundle_dirs,
             &cache,
             release,
             |_| true,
         )?;
-        name_damaged(&cache, None, &installed)?;
+        name_damaged(&cache, &local.skipped)?;
+        let installed = local.runtimes;
         return crate::console::present(&installed, |output| {
             if installed.is_empty() {
                 writeln!(output, "No native runtimes installed.")?;
@@ -138,37 +142,72 @@ async fn list(
     })
 }
 
-/// Name the damaged cache entries of the release in use. Another runtime can be
-/// chosen in their place, so the user has to know.
-pub fn report_damaged(options: &RuntimeRunOptions) -> Result<()> {
-    name_damaged(&cache(options)?, Some(release(options, None)), &[])
+/// Name the damaged cache entries of the release in use, out of those that a
+/// scan of the cache skipped. Another runtime can be chosen in their place, so
+/// the user has to know.
+pub fn report_damaged(options: &RuntimeRunOptions, skipped: &[SkippedNativeRuntime]) -> Result<()> {
+    let cache = cache(options)?;
+    let release = cache.root().join(release(options, None));
+    name_damaged(
+        &cache,
+        skipped
+            .iter()
+            .filter(|entry| entry.path.starts_with(&release)),
+    )
 }
 
-fn name_damaged(
+fn name_damaged<'a>(
     cache: &NativeRuntimeCache,
-    release: Option<&str>,
-    readable: &[InstalledNativeRuntime],
+    entries: impl IntoIterator<Item = &'a SkippedNativeRuntime>,
 ) -> Result<()> {
-    // The command must reach this cache, not the one it would use by default.
-    let cache_option = match skippy_runtime_install::native_runtime_cache(None) {
-        Ok(default) if default.root() == cache.root() => String::new(),
-        _ => format!(" --runtime-cache \"{}\"", cache.root().display()),
-    };
-    for entry in cache.damaged(release, readable)? {
+    for entry in entries {
         let mut message = format!("⚠️  {} is damaged: {}", entry.path.display(), entry.reason);
-        let names = entry.path.strip_prefix(cache.root()).ok().map(|path| {
-            path.iter()
-                .map(|name| name.to_string_lossy())
-                .collect::<Vec<_>>()
-        });
-        if let Some([release, id]) = names.as_deref() {
-            message += &format!(
-                "\n   To delete it: skippy{cache_option} runtime remove {id} --release {release}"
-            );
+        // What is deeper or higher than release/runtime is not an entry.
+        if entry.path.parent().and_then(Path::parent) == Some(cache.root()) {
+            message += &match remove_command(cache.root(), &entry.path) {
+                Some(command) => format!("\n   To delete it: {command}"),
+                None => "\n   To delete it, remove that directory.".to_owned(),
+            };
         }
         crate::console::write_status(&message)?;
     }
     Ok(())
+}
+
+/// The command that deletes a cache entry, if it can be written for any shell.
+fn remove_command(root: &Path, entry: &Path) -> Option<String> {
+    let name = |path: &Path| {
+        let name = path.file_name()?.to_str()?;
+        // `runtime remove` refuses these names.
+        let refused = name.trim() != name || name.contains(':');
+        (!refused).then(|| shell_argument(name))?
+    };
+    let (id, release) = (name(entry)?, name(entry.parent()?)?);
+    // The command must reach this cache, not the one it would use by default.
+    let cache_option = match skippy_runtime_install::native_runtime_cache(None) {
+        Ok(default) if default.root() == root => String::new(),
+        _ => format!(" --runtime-cache {}", shell_argument(root.to_str()?)?),
+    };
+    Some(format!(
+        "skippy{cache_option} runtime remove {id} --release {release}"
+    ))
+}
+
+/// The text as one argument that every shell reads the same way, or nothing:
+/// some characters stay special inside double quotes, a leading dash makes an
+/// option, and a backslash before the closing quote escapes it.
+fn shell_argument(text: &str) -> Option<String> {
+    let bare = |c: char| c.is_ascii_alphanumeric() || "-_.".contains(c);
+    let quoted = |c: char| {
+        c.is_alphanumeric() || "-_. /:,+=@~()'".contains(c) || (cfg!(windows) && c == '\\')
+    };
+    if text.is_empty() || text.starts_with('-') || text.ends_with('\\') {
+        None
+    } else if text.chars().all(bare) {
+        Some(text.to_owned())
+    } else {
+        text.chars().all(quoted).then(|| format!("\"{text}\""))
+    }
 }
 
 async fn install(
@@ -176,8 +215,8 @@ async fn install(
     manifest: Option<PathBuf>,
     options: &RuntimeRunOptions,
 ) -> Result<()> {
-    report_damaged(options)?;
     let release = release(options, None);
+    report_damaged(options, &cache(options)?.damaged(release)?)?;
     let mut install = NativeRuntimeInstallOptions::new(release, catalog(release));
     install.manifest_path = manifest;
     install.cache_dir = options.cache_dir.clone();
@@ -265,6 +304,29 @@ fn prune(
 mod tests {
     use super::*;
     use skippy_runtime_install::{CandidateRejection, RejectedCandidate};
+
+    #[test]
+    fn an_argument_is_safe_in_every_shell_or_is_not_written() {
+        for (text, written) in [
+            ("windows-x86_64-cuda13", Some("windows-x86_64-cuda13")),
+            ("runtime one", Some("\"runtime one\"")),
+            ("/home/zoé/O'Brien (1)", Some("\"/home/zoé/O'Brien (1)\"")),
+            ("/tmp/RUNNER~1", Some("\"/tmp/RUNNER~1\"")),
+            ("", None),
+            ("--yes", None),
+            ("a$(id)", None),
+            ("a`id`", None),
+            ("a\"b", None),
+            ("%PATH%", None),
+            ("a!b", None),
+            ("a\nb", None),
+            ("cache\\", None),
+        ] {
+            assert_eq!(shell_argument(text).as_deref(), written, "{text:?}");
+        }
+        // A backslash separates folders on Windows, and escapes elsewhere.
+        assert_eq!(shell_argument(r"C:\my cache").is_some(), cfg!(windows));
+    }
 
     #[test]
     fn an_install_error_says_why_each_runtime_was_refused() {

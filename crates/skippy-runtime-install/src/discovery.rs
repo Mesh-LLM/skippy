@@ -16,6 +16,13 @@ pub struct DiscoveredBundles {
     pub skipped: Vec<SkippedNativeRuntime>,
 }
 
+/// The runtimes found on this machine, and the cache entries that cannot be used.
+#[derive(Debug, Default)]
+pub struct LocalNativeRuntimes {
+    pub runtimes: Vec<InstalledNativeRuntime>,
+    pub skipped: Vec<SkippedNativeRuntime>,
+}
+
 /// Discovers bundles using the requested release for versioned installation paths.
 pub fn discover_native_runtime_bundle_dirs(
     explicit_dirs: &[PathBuf],
@@ -79,7 +86,7 @@ pub fn discover_local_native_runtimes_with_filter(
     include: impl Fn(&InstalledNativeRuntime) -> bool,
 ) -> Result<Vec<InstalledNativeRuntime>> {
     let bundle_dirs = discover_native_runtime_bundle_dirs_lenient(explicit_dirs, release)?;
-    collect_local_native_runtimes(bundle_dirs, cache, include)
+    Ok(collect_local_native_runtimes(bundle_dirs, cache, include)?.runtimes)
 }
 
 /// Discover only caller-supplied roots and cache entries, without product environment
@@ -90,6 +97,17 @@ pub fn discover_local_native_runtimes_in(
     release: &str,
     include: impl Fn(&InstalledNativeRuntime) -> bool,
 ) -> Result<Vec<InstalledNativeRuntime>> {
+    Ok(scan_local_native_runtimes_in(explicit_dirs, cache, release, include)?.runtimes)
+}
+
+/// Like [`discover_local_native_runtimes_in`], and names the cache entries that
+/// it left out.
+pub fn scan_local_native_runtimes_in(
+    explicit_dirs: &[PathBuf],
+    cache: &NativeRuntimeCache,
+    release: &str,
+    include: impl Fn(&InstalledNativeRuntime) -> bool,
+) -> Result<LocalNativeRuntimes> {
     let bundles = discover_bundles_with_policy(
         explicit_dirs,
         &[],
@@ -104,7 +122,7 @@ fn collect_local_native_runtimes(
     bundle_dirs: Vec<PathBuf>,
     cache: &NativeRuntimeCache,
     include: impl Fn(&InstalledNativeRuntime) -> bool,
-) -> Result<Vec<InstalledNativeRuntime>> {
+) -> Result<LocalNativeRuntimes> {
     let mut runtimes: Vec<InstalledNativeRuntime> = Vec::new();
     // A bundle and a cache entry can share an ID but require different CPUs.
     // Only collapse copies that startup can use interchangeably.
@@ -125,8 +143,15 @@ fn collect_local_native_runtimes(
             add(runtime);
         }
     }
-    append_cache_runtimes_lenient(cache, add)?;
-    Ok(runtimes)
+    let cached = cache.installed_lenient()?;
+    for entry in &cached.skipped {
+        warn_skipped(&entry.path, &entry.reason);
+    }
+    cached.runtimes.into_iter().for_each(add);
+    Ok(LocalNativeRuntimes {
+        runtimes,
+        skipped: cached.skipped,
+    })
 }
 
 fn discover_native_runtime_bundle_dirs_lenient(
@@ -144,45 +169,18 @@ fn discover_native_runtime_bundle_dirs_lenient(
     .map(|bundles| bundles.dirs)
 }
 
-fn append_cache_runtimes_lenient(
-    cache: &NativeRuntimeCache,
-    mut add: impl FnMut(InstalledNativeRuntime),
-) -> Result<()> {
-    if !cache.root().exists() {
-        return Ok(());
-    }
-    for version_entry in fs::read_dir(cache.root())
-        .with_context(|| format!("read native runtime cache {}", cache.root().display()))?
-    {
-        let version_entry = version_entry?;
-        if !version_entry.file_type()?.is_dir() {
-            continue;
-        }
-        for runtime_entry in fs::read_dir(version_entry.path())? {
-            let runtime_entry = runtime_entry?;
-            if !runtime_entry.file_type()?.is_dir() {
-                continue;
-            }
-            let runtime_dir = runtime_entry.path();
-            if !runtime_dir.join(NATIVE_RUNTIME_MANIFEST_FILE).exists() {
-                continue;
-            }
-            if let Some(runtime) = read_installed_runtime_lenient(&runtime_dir) {
-                add(runtime);
-            }
-        }
-    }
-    Ok(())
+fn warn_skipped(path: &Path, reason: &str) {
+    tracing::warn!(
+        "warning: skipping malformed native runtime {}: {reason}",
+        path.display()
+    );
 }
 
 fn read_installed_runtime_lenient(path: &Path) -> Option<InstalledNativeRuntime> {
     let manifest = match NativeRuntimeManifest::read_from_dir(path) {
         Ok(manifest) => manifest,
         Err(error) => {
-            tracing::warn!(
-                "warning: skipping malformed native runtime {}: {error:#}",
-                path.display()
-            );
+            warn_skipped(path, &format!("{error:#}"));
             return None;
         }
     };

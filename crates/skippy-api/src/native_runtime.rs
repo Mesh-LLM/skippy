@@ -2,11 +2,12 @@
 
 use anyhow::{Context, Result};
 use skippy_native_runtime::{
-    HostRuntimeProfile, NativeRuntimeLoadPlan, RuntimeSelection, has_startup_compatibility_metadata,
+    HostRuntimeProfile, InstalledNativeRuntime, NativeRuntimeLoadPlan, RuntimeSelection,
+    SkippedNativeRuntime, has_startup_compatibility_metadata,
 };
 use skippy_runtime_install::{
     NativeRuntimeCache, current_skippy_abi_version, discover_local_native_runtimes_in,
-    host_runtime_profile, startup,
+    host_runtime_profile, scan_local_native_runtimes_in, startup,
 };
 
 /// Fail closed when a path that requires an executing native runtime is entered
@@ -48,17 +49,32 @@ pub fn local_native_runtime_plan_on(
     install_for(args, profile)?.load_plan()
 }
 
+/// The local runtime these options select, or why none fits, and the cache
+/// entries that could not be used. Those can be the reason for the choice, so
+/// they matter when a runtime was found too.
+pub struct LocalNativeRuntime {
+    pub selected: Result<InstalledNativeRuntime>,
+    pub skipped: Vec<SkippedNativeRuntime>,
+}
+
 /// Resolve a verified local runtime without loading it or downloading artifacts.
-pub fn local_native_runtime_install(
-    args: &NativeRuntimeOptions,
-) -> Result<skippy_native_runtime::InstalledNativeRuntime> {
+pub fn local_native_runtime_install(args: &NativeRuntimeOptions) -> Result<InstalledNativeRuntime> {
     install_for(args, &host_runtime_profile())
 }
 
 fn install_for(
     args: &NativeRuntimeOptions,
     profile: &HostRuntimeProfile,
-) -> Result<skippy_native_runtime::InstalledNativeRuntime> {
+) -> Result<InstalledNativeRuntime> {
+    local_native_runtime_on(args, profile)?.selected
+}
+
+/// [`local_native_runtime_install`] on a host that is already probed, with the
+/// cache entries that were left out.
+pub fn local_native_runtime_on(
+    args: &NativeRuntimeOptions,
+    profile: &HostRuntimeProfile,
+) -> Result<LocalNativeRuntime> {
     let release = args
         .release
         .as_deref()
@@ -70,17 +86,29 @@ fn install_for(
             .context("native runtime cache directory must be supplied by the caller")?,
     );
     let selection = RuntimeSelection::parse(args.selection.as_deref())?;
-    let runtimes =
-        discover_local_native_runtimes_in(&args.bundle_dirs, &cache, release, |runtime| {
-            has_startup_compatibility_metadata(&runtime.manifest.runtime, profile)
-        })?;
+    let local = scan_local_native_runtimes_in(&args.bundle_dirs, &cache, release, |runtime| {
+        has_startup_compatibility_metadata(&runtime.manifest.runtime, profile)
+    })?;
+    Ok(LocalNativeRuntime {
+        selected: select_for(&local.runtimes, profile, release, &abi, &selection),
+        skipped: local.skipped,
+    })
+}
+
+fn select_for(
+    runtimes: &[InstalledNativeRuntime],
+    profile: &HostRuntimeProfile,
+    release: &str,
+    abi: &str,
+    selection: &RuntimeSelection,
+) -> Result<InstalledNativeRuntime> {
     if let Some(runtime) =
-        startup::select_local_native_runtime(&runtimes, profile, release, Some(&abi), &selection)
+        startup::select_local_native_runtime(runtimes, profile, release, Some(abi), selection)
     {
         return Ok(runtime.clone());
     }
     if let Some(reason) =
-        startup::missing_cpu_features(&runtimes, profile, release, Some(&abi), &selection)
+        startup::missing_cpu_features(runtimes, profile, release, Some(abi), selection)
     {
         anyhow::bail!("no compatible local Skippy runtime: {reason}");
     }
