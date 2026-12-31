@@ -98,11 +98,7 @@ pub fn compact_messages(
 
     let target_tokens = target_tokens(&config, before_tokens);
     let mut messages = request.messages;
-    drop_messages_matching(
-        &mut messages,
-        is_retry_nudge_message,
-        &mut report.dropped_nudges,
-    );
+    report.dropped_nudges = drop_old_retry_nudges(&mut messages);
     let estimated_tokens = estimate_messages_tokens(&messages);
     if estimated_tokens > target_tokens {
         report.dropped_tool_results =
@@ -204,25 +200,37 @@ fn estimate_value_chars(value: &Value) -> usize {
     }
 }
 
-fn drop_messages_matching(
-    messages: &mut Vec<Value>,
-    predicate: fn(&Value) -> bool,
-    dropped_count: &mut usize,
-) {
-    let before = messages.len();
-    messages.retain(|message| !predicate(message));
-    *dropped_count = before.saturating_sub(messages.len());
+/// Drops the retry messages before the last user message, and returns how many.
+/// The model still has to answer the last one, and a retry of the guardrails
+/// starts it with the same text, in front of what the user asked.
+fn drop_old_retry_nudges(messages: &mut Vec<Value>) -> usize {
+    let messages_before = messages.len();
+    let last_user = messages.iter().rposition(is_user_message).unwrap_or(0);
+    let mut index = 0;
+    messages.retain(|message| {
+        let old = index < last_user;
+        index += 1;
+        !(old && is_retry_nudge_message(message))
+    });
+    messages_before - messages.len()
 }
 
+fn is_user_message(message: &Value) -> bool {
+    message.get("role").and_then(Value::as_str) == Some("user")
+}
+
+/// Whether a user message holds a retry instruction and nothing else. Other
+/// messages, such as the result of reading a file, may quote one.
 fn is_retry_nudge_message(message: &Value) -> bool {
-    message
-        .get("content")
-        .and_then(Value::as_str)
-        .is_some_and(|content| {
-            content.contains("Your previous reply")
-                && content.contains("valid")
-                && content.contains("Do not add extra text")
-        })
+    is_user_message(message)
+        && message
+            .get("content")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .is_some_and(|content| {
+                content.starts_with("Your previous reply")
+                    && content.ends_with("Do not add extra text.")
+            })
 }
 
 /// Drops tool results from the oldest on, until `estimated_tokens`, the estimate
@@ -459,6 +467,30 @@ mod tests {
         let (actual, report) = compact(&messages);
         assert_eq!(tool_result_ids(&actual), ["first", "second"]);
         assert_eq!(report.dropped_tool_results, 1);
+    }
+
+    #[test]
+    fn only_old_retry_messages_are_dropped() {
+        const NUDGE: &str = "Your previous reply used invalid JSON tool arguments. Reply with exactly one valid tool call using only the provided tools and valid JSON arguments. Do not add extra text.";
+        let user = |content: &str| serde_json::json!({"role":"user","content":content});
+        let mut messages = tool_turn("old", 8_000).to_vec();
+        messages.push(user(NUDGE));
+        messages.push(user(&format!("What does this mean? {NUDGE}")));
+        let mut pending = tool_turn("pending", 10);
+        pending[1]["content"] = serde_json::json!(NUDGE);
+        messages.extend(pending);
+
+        // The question and the file that quote the text stay.
+        let (actual, report) = compact(&messages);
+        assert_eq!(report.dropped_nudges, 1);
+        assert_eq!(tool_result_ids(&actual), ["pending"]);
+        assert_eq!(actual[actual.len() - 3..], messages[3..]);
+
+        // So does a retry that the model has not answered yet.
+        messages.push(user(NUDGE));
+        let (actual, report) = compact(&messages);
+        assert_eq!(report.dropped_nudges, 1);
+        assert_eq!(actual.last(), messages.last());
     }
 
     #[test]
