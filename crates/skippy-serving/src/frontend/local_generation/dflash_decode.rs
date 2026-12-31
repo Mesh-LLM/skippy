@@ -70,6 +70,10 @@ struct DFlashBackoffTuning {
 /// consecutive empty windows that start a back-off, the serial tokens after
 /// the first one, and the cap the doubling stops at. Anything else keeps the
 /// defaults.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "legacy env knob; migrate to RuntimeConfig/StageConfig"
+)]
 fn backoff_tuning() -> DFlashBackoffTuning {
     static SETTING: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
     backoff_tuning_by(

@@ -64,6 +64,10 @@ impl Watchdog {
 /// It skips exit handlers, since a vendor driver may block in one, and writes
 /// nothing, since a blocked thread may hold the stderr lock.
 #[cfg(unix)]
+#[allow(
+    unsafe_code,
+    reason = "process must end at once without unwinding or exit handlers"
+)]
 pub(super) fn end_process() {
     // SAFETY: `_exit` has no preconditions and does not return.
     unsafe { libc::_exit(i32::from(OVERDUE_EXIT)) }

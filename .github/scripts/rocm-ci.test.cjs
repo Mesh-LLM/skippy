@@ -76,3 +76,36 @@ test('full CI and releases reuse one ROCm package job and the shared platform CL
   assert.ok(preflight < composite.indexOf('run: bash scripts/ci-rocm-blas.sh'));
   assert.match(composite, /if: inputs.runtime-id == 'linux-x86_64-rocm' && inputs.smoke == 'inference'/);
 });
+
+test('ROCm BLAS selects pinned Ubuntu packages for plain and distro-tagged versions', t => {
+  const { mkdtempSync, mkdirSync, rmSync, writeFileSync } = require('node:fs');
+  const { tmpdir } = require('node:os');
+  const { spawnSync } = require('node:child_process');
+  const root = mkdtempSync(join(tmpdir(), 'rocm-blas-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(join(root, '.info'));
+  const script = readFileSync(join(__dirname, '../../scripts/ci-rocm-blas.sh'), 'utf8')
+    .replace('/etc/os-release', '"$ROCM_PATH/os-release"');
+
+  function provision(version, id, release) {
+    writeFileSync(join(root, '.info/version'), version + '\n');
+    writeFileSync(join(root, 'os-release'), `ID=${id}\nVERSION_ID="${release}"\n`);
+    // Stop at the first package, before any network or extraction.
+    return spawnSync('bash', ['-c', 'uname() { echo x86_64; }\ncurl() { exit 42; }\n' + script], {
+      env: { PATH: process.env.PATH, ROCM_PATH: root, RUNNER_TEMP: root }, encoding: 'utf8',
+    });
+  }
+  for (const release of ['22.04', '24.04']) {
+    for (const version of ['7.2.4', `7.2.4-93~${release}`]) {
+      const result = provision(version, 'ubuntu', release);
+      assert.equal(result.status, 42, result.stderr);
+      assert.ok(result.stdout.includes(`~${release}_amd64.deb`));
+    }
+  }
+  for (const args of [['7.2.4', 'debian', '22.04'], ['7.2.4', 'ubuntu', '26.04'],
+                      ['7.2.5', 'ubuntu', '22.04'], ['7.2.4-93~20.04', 'ubuntu', '22.04']]) {
+    const result = provision(...args);
+    assert.equal(result.status, 1, result.stderr);
+    assert.doesNotMatch(result.stdout, /Provisioning/);
+  }
+});

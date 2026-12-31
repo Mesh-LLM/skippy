@@ -845,7 +845,10 @@ impl KvStageIntegration {
     ///
     /// `retained` is this capture's reservation for a recurrent copy it
     /// already holds; the snapshot reservation takes it over.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "capture admission carries the recurrent reservation it takes over"
+    )]
     fn begin_exact_state_capture(
         &self,
         runtime: &mut RuntimeState,
