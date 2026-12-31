@@ -6,11 +6,11 @@ impl StageOpenAiBackend {
     pub(super) fn lookup_and_restore_kv(
         &self,
         kv: &KvStageIntegration,
-        runtime: &mut RuntimeState,
+        runtime: &mut crate::frontend::iteration_scheduler::GlobalRuntimeMutation<'_>,
         session_id: &str,
         ids: &InferenceGenerationIds,
         prefill_tokens: &[i32],
-        prepared: &crate::kv_integration::PreparedExactStateRestore,
+        prepared: &mut crate::kv_integration::PreparedExactStateRestore,
         kv_identity_ms: f64,
         cache_stats: &mut GenerationCacheStats,
     ) -> (bool, usize, Option<i32>) {
@@ -18,7 +18,7 @@ impl StageOpenAiBackend {
         let mut restored_prefill_tokens = 0usize;
         let mut protected_resident_seq_id = None;
         let kv_restore_started = Instant::now();
-        let kv_restore_timer = self.telemetry.is_debug_enabled().then(PhaseTimer::start);
+        let preparation = prepared.preparation_time();
         let estimated_cold_prefill_ms = self
             .generation_service_estimator
             .estimated_prefill_ms(prefill_tokens.len());
@@ -67,7 +67,7 @@ impl StageOpenAiBackend {
                 if restored.source != "radix" {
                     attrs.insert(
                         "skippy.exact_cache.fill_ms".to_string(),
-                        json!(restored.fill_ms),
+                        json!(restored.fill.as_secs_f64() * 1_000.0),
                     );
                     attrs.insert(
                         "skippy.exact_cache.rewarm_enqueued".to_string(),
@@ -106,15 +106,15 @@ impl StageOpenAiBackend {
                 );
                 attrs.insert(
                     "skippy.exact_cache.lookup_ms".to_string(),
-                    json!(restored.lookup_ms),
+                    json!(restored.lookup.as_secs_f64() * 1_000.0),
                 );
                 attrs.insert(
                     "skippy.exact_cache.kv_import_ms".to_string(),
-                    json!(restored.kv_import_ms),
+                    json!(restored.kv_import.as_secs_f64() * 1_000.0),
                 );
                 attrs.insert(
                     "skippy.exact_cache.recurrent_import_ms".to_string(),
-                    json!(restored.recurrent_import_ms),
+                    json!(restored.recurrent_import.as_secs_f64() * 1_000.0),
                 );
                 self.telemetry
                     .emit("stage.openai_kv_lookup_decision", attrs);
@@ -184,15 +184,17 @@ impl StageOpenAiBackend {
             }
             Err(error) => self.emit_kv_restore_error(ids, "exact_error", &error),
         }
+        let restore_ms = (kv_restore_started.elapsed() + preparation).as_secs_f64() * 1_000.0;
         if cache_stats.cached_prompt_tokens > 0 {
-            cache_stats.restore_ms = kv_restore_started.elapsed().as_secs_f64() * 1_000.0;
+            cache_stats.restore_ms = restore_ms;
         }
-        if let Some(kv_restore_timer) = kv_restore_timer {
+        if self.telemetry.is_debug_enabled() {
             let mut attrs = self.openai_attrs(ids);
             attrs.insert("skippy.kv.identity_ms".to_string(), json!(kv_identity_ms));
+            attrs.insert("skippy.kv.restore_ms".to_string(), json!(restore_ms));
             attrs.insert(
-                "skippy.kv.restore_ms".to_string(),
-                json!(kv_restore_timer.elapsed_ms()),
+                "skippy.kv.preparation_ms".to_string(),
+                json!(preparation.as_secs_f64() * 1_000.0),
             );
             attrs.insert(
                 "skippy.kv.identity_count".to_string(),
@@ -209,7 +211,7 @@ impl StageOpenAiBackend {
 
     pub(super) fn record_and_evict_kv(
         &self,
-        runtime: &mut RuntimeState,
+        runtime: &mut crate::frontend::iteration_scheduler::GlobalRuntimeMutation<'_>,
         session_id: &str,
         ids: &InferenceGenerationIds,
         prefill_tokens: &[i32],
@@ -347,7 +349,11 @@ impl StageOpenAiBackend {
         &self,
         kv: Arc<KvStageIntegration>,
         session_id: &str,
-    ) -> impl FnOnce(&mut RuntimeState) -> InferenceResult<()> + Send + 'static {
+    ) -> impl FnOnce(
+        &mut crate::frontend::iteration_scheduler::GlobalRuntimeMutation<'_>,
+    ) -> InferenceResult<()>
+    + Send
+    + 'static {
         let telemetry = self.telemetry.clone();
         let session_id = session_id.to_string();
         move |runtime| {

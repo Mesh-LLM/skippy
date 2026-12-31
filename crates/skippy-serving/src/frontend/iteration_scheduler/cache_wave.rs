@@ -5,6 +5,7 @@ impl SchedulerWorker {
     /// Refresh only while cache work needs wave admission. A sampling setup may
     /// allocate a lane before its required restore/prefill has been scheduled.
     pub(super) fn refresh_cache_wave_sessions(&mut self) {
+        self.cache_runtime_queue.prune_inactive();
         if !self.cache_runtime_queue.has_wave_aware_operations() {
             return;
         }
@@ -24,11 +25,15 @@ impl SchedulerWorker {
     }
 
     pub(super) fn run_work_turn(&mut self) {
+        self.cache_runtime_queue.prune_inactive();
         let has_cache_runtime = !self.cache_runtime_queue.is_empty();
         let has_wave_aware_cache_runtime = self.cache_runtime_queue.has_wave_aware_operations();
         let has_direct = !self.direct_iterations.is_empty();
         let has_planned = !self.requests.is_empty();
         let has_iteration = has_planned || has_direct;
+        if !has_cache_runtime && !has_iteration {
+            return;
+        }
         if has_wave_aware_cache_runtime
             && has_direct
             && self.cache_wave_sessions >= self.max_direct_batch_size
@@ -73,6 +78,9 @@ mod tests {
     fn worker(runtime: Arc<Mutex<RuntimeState>>, executable: usize) -> SchedulerWorker {
         let (_commands, receiver) = std_mpsc::channel();
         SchedulerWorker {
+            local_execution: Default::default(),
+            #[cfg(feature = "fault-injection")]
+            stage_id: String::new(),
             compute_meter: Arc::default(),
             runtime,
             scheduler: Scheduler::new(build_scheduler_config(
@@ -86,6 +94,11 @@ mod tests {
             )),
             requests: BTreeMap::new(),
             direct_iterations: VecDeque::new(),
+            verifications: VerificationQueue::new(),
+            drafts: VecDeque::new(),
+            deferred_commands: DeferredCommandQueue::new(),
+            verify_cost_estimator: VerifyCostEstimator::default(),
+            max_verify_iteration_tokens: 512,
             cache_runtime_queue: CacheRuntimeQueue::new(CACHE_AGING_COST_PER_TURN, true),
             commands: receiver,
             kv_capacity_tokens: 8192,
@@ -104,6 +117,8 @@ mod tests {
             last_served_direct: true,
             last_served_cache_runtime: false,
             last_emitted_lifecycle_counters: (0, 0, 0, 0),
+            projection_scratch: Vec::new(),
+            projection_tokens_scratch: Vec::new(),
             shutdown_flush: Arc::default(),
             shutdown_deadline: Arc::default(),
             stopping: false,
@@ -129,6 +144,125 @@ mod tests {
     }
 
     #[test]
+    fn full_wave_releases_cancelled_and_expired_staged_claims() {
+        use crate::kv_integration::restore_fixture;
+        let root = tempfile::tempdir().unwrap();
+        let (kv, identity) = restore_fixture::fixture(root.path());
+        restore_fixture::spill(&kv, &identity);
+        let runtime = Arc::new(Mutex::new(RuntimeState::new_modelless_for_test(4)));
+        let mut worker = worker(runtime, 4);
+        for expired in [false, true] {
+            let cancellation = skippy_inference_api::CancellationToken::new();
+            let prepared = kv.prepare_local_restore(std::slice::from_ref(&identity));
+            assert_eq!(kv.inflight_fills.lock().unwrap().len(), 1);
+            let deadline = if expired {
+                Instant::now()
+            } else {
+                Instant::now() + Duration::from_secs(30)
+            };
+            let (operation, _result, _) = cache_runtime_operation::<()>(
+                "queued-restore",
+                "request".to_string(),
+                deadline,
+                Some(&cancellation),
+                move |_, _| {
+                    drop(prepared);
+                    panic!("inactive restore ran")
+                },
+            );
+            worker.cache_runtime_queue.enqueue_with_policy(
+                operation,
+                skippy_scheduler::CacheAffinity::default(),
+                Arc::from([1]),
+                0,
+                CacheSchedulingPolicy::Cooperative,
+                None,
+            );
+            assert!(worker.should_defer_cache_runtime());
+            if expired {
+                worker.refresh_cache_wave_sessions();
+            } else {
+                cancellation.cancel();
+                worker.run_work_turn();
+            }
+            assert!(worker.cache_runtime_queue.is_empty());
+            assert!(kv.inflight_fills.lock().unwrap().is_empty());
+        }
+        drop(kv);
+        root.close().unwrap();
+    }
+
+    #[test]
+    fn local_clock_covers_an_inline_restore_outside_a_work_turn() {
+        let mut worker = worker(
+            Arc::new(Mutex::new(RuntimeState::new_modelless_for_test(4))),
+            0,
+        );
+        let clock = worker.local_execution.clone();
+        let (started, ready) = std_mpsc::channel();
+        let (release, blocked) = std_mpsc::channel();
+        queue_restore(
+            &mut worker,
+            RuntimeOperation {
+                kind: RuntimeOperationKind::Mutation,
+                label: "inline-restore",
+                fail: None,
+                control: None,
+                run: Box::new(move |_| {
+                    started.send(()).unwrap();
+                    blocked.recv_timeout(Duration::from_secs(5)).unwrap();
+                    RuntimeOperationMetrics::from_compute(Duration::ZERO)
+                }),
+            },
+        );
+        assert!(clock.busy_for().is_none());
+        let task = std::thread::spawn(move || worker.run_cache_runtime_operation());
+        ready.recv_timeout(Duration::from_secs(5)).unwrap();
+        let busy = clock.busy_for();
+        release.send(()).unwrap();
+        task.join().unwrap();
+        assert!(busy.is_some());
+        assert!(clock.busy_for().is_none());
+    }
+
+    #[test]
+    fn local_clock_covers_prefix_capture_after_work_and_when_idle() {
+        use crate::runtime_state::CaptureStep;
+        use skippy_scheduler::step_plan::CacheCaptureUrgency;
+
+        let runtime = Arc::new(Mutex::new(RuntimeState::new_modelless_for_test(4)));
+        let mut worker = worker(runtime.clone(), 0);
+        let (commands, receiver) = std_mpsc::channel();
+        worker.commands = receiver;
+        let clock = worker.local_execution.clone();
+        let (observations, results) = std_mpsc::channel();
+        let mut first = true;
+        let mut state = lock_runtime(&runtime);
+        state.insert_detached_lane_for_test("active");
+        assert!(
+            state.offer_prefix_capture("seed", CacheCaptureUrgency::TurnEnd, move |_, _| {
+                observations.send(clock.busy_for()).unwrap();
+                if std::mem::take(&mut first) {
+                    CaptureStep::Continue {
+                        copied: 1,
+                        next: None,
+                    }
+                } else {
+                    commands.send(SchedulerCommand::Shutdown).unwrap();
+                    CaptureStep::Break { copied: 1 }
+                }
+            })
+        );
+        drop(state);
+        assert!(worker.run_prefix_capture_after_work());
+        assert!(results.try_recv().unwrap().is_some());
+        assert!(worker.local_execution.busy_for().is_none());
+        assert!(!worker.wait_idle());
+        assert!(results.try_recv().unwrap().is_some());
+        assert!(worker.local_execution.busy_for().is_none());
+    }
+
+    #[test]
     fn fourth_allocated_lane_does_not_suppress_its_required_restore() {
         let runtime = Arc::new(Mutex::new(RuntimeState::new_modelless_for_test(4)));
         let mut worker = worker(runtime, 3);
@@ -137,11 +271,13 @@ mod tests {
         queue_restore(
             &mut worker,
             RuntimeOperation {
+                kind: RuntimeOperationKind::Mutation,
                 label: "fourth-required-restore",
                 control: None,
+                fail: None,
                 run: Box::new(move |_| {
                     observed.store(true, Ordering::Release);
-                    Duration::ZERO
+                    RuntimeOperationMetrics::from_compute(Duration::ZERO)
                 }),
             },
         );
@@ -168,11 +304,13 @@ mod tests {
         queue_restore(
             &mut worker,
             RuntimeOperation {
+                kind: RuntimeOperationKind::Mutation,
                 label: "next-wave-restore",
                 control: None,
+                fail: None,
                 run: Box::new(move |_| {
                     observed.store(true, Ordering::Release);
-                    Duration::ZERO
+                    RuntimeOperationMetrics::from_compute(Duration::ZERO)
                 }),
             },
         );
@@ -197,11 +335,13 @@ mod tests {
         let observed = next_restore.clone();
         worker.cache_runtime_queue.enqueue_with_policy(
             RuntimeOperation {
+                kind: RuntimeOperationKind::Mutation,
                 label: "next-wave-required-restore",
                 control: None,
+                fail: None,
                 run: Box::new(move |_| {
                     observed.store(true, Ordering::Release);
-                    Duration::ZERO
+                    RuntimeOperationMetrics::from_compute(Duration::ZERO)
                 }),
             },
             skippy_scheduler::CacheAffinity::default(),

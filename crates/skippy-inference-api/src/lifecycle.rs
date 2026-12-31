@@ -42,6 +42,22 @@ pub static TRACEPARENT_HEADER: HeaderName = HeaderName::from_static("traceparent
 /// The canonical W3C `tracestate` ingress header.
 pub static TRACESTATE_HEADER: HeaderName = HeaderName::from_static("tracestate");
 
+/// Asks a streamed, single-choice chat completion to state its usage on every
+/// content chunk: `1` turns it on. The chunk's `usage.completion_tokens`
+/// counts the tokens behind all the text streamed up to and including that
+/// chunk, so a caller whose connection breaks knows what it received. A
+/// header rather than a `stream_options` member, because a frontend that does
+/// not know it ignores a header and rejects the member.
+pub static STREAM_DELTA_USAGE_HEADER: HeaderName = HeaderName::from_static("x-stream-delta-usage");
+
+/// Whether the request asks for usage on its content chunks
+/// ([`STREAM_DELTA_USAGE_HEADER`]).
+pub(crate) fn stream_delta_usage_from_headers(headers: &HeaderMap) -> bool {
+    headers
+        .get(&STREAM_DELTA_USAGE_HEADER)
+        .is_some_and(|value| value.as_bytes().trim_ascii() == b"1")
+}
+
 /// Metadata that identifies a frontend request without retaining its payload.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct InferenceLifecycleContext {

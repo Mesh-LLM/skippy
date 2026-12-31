@@ -37,7 +37,8 @@ pub use audio::{
     AudioTranscriptionResponse, AudioTranscriptionSegment, AudioTranscriptionTiming,
 };
 pub use backend::{
-    CancellationToken, CompletionStream, InferenceBackend, InferenceRequestContext, InferenceResult,
+    CancellationToken, CompletionStream, InferenceBackend, InferenceRequestContext,
+    InferenceResult, StreamCancelReason,
 };
 pub use chat::{
     AssistantMessage, CapsuleMarker, ChatCompletionChoice, ChatCompletionChunk,
@@ -83,9 +84,9 @@ pub use lifecycle::{
     InferenceBackendOperation, InferenceFailure, InferenceFrontendRoute, InferenceLifecycleContext,
     InferenceLifecycleEvent, InferenceLifecycleObserver, InferenceRejection,
     InferenceRequestMethod, InferenceTerminalResult, InferenceUsage, REQUEST_ID_HEADER, RequestId,
-    generate_request_id, parse_client_nonce, parse_request_id, parse_request_id_header,
-    parse_single_client_nonce, parse_single_request_id, request_id_from_headers_or_generate,
-    request_id_response_header,
+    STREAM_DELTA_USAGE_HEADER, generate_request_id, parse_client_nonce, parse_request_id,
+    parse_request_id_header, parse_single_client_nonce, parse_single_request_id,
+    request_id_from_headers_or_generate, request_id_response_header,
 };
 pub use models::{ModelId, ModelIdError, ModelMetadata, ModelObject, ModelTask, ModelsResponse};
 pub use receipts::{

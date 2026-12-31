@@ -61,7 +61,7 @@ impl StageOpenAiBackend {
         hook_runtime: Option<tokio::runtime::Handle>,
         cancellation: Option<&skippy_inference_api::CancellationToken>,
         ids: InferenceGenerationIds,
-        on_text_chunk: impl FnMut(&str) -> InferenceResult<()>,
+        on_text_chunk: impl FnMut(&str, usize) -> InferenceResult<()>,
     ) -> InferenceResult<GeneratedText> {
         let generation_timer = PhaseTimer::start();
         self.telemetry
@@ -143,9 +143,6 @@ impl StageOpenAiBackend {
         if cancellation.is_some_and(skippy_inference_api::CancellationToken::is_cancelled) {
             return Err(InferenceError::backend("request cancelled"));
         }
-        if cancellation.is_some_and(skippy_inference_api::CancellationToken::is_cancelled) {
-            return Err(InferenceError::backend("request cancelled"));
-        }
         self.report_text_admission(&ids, prompt_token_ids.len(), max_tokens, token_budget_stats);
         let _resident_capacity_reservation = match self.kv.as_ref() {
             Some(kv) => kv
@@ -208,6 +205,7 @@ impl StageOpenAiBackend {
         // Work on this thread from here on belongs to the generation span,
         // which `stage.openai_generation_summary` closes below.
         let _generation = self.enter_openai_summary(&generation_timer);
+        let stop_contract = collector.verify_stop_contract();
         let mut first_token_at = None;
         let push_token = |token: i32| {
             first_token_at.get_or_insert_with(Instant::now);
@@ -230,6 +228,7 @@ impl StageOpenAiBackend {
                 hook_runtime,
                 cancellation,
                 ids: &ids,
+                stop_contract,
             },
             speculating,
             &mut execution,
@@ -386,6 +385,7 @@ impl StageOpenAiBackend {
                 prefill_reply_credit_limit,
                 lane_pool,
                 prediction_returns,
+                upstream_return_target,
             } => {
                 let LocalGeneration {
                     prompt_token_ids,
@@ -397,6 +397,7 @@ impl StageOpenAiBackend {
                     hook_runtime,
                     cancellation,
                     ids,
+                    stop_contract,
                     ..
                 } = request;
                 // A split DFlash target drafts on its final stage, whose drafts
@@ -408,6 +409,7 @@ impl StageOpenAiBackend {
                 self.generate_embedded_stage_zero_tokens(
                     EmbeddedStageZeroGeneration {
                         execution,
+                        stop_contract,
                         config: &config,
                         prefill_chunk_policy: &prefill_chunk_policy,
                         activation_width,
@@ -419,6 +421,7 @@ impl StageOpenAiBackend {
                             .map(|hub| hub.register(ids.request_id, ids.session_id))
                             .transpose()
                             .map_err(openai_backend_error)?,
+                        upstream_return_target,
                         // Stood down with the proposers. Clearing `ngram` and
                         // `extension` while still handing over a draft runner
                         // leaves the classic serial draft loop able to propose,

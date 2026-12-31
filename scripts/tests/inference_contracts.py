@@ -395,6 +395,22 @@ class ReleaseAdmissionTests(unittest.TestCase):
         planner.assert_called_once_with("release", self.candidate)
         output.assert_called_once_with(source=self.candidate, profile="release")
 
+    def test_push_admission_uses_pr_profile_and_requires_main(self):
+        admit = self.admission["admit"]
+        planner, output = Mock(), Mock()
+        with patch.dict(os.environ, {"GITHUB_EVENT_NAME": "push", "GITHUB_REF": "refs/heads/main",
+                                     "GITHUB_SHA": self.base, "GITHUB_EVENT_PATH": "event.json",
+                                     "QUALIFICATION_PROFILE": "release"}), \
+                patch.dict(admit.__globals__, read_json=Mock(return_value={}), plan=planner, output=output):
+            admit()
+        planner.assert_called_once_with("pr", self.base)
+        output.assert_called_once_with(source=self.base, profile="pr")
+        with patch.dict(os.environ, {"GITHUB_EVENT_NAME": "push", "GITHUB_REF": "refs/heads/feature",
+                                     "GITHUB_SHA": self.base, "GITHUB_EVENT_PATH": "event.json"}), \
+                patch.dict(admit.__globals__, read_json=Mock(return_value={}), plan=Mock(), output=Mock()):
+            with self.assertRaisesRegex(ValueError, "refs/heads/main"):
+                admit()
+
 
 class MetalAdmissionTests(unittest.TestCase):
     def test_available_memory_is_bounded_by_vm_stats_and_metal_budget(self):

@@ -141,6 +141,7 @@ impl InferenceOptions {
         EmbeddedOpenAiArgs {
             bind_addr,
             config,
+            topology: None,
             runtime,
             model_id: self.model_id,
             default_max_tokens: self.default_max_tokens,
@@ -190,7 +191,7 @@ impl InferenceOptions {
 }
 
 mod lifecycle;
-pub use lifecycle::{LoadedModelBackend, ModelLoadRequest, ServedModel};
+pub use lifecycle::{LoadedModelBackend, ModelLoadRequest, ServedModel, StageRuntimeLoad};
 mod model_open;
 pub use model_open::{
     ModelLoadOutcome, ModelOpenContradiction, ModelOpenEmitter, ModelOpenEvent, ModelOpenEventKind,

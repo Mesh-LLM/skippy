@@ -1,0 +1,119 @@
+From de704d2599c402548c250a4c1d871a1f72d4bd93 Mon Sep 17 00:00:00 2001
+From: Skippy CI <ci@skippy.local>
+Date: Thu, 31 Dec 2026 12:46:58 +1100
+Subject: [PATCH] skippy: refresh contested checkpoint slot claims
+
+---
+ src/skippy/checkpoint_pool.h         | 48 +++++++++++++++++++---------
+ src/skippy/tests/checkpoint_pool.cpp |  8 +++++
+ 2 files changed, 41 insertions(+), 15 deletions(-)
+
+diff --git a/src/skippy/checkpoint_pool.h b/src/skippy/checkpoint_pool.h
+index f7a5d33c97335a4245e644152b11bca9f25fbd65..98effd0485983f1889bf0d8e1b51c7ba3a5c870d 100644
+--- a/src/skippy/checkpoint_pool.h
++++ b/src/skippy/checkpoint_pool.h
+@@ -54,7 +54,7 @@ constexpr std::array<size_t, sizeof...(index)> skippy_index_array(std::index_seq
+ // Buffers of dropped checkpoints, for later saves to take before allocating.
+ // Buffers come back only from checkpoints and reserve(), so the pool and the
+ // checkpoints together never hold more than the most checkpoints held at once
+-// or the reserved count. take() and give_back() are lock-free and wait-free;
++// or the reserved count. take() and give_back() use lock-free slot claims;
+ // reserve() and assigning a pool must not overlap other calls.
+ class skippy_checkpoint_pool {
+ public:
+@@ -114,13 +114,13 @@ public:
+         slots->reserved.store(true, std::memory_order_release);
+     }
+ private:
++    friend int skippy_test_checkpoint_pool();
+     static constexpr size_t slot_count = LLAMA_MAX_SEQ;
+     static constexpr size_t word_bits = 64;
+     static constexpr size_t word_count = slot_count / word_bits;
+     static_assert(slot_count % word_bits == 0);
+     static_assert(std::atomic<uint64_t>::is_always_lock_free);
+ 
+-    static constexpr auto bit_indices = skippy_index_array(std::make_index_sequence<word_bits>{});
+     static constexpr auto word_indices = skippy_index_array(std::make_index_sequence<word_count>{});
+ 
+     // A slot whose buffer only its holder may touch, until publish() hands it on.
+@@ -141,22 +141,24 @@ private:
+     class slot_mask {
+     public:
+         std::optional<slot_claim> claim() {
+-            std::optional<slot_claim> claimed;
+-            std::find_if(word_indices.begin(), word_indices.end(), [&](size_t w) {
+-                auto & word = words[w];
+-                const uint64_t seen = word.load(std::memory_order_relaxed);
+-                const auto won = std::find_if(bit_indices.begin(), bit_indices.end(), [&](size_t b) {
+-                    const uint64_t bit = uint64_t{1} << b;
+-                    return (seen & bit) != 0 && (word.fetch_and(~bit, std::memory_order_acquire) & bit) != 0;
+-                });
+-                if (won == bit_indices.end()) { return false; }
+-                claimed.emplace(slot_claim(w * word_bits + *won));
+-                return true;
+-            });
+-            return claimed;
++            // A publication behind the scan can move the last available slot
++            // to an earlier word. Only report empty after a stable scan.
++            for (;;) {
++                const auto before = publications.load(std::memory_order_acquire);
++                for (size_t w : word_indices) {
++                    auto & word = words[w];
++                    if (auto bit = claim_bit(word, word.load(std::memory_order_relaxed))) {
++                        return slot_claim(w * word_bits + *bit);
++                    }
++                }
++                if (before == publications.load(std::memory_order_acquire)) {
++                    return std::nullopt;
++                }
++            }
+         }
+         void publish(slot_claim claim) {
+             words[claim.slot / word_bits].fetch_or(uint64_t{1} << claim.slot % word_bits, std::memory_order_release);
++            publications.fetch_add(1, std::memory_order_release);
+         }
+         size_t count() const {
+             return std::accumulate(words.begin(), words.end(), size_t{0}, [](size_t n, const std::atomic<uint64_t> & word) {
+@@ -172,7 +174,23 @@ private:
+             });
+         }
+     private:
++        friend int skippy_test_checkpoint_pool();
++
++        // A failed exchange replaces seen with the current mask, including
++        // slots published since the first load. Never skip those new bits.
++        static std::optional<size_t> claim_bit(std::atomic<uint64_t> & word, uint64_t seen) {
++            while (seen != 0) {
++                const uint64_t remaining = seen & (seen - 1);
++                if (word.compare_exchange_strong(seen, remaining, std::memory_order_acquire,
++                                                 std::memory_order_relaxed)) {
++                    return std::bitset<word_bits>((seen ^ remaining) - 1).count();
++                }
++            }
++            return std::nullopt;
++        }
++
+         std::array<std::atomic<uint64_t>, word_count> words{};
++        std::atomic<uint64_t> publications{0};
+     };
+ 
+     struct slot_table {
+diff --git a/src/skippy/tests/checkpoint_pool.cpp b/src/skippy/tests/checkpoint_pool.cpp
+index 96e9fdf61ee8c47940fbfba885e6b07a79c731e0..5a37ddee7e293a92a0405909a998bafc69a3ce6c 100644
+--- a/src/skippy/tests/checkpoint_pool.cpp
++++ b/src/skippy/tests/checkpoint_pool.cpp
+@@ -97,6 +97,14 @@ int skippy_test_checkpoint_pool() {
+                 "fallback from skippy_checkpoint_buffer, its uses_new_fallback flag and this check\n");
+         return 1;
+     }
++    // A return sees slot 0 vacant. Another thread takes slot 1 and
++    // returns its buffer to slot 0 before the first thread can claim it.
++    std::atomic<uint64_t> vacant{1};
++    const auto observed = vacant.load();
++    vacant.store(2);
++    REQUIRE(skippy_checkpoint_pool::slot_mask::claim_bit(vacant, observed) == 1);
++    REQUIRE(vacant.load() == 0);
++
+     concurrent_take_and_give_back(4, 1);
+     concurrent_take_and_give_back(96, 16);
+     every_slot();

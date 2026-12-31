@@ -185,8 +185,9 @@ fn check_anchors(model: &dyn ClaimedModel, opening: &ValidatedOpening<'_>) -> Ch
 ///
 /// A turn with a reasoning budget has tokens its sampler forced. The
 /// check replays that sampler with the claimed model's tokenizer, so a
-/// forced token must be the forced one and every other token is judged
-/// as usual ([`reasoning_budget`]).
+/// forced token must be the forced one, a token the budget took out must
+/// not be sampled, and every other token is judged as usual
+/// ([`reasoning_budget`]).
 fn check_head(
     model: &dyn ClaimedModel,
     weights: &WeightFile,

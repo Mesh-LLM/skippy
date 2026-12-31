@@ -62,10 +62,13 @@ const HF_RETRY_MAX_ATTEMPTS_ENV: &str = "SKIPPY_HF_RETRY_MAX_ATTEMPTS";
 const HF_RETRY_BASE_DELAY_MS_ENV: &str = "SKIPPY_HF_RETRY_BASE_DELAY_MS";
 
 /// What [`HfModelRepository::files_to_fetch`] reports for one file.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FileToFetch {
     /// Size of the file at the revision.
     pub size: u64,
+    /// SHA-256 of the file's content. Known for LFS files only: the git object
+    /// id the Hub gives for any other file is not a hash of its content alone.
+    pub sha256: Option<String>,
     /// Bytes a download would still write to the cache.
     pub to_fetch: u64,
 }
@@ -358,11 +361,19 @@ impl HfModelRepository {
             };
             // The download stores an LFS file under its SHA-256, any other
             // file under its git object id.
-            let blob_id = lfs.and_then(|lfs| lfs.sha256).unwrap_or(oid);
+            let sha256 = lfs.and_then(|lfs| lfs.sha256);
+            let blob_id = sha256.clone().unwrap_or(oid);
             let to_fetch = model
                 .cached_bytes_to_fetch(revision, &path, &blob_id, size)
                 .with_context(|| format!("check the cache for {repo}@{revision}/{path}"))?;
-            files.insert(path, FileToFetch { size, to_fetch });
+            files.insert(
+                path,
+                FileToFetch {
+                    size,
+                    sha256: sha256.filter(|sha256| is_sha256(sha256)),
+                    to_fetch,
+                },
+            );
         }
         Ok(files)
     }
@@ -615,6 +626,10 @@ fn repo_parts(repo: &str) -> (&str, &str) {
     repo.split_once('/').unwrap_or(("", repo))
 }
 
+fn is_sha256(value: &str) -> bool {
+    value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
 fn env_usize(key: &str) -> Option<usize> {
     let value = std::env::var(key).ok()?;
     value.trim().parse().ok()
@@ -787,8 +802,57 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn files_to_fetch_reports_a_sha256_for_lfs_files_only() {
+        let sha256 = "ab".repeat(32);
+        let oid = "cd".repeat(20);
+        let endpoint = start_paths_info_server(format!(
+            r#"[
+                {{"type":"file","path":"model.gguf","size":10,"oid":"{oid}",
+                  "lfs":{{"oid":"{sha256}","size":10,"pointerSize":133}}}},
+                {{"type":"file","path":"odd.gguf","size":10,"oid":"{oid}",
+                  "lfs":{{"oid":"{oid}","size":10,"pointerSize":133}}}},
+                {{"type":"file","path":"config.json","size":2,"oid":"{oid}"}}
+            ]"#
+        ));
+        let cache_dir = tempfile::tempdir().unwrap();
+        let repo = HfModelRepository::builder()
+            .endpoint(endpoint)
+            .cache_dir(cache_dir.path())
+            .build()
+            .unwrap();
+
+        let files = repo
+            .files_to_fetch("owner/repo", TEST_COMMIT, vec!["model.gguf".into()])
+            .await
+            .unwrap();
+
+        assert_eq!(files.len(), 3);
+        assert_eq!(files["model.gguf"].sha256, Some(sha256));
+        assert_eq!(files["odd.gguf"].sha256, None);
+        assert_eq!(files["config.json"].sha256, None);
+    }
+
     const TEST_COMMIT: &str = "0123456789012345678901234567890123456789";
     const TEST_ETAG: &str = "etag-http";
+
+    fn start_paths_info_server(body: String) -> String {
+        use std::io::{Read, Write};
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let _ = stream.read(&mut [0; 4096]);
+            let response = response_bytes_with_headers(
+                "200 OK",
+                &[("Content-Type", "application/json")],
+                body.as_bytes(),
+            );
+            let _ = stream.write_all(&response);
+        });
+        format!("http://{addr}")
+    }
 
     fn start_http_resume_server(body: Arc<Vec<u8>>, ranges: Arc<Mutex<Vec<String>>>) -> String {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();

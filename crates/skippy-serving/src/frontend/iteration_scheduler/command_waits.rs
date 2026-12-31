@@ -15,6 +15,37 @@ use skippy_protocol::WaitSessions;
 /// copy as soon as the probe answers.
 const CAPTURE_STEP_WAIT: Duration = Duration::from_millis(25);
 
+/// `recv_timeout` for a window of a few milliseconds.
+///
+/// Windows ends a timed wait at a tick of its system timer, 15.6 ms apart, so
+/// a 2 ms window would hold every batch for up to a whole tick. A sleep uses a
+/// precise timer there, so the window is made of short ones instead.
+pub(super) fn recv_within<T>(
+    receiver: &std_mpsc::Receiver<T>,
+    window: Duration,
+) -> Result<T, std_mpsc::RecvTimeoutError> {
+    const SYSTEM_TIMER_TICK: Duration = Duration::from_millis(16);
+    const STEP: Duration = Duration::from_micros(250);
+    if cfg!(not(windows)) || window >= SYSTEM_TIMER_TICK {
+        return receiver.recv_timeout(window);
+    }
+    let started = Instant::now();
+    loop {
+        match receiver.try_recv() {
+            Ok(message) => return Ok(message),
+            Err(std_mpsc::TryRecvError::Disconnected) => {
+                return Err(std_mpsc::RecvTimeoutError::Disconnected);
+            }
+            Err(std_mpsc::TryRecvError::Empty) => {}
+        }
+        let remaining = window.saturating_sub(started.elapsed());
+        if remaining.is_zero() {
+            return Err(std_mpsc::RecvTimeoutError::Timeout);
+        }
+        thread::sleep(remaining.min(STEP));
+    }
+}
+
 /// One capture step under the runtime lock: through the step policy when one
 /// plans steps, as before otherwise. `Some(bytes)` says a step ran and what
 /// it copied; `None` says nothing ran — the policy held the step, or no
@@ -24,9 +55,10 @@ pub(super) fn step_prefix_capture(
     runtime: &mut RuntimeState,
     queue: &VecDeque<DirectIteration>,
     limits: BatchLimits,
+    engine: skippy_scheduler::step_plan::EngineFacts,
 ) -> Option<CaptureStepOutcome> {
     match planner {
-        Some(planner) => planner.run_capture_step(runtime, queue, limits),
+        Some(planner) => planner.run_capture_step_with_engine(runtime, queue, limits, engine),
         None => runtime.run_prefix_capture_step(),
     }
 }
@@ -38,6 +70,30 @@ pub(super) struct CoalesceWork {
 }
 
 impl SchedulerWorker {
+    pub(super) fn capture_engine_facts(
+        &self,
+        runtime: &RuntimeState,
+    ) -> skippy_scheduler::step_plan::EngineFacts {
+        let has_waiting_verify = !self.verifications.is_empty();
+        let off_primary_cycling =
+            has_waiting_verify || self.direct_sessions.off_primary_speculating() > 0;
+        let next_verify_wave_eta = if has_waiting_verify {
+            Some(Duration::ZERO)
+        } else if off_primary_cycling {
+            self.direct_sessions
+                .off_primary_queue_eta()
+                .or_else(|| runtime.dflash_off_primary_queue_eta())
+                .and_then(|eta| eta.earliest_remaining.or(eta.ewma_service_time))
+        } else {
+            None
+        };
+        skippy_scheduler::step_plan::EngineFacts {
+            prefix_hit_ratio: None,
+            off_primary_cycling,
+            next_verify_wave_eta,
+        }
+    }
+
     /// Give already-queued requests priority over the next checkpoint copy:
     /// a command is handled first, and a queued prompt runs before a capture
     /// step, as the step policy would hold a background capture for it anyway.
@@ -54,34 +110,39 @@ impl SchedulerWorker {
         if !runtime.has_prefix_capture_work() {
             return true;
         }
-        match self.commands.try_recv() {
-            Ok(SchedulerCommand::Shutdown) | Err(std_mpsc::TryRecvError::Disconnected) => {
-                drop(runtime);
-                self.begin_shutdown();
-                self.fail_all(InferenceError::backend("iteration scheduler stopped"));
-                false
-            }
-            Ok(command) => {
-                drop(runtime);
-                self.handle_command(command);
-                true
-            }
-            Err(std_mpsc::TryRecvError::Empty) => {
-                if self
-                    .direct_iterations
-                    .iter()
-                    .any(|request| matches!(request.work, IterationWork::Prompt(_)))
-                {
+        loop {
+            match self.commands.try_recv() {
+                Ok(SchedulerCommand::OffPrimaryPeerExited) => continue,
+                Ok(SchedulerCommand::Shutdown) | Err(std_mpsc::TryRecvError::Disconnected) => {
+                    drop(runtime);
+                    self.shutdown_and_fail_all();
+                    return false;
+                }
+                Ok(command) => {
+                    drop(runtime);
+                    self.handle_command(command);
                     return true;
                 }
-                let limits = self.batch_limits();
-                let _ = step_prefix_capture(
-                    self.step_planner.as_mut(),
-                    &mut runtime,
-                    &self.direct_iterations,
-                    limits,
-                );
-                true
+                Err(std_mpsc::TryRecvError::Empty) => {
+                    if self
+                        .direct_iterations
+                        .iter()
+                        .any(|request| matches!(request.work, IterationWork::Prompt(_)))
+                    {
+                        return true;
+                    }
+                    let limits = self.batch_limits();
+                    let engine = self.capture_engine_facts(&runtime);
+                    let _turn = self.local_execution.turn();
+                    let _ = step_prefix_capture(
+                        self.step_planner.as_mut(),
+                        &mut runtime,
+                        &self.direct_iterations,
+                        limits,
+                        engine,
+                    );
+                    return true;
+                }
             }
         }
     }
@@ -89,11 +150,14 @@ impl SchedulerWorker {
     fn advance_prefix_capture(&mut self) -> Option<CaptureStepOutcome> {
         let mut runtime = try_lock_runtime(&self.runtime)?;
         let limits = self.batch_limits();
+        let engine = self.capture_engine_facts(&runtime);
+        let _turn = self.local_execution.turn();
         step_prefix_capture(
             self.step_planner.as_mut(),
             &mut runtime,
             &self.direct_iterations,
             limits,
+            engine,
         )
     }
 
@@ -106,8 +170,9 @@ impl SchedulerWorker {
     pub(super) fn wait_idle(&mut self) -> bool {
         loop {
             match self.commands.try_recv() {
+                Ok(SchedulerCommand::OffPrimaryPeerExited) => continue,
                 Ok(SchedulerCommand::Shutdown) | Err(std_mpsc::TryRecvError::Disconnected) => {
-                    self.begin_shutdown();
+                    self.shutdown_and_fail_all();
                     return false;
                 }
                 Ok(command) => {
@@ -141,7 +206,7 @@ impl SchedulerWorker {
         span.end();
         match command {
             Ok(SchedulerCommand::Shutdown) | Err(_) => {
-                self.begin_shutdown();
+                self.shutdown_and_fail_all();
                 false
             }
             Ok(command) => {
@@ -159,12 +224,11 @@ impl SchedulerWorker {
         timeout: Duration,
     ) -> bool {
         let span = ActiveSpan::start(self.telemetry.as_ref(), name, SpanLevel::Debug);
-        let command = self.commands.recv_timeout(timeout);
+        let command = recv_within(&self.commands, timeout);
         span.end();
         match command {
-            Ok(SchedulerCommand::Shutdown) => {
-                self.begin_shutdown();
-                self.fail_all(InferenceError::backend("iteration scheduler stopped"));
+            Ok(SchedulerCommand::Shutdown) | Err(std_mpsc::RecvTimeoutError::Disconnected) => {
+                self.shutdown_and_fail_all();
                 false
             }
             Ok(command) => {
@@ -172,10 +236,6 @@ impl SchedulerWorker {
                 true
             }
             Err(std_mpsc::RecvTimeoutError::Timeout) => true,
-            Err(std_mpsc::RecvTimeoutError::Disconnected) => {
-                self.begin_shutdown();
-                false
-            }
         }
     }
 
@@ -192,7 +252,7 @@ impl SchedulerWorker {
         self.coalesce_direct_iterations_with(
             |commands, timeout| {
                 let wait_started = Instant::now();
-                let received = commands.recv_timeout(timeout);
+                let received = recv_within(commands, timeout);
                 (received, wait_started.elapsed())
             },
             |worker, command| {
@@ -250,16 +310,20 @@ impl SchedulerWorker {
         let mut excluded_inline_work = false;
         let mut timed_out = false;
         let mut running = true;
-        while running && self.direct_iterations.len() < target {
+        while running
+            && !self.direct_iterations.is_empty()
+            && self.drafts.is_empty()
+            && self.verifications.is_empty()
+            && self.direct_iterations.len() < target
+        {
             if remaining.is_zero() {
                 timed_out = true;
                 break;
             }
             let (received, wait_elapsed) = recv_timeout(&self.commands, remaining);
             match received {
-                Ok(SchedulerCommand::Shutdown) => {
-                    self.begin_shutdown();
-                    self.fail_all(InferenceError::backend("iteration scheduler stopped"));
+                Ok(SchedulerCommand::Shutdown) | Err(std_mpsc::RecvTimeoutError::Disconnected) => {
+                    self.shutdown_and_fail_all();
                     running = false;
                 }
                 Ok(command) => {
@@ -275,10 +339,6 @@ impl SchedulerWorker {
                     remaining = remaining.saturating_sub(charged);
                 }
                 Err(std_mpsc::RecvTimeoutError::Timeout) => timed_out = true,
-                Err(std_mpsc::RecvTimeoutError::Disconnected) => {
-                    self.begin_shutdown();
-                    running = false;
-                }
             }
             if timed_out {
                 break;
@@ -355,9 +415,51 @@ impl SchedulerWorker {
     /// The configured pause between iterations, open to commands; false once
     /// the worker should stop.
     pub(super) fn wait_iteration_interval(&mut self) -> bool {
-        if self.iteration_interval.is_zero() {
+        if self.iteration_interval.is_zero()
+            || !self.drafts.is_empty()
+            || !self.verifications.is_empty()
+            || !self.deferred_commands.is_empty()
+        {
             return true;
         }
         self.wait_for_scheduler_command("stage.scheduler_interval", self.iteration_interval)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The median of several tries, so one late wake on a busy machine doesn't
+    /// decide the test.
+    #[test]
+    fn a_short_window_ends_before_the_next_system_timer_tick() {
+        let (_sender, receiver) = std_mpsc::channel::<()>();
+        let window = Duration::from_millis(2);
+        let mut waits: Vec<Duration> = (0..21)
+            .map(|_| {
+                let started = Instant::now();
+                assert_eq!(
+                    recv_within(&receiver, window),
+                    Err(std_mpsc::RecvTimeoutError::Timeout)
+                );
+                started.elapsed()
+            })
+            .collect();
+        waits.sort();
+        assert!(waits[0] >= window);
+        assert!(waits[10] < Duration::from_millis(8), "waits: {waits:?}");
+    }
+
+    #[test]
+    fn a_short_window_reports_a_message_and_a_closed_channel() {
+        let (sender, receiver) = std_mpsc::channel();
+        sender.send(7).unwrap();
+        assert_eq!(recv_within(&receiver, Duration::from_millis(2)), Ok(7));
+        drop(sender);
+        assert_eq!(
+            recv_within(&receiver, Duration::from_millis(2)),
+            Err(std_mpsc::RecvTimeoutError::Disconnected)
+        );
     }
 }

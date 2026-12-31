@@ -10,7 +10,7 @@ use crate::binary_transport::binary_kv::{
     accumulate_shared_prefill_tokens, maybe_prefix_cache_control, maybe_record_binary_full_prefill,
     prepare_prefix_cache_control, take_shared_prefill_tokens,
 };
-use crate::binary_transport::direct_return::PredictionReturnSinks;
+use crate::binary_transport::direct_return::SessionReturnChannels;
 use crate::binary_transport::peer_sampling::runtime_sampling_config;
 use crate::binary_transport::restore_prefill_decode::handle_binary_restore_prefill_decode_control;
 use crate::binary_transport::stage_execution::{
@@ -27,7 +27,6 @@ use skippy_protocol::binary::{
     send_reply_ack_with_stats,
 };
 use skippy_protocol::{StageConfig, StageTopology};
-use std::collections::BTreeMap;
 use std::net::TcpStream;
 use std::sync::Arc;
 use std::time::Instant;
@@ -49,8 +48,7 @@ pub(super) fn handle_stop(
     request_summary: &mut BinaryRequestSummary,
     async_forwarder: Option<&mut AsyncForwarder>,
     session_tracker: &mut ConnectionSessionTracker,
-    prediction_return_streams: &mut BTreeMap<(u64, u64), TcpStream>,
-    prediction_return_sinks: &PredictionReturnSinks,
+    return_channels: &mut SessionReturnChannels<'_>,
 ) -> Result<()> {
     if pending_prefill_replies != 0 {
         bail!("cannot stop with {pending_prefill_replies} deferred prefill replies");
@@ -110,7 +108,7 @@ pub(super) fn handle_stop(
         .map_err(|error| anyhow::anyhow!(format!("{error:#}")))
         .context("reset binary stage session");
     drop(release);
-    session_tracker.stopped(session_key);
+    session_tracker.finish_stopped(session_key, return_channels);
     // Prefix-cache exports the session owes run after the stop is ACKed.
     let _ = iteration_scheduler.execute_runtime_detached(
         "binary-session-end-exports",
@@ -161,8 +159,6 @@ pub(super) fn handle_stop(
         reset_start_unix_nanos,
         reset_end_unix_nanos,
     );
-    prediction_return_streams.remove(&(message.request_id, message.session_id));
-    prediction_return_sinks.remove(message.request_id, message.session_id);
     send_reply_ack_with_stats(upstream, stop_stats).context("send stop ACK")
 }
 
@@ -269,8 +265,7 @@ pub(super) fn handle_generation_control(
     pending_prefill_replies: &mut usize,
     pending_reply_stats: &mut StageReplyStats,
     async_forwarder: Option<&mut AsyncForwarder>,
-    prediction_return_sinks: &PredictionReturnSinks,
-    prediction_return_streams: &mut BTreeMap<(u64, u64), TcpStream>,
+    return_channels: &mut SessionReturnChannels<'_>,
 ) -> Result<()> {
     let mut generation_stats = std::mem::take(pending_reply_stats);
     if let Some(forwarder) = async_forwarder {
@@ -314,15 +309,16 @@ pub(super) fn handle_generation_control(
                 .map_err(|error| anyhow::anyhow!(format!("{error:#}")))
                 .context("configure binary stage generation")?;
         }
-        configure_prediction_return_stream(
-            config,
-            topology,
-            message.request_id,
-            message.session_id,
-            downstream_connect_timeout_secs,
-            prediction_return_sinks,
-            prediction_return_streams,
-        );
+        if let Some(prediction_return_sinks) = return_channels.pending_sinks() {
+            configure_prediction_return_stream(
+                config,
+                topology,
+                message,
+                downstream_connect_timeout_secs,
+                prediction_return_sinks,
+                return_channels,
+            );
+        }
     }
     send_reply_ack_with_stats(upstream, generation_stats).context("generation config ack")
 }
@@ -347,8 +343,7 @@ pub(super) fn handle_prefix_cache_control(
     pending_prefill_replies: &mut usize,
     pending_reply_stats: &mut StageReplyStats,
     async_forwarder: Option<&mut AsyncForwarder>,
-    prediction_return_sinks: &PredictionReturnSinks,
-    prediction_return_streams: &mut BTreeMap<(u64, u64), TcpStream>,
+    return_channels: &mut SessionReturnChannels<'_>,
 ) -> Result<()> {
     let control_started = Instant::now();
     let mut control_stats = std::mem::take(pending_reply_stats);
@@ -379,8 +374,7 @@ pub(super) fn handle_prefix_cache_control(
             activation_width,
             control_started,
             control_stats,
-            prediction_return_sinks,
-            prediction_return_streams,
+            return_channels,
             downstream_connect_timeout_secs,
             native_mtp_enabled,
         )
@@ -395,11 +389,11 @@ pub(super) fn handle_prefix_cache_control(
     let scheduler_message = message.clone();
     let scheduler_token_ids = token_ids.clone();
     let local = iteration_scheduler
-        .execute_runtime("binary-prefix-control", move |runtime| {
+        .execute_global_mutation("binary-prefix-control", move |runtime| {
             Ok(maybe_prefix_cache_control(
                 &scheduler_config,
                 runtime,
-                prepared.as_ref(),
+                prepared,
                 &scheduler_telemetry,
                 &scheduler_session_key,
                 &scheduler_message,

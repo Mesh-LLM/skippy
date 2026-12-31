@@ -4,6 +4,7 @@ import os
 import importlib.util
 import json
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -13,7 +14,7 @@ from unittest.mock import patch
 
 from lib.ci_artifacts import read_json
 from lib.upgrade_source import git
-from lib.upgrade_repair import repair
+from lib.upgrade_repair import repair, repair_argv
 from lib.upgrade_preimages import seed_patch_preimages
 from lib.upgrade_replay import normalize_core, verify_replay
 
@@ -22,6 +23,71 @@ SHA = "a" * 40
 
 
 class Repair(unittest.TestCase):
+    def test_repair_keeps_explicit_turn_limits_and_other_agents(self):
+        for argv in (["goose", "run", "--max-turns", "20", "--text"],
+                     ["goose", "run", "--max-turns=20", "--text"],
+                     ["other-agent", "run", "--text"]):
+            with self.subTest(argv=argv), patch.dict(os.environ, SKIPPY_UPGRADE_REPAIR_COMMAND=json.dumps(argv)):
+                self.assertEqual(repair_argv(), argv)
+
+    def test_gateway_retries_resume_only_the_named_session(self):
+        for status, attempts in ((500, 2), (503, 3), (403, 1), (None, 1)):
+            with self.subTest(status=status), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                self.checkout(root)
+                session = {"name": "upgrade-test", "started": False}
+                error = (
+                    f"Error: Ran into this error: Server error: Server error ({status} Internal Server Error) "
+                    "at https://pilot.jianyang.cloud/v1/gateway/providers/llama-upgrade/v1/chat/completions: "
+                    "unexpected error.\n\nPlease retry if you think this is a transient or recoverable error."
+                )
+                if status is None:
+                    error = "tool output: HTTP 500"
+                calls = []
+
+                def agent(argv, *, stdout, **kwargs):
+                    calls.append(argv)
+                    if status == 500 and len(calls) == 2:
+                        (root / "llama_cpp/patches").mkdir()
+                        (root / "llama_cpp/patches/0001-fix.patch").write_text("repair fixture")
+                        return
+                    os.write(stdout, error.encode())
+                    raise subprocess.CalledProcessError(1, argv)
+
+                with patch.dict(os.environ, {
+                    "GOOSE_PROVIDER": "custom_llama-upgrade", "GOOSE_THINKING_EFFORT": "",
+                    "SKIPPY_UPGRADE_REPAIR_COMMAND": '["goose","run","--text"]',
+                }), patch("lib.upgrade_repair.command", side_effect=agent), \
+                        patch("lib.upgrade_repair.time.sleep") as sleep:
+                    if status == 500:
+                        repair(root, root, session=session)
+                    else:
+                        failure = RuntimeError if status == 503 else subprocess.CalledProcessError
+                        with self.assertRaises(failure):
+                            repair(root, root, session=session)
+                    self.assertEqual(len(calls), attempts)
+                    self.assertEqual(sleep.call_count, attempts - 1)
+                    self.assertNotIn("--resume", calls[0])
+                    for argv in calls[1:]:
+                        self.assertEqual(argv.count("--resume"), 1)
+                        self.assertEqual(argv[argv.index("--name") + 1], session["name"])
+                        self.assertEqual(argv[-1], calls[0][-1])
+
+    def test_gateway_retry_respects_remaining_budget(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.checkout(root)
+            with patch.dict(os.environ, {
+                "GOOSE_PROVIDER": "custom_llama-upgrade", "GOOSE_THINKING_EFFORT": "",
+                "SKIPPY_UPGRADE_REPAIR_COMMAND": '["goose","run","--text"]',
+            }), patch("lib.upgrade_repair._run_goose", return_value=False) as run, \
+                    patch("lib.upgrade_repair.time.sleep") as sleep:
+                with self.assertRaises(TimeoutError):
+                    repair(root, root, session={"name": "upgrade-test", "started": True}, timeout=4)
+                run.assert_called_once()
+                self.assertIn("--resume", run.call_args.args[0])
+                sleep.assert_not_called()
+
     def test_repair_inherits_job_configuration(self):
         with tempfile.TemporaryDirectory() as tmp:
             sandbox = Path(tmp)
@@ -323,6 +389,51 @@ class PatchPreimages(unittest.TestCase):
             with patch("lib.upgrade_preimages.command") as command:
                 seed_patch_preimages(checkout, SHA, checkout / "llama_cpp/patches")
             command.assert_not_called()
+
+
+class PatchQueueApplication(unittest.TestCase):
+    def test_long_queue_stays_under_the_command_line_limit(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sandbox = Path(tmp)
+            upstream = sandbox / "upstream"
+            upstream.mkdir()
+            git(upstream, "init", "--initial-branch=main")
+            lines = [f"line {index}\n" for index in range(80)]
+            (upstream / "native.cpp").write_text("".join(lines))
+            base = PatchPreimages.commit(self, upstream, "upstream base")
+            patches = sandbox / "patches"
+            patches.mkdir()
+            for index in range(70):
+                lines[index] = f"patch {index}\n"
+                (upstream / "native.cpp").write_text("".join(lines))
+                patched = PatchPreimages.commit(self, upstream, f"patch {index}")
+                (patches / f"{index + 1:04d}-fixture.patch").write_text(
+                    git(upstream, "format-patch", "-1", patched, "--stdout") + "\n")
+            pin = sandbox / "upstream.txt"
+            pin.write_text(base + "\n")
+            # Stand-in for Windows, which refuses a command line longer than
+            # 32,767 characters: refuse an `am` with more than 40 mails, above
+            # the script's batch of 32 and below this 70-patch queue.
+            fake = sandbox / "bin"
+            fake.mkdir()
+            (fake / "git").write_text(
+                "#!/usr/bin/env bash\n"
+                "mails=0\n"
+                "for arg; do [[ $arg == *.patch ]] && mails=$((mails + 1)); done\n"
+                "if (( mails > 40 )); then echo 'git: Argument list too long' >&2; exit 126; fi\n"
+                f"exec {shlex.quote(shutil.which('git'))} \"$@\"\n")
+            (fake / "git").chmod(0o755)
+            native = sandbox / "native"
+            environment = {
+                **os.environ, "PATH": f"{fake}{os.pathsep}{os.environ['PATH']}",
+                "LLAMA_UPSTREAM_URL": str(upstream), "LLAMA_WORKDIR": str(native),
+                "LLAMA_PIN_FILE": str(pin), "LLAMA_PATCH_DIR": str(patches),
+                "LLAMA_GIT_MAX_ATTEMPTS": "1",
+            }
+            subprocess.run(["bash", str(ROOT / "scripts/prepare-llama.sh"), "pinned"],
+                           env=environment, check=True, capture_output=True, text=True)
+            self.assertEqual((native / "native.cpp").read_text(), "".join(lines))
+            self.assertEqual(git(native, "rev-list", "--count", f"{base}..HEAD"), "70")
 
 
 if __name__ == "__main__":

@@ -1,4 +1,4 @@
-use std::{collections::BTreeMap, net::TcpStream, sync::Arc, time::Instant};
+use std::{net::TcpStream, sync::Arc, time::Instant};
 
 use anyhow::{Context, Result, bail};
 use serde_json::json;
@@ -17,7 +17,7 @@ use crate::{
 
 use super::{
     BinaryStageExecutionOptions, WireCondition, direct_return, forwarding,
-    forwarding::forwarded_stage_message_timed, wire::write_stage_message_conditioned,
+    forwarding::forwarded_stage_message_view_timed, wire::write_stage_message_view_conditioned,
 };
 use super::{
     binary_kv::{
@@ -25,7 +25,7 @@ use super::{
         maybe_record_binary_full_prefill, prepare_prefix_cache_control,
     },
     binary_messaging::reply::configure_prediction_return_stream,
-    direct_return::PredictionReturnSinks,
+    direct_return::{PredictionReturnKey, SessionReturnChannels},
     kv_eviction::{
         BinaryProactiveEviction, BinaryProactiveEvictionPlan,
         evict_binary_resident_prefix_for_decode,
@@ -72,21 +72,19 @@ pub(super) fn handle_binary_restore_prefill_decode_control(
     activation_width: i32,
     control_started: Instant,
     mut control_stats: StageReplyStats,
-    prediction_return_sinks: &PredictionReturnSinks,
-    prediction_return_streams: &mut BTreeMap<(u64, u64), TcpStream>,
+    return_channels: &mut SessionReturnChannels<'_>,
     downstream_connect_timeout_secs: u64,
     native_mtp_enabled: bool,
 ) -> Result<()> {
     let has_downstream = downstream.is_some();
-    if !has_downstream {
+    if !has_downstream && let Some(prediction_return_sinks) = return_channels.pending_sinks() {
         configure_prediction_return_stream(
             config,
             topology,
-            message.request_id,
-            message.session_id,
+            &message,
             downstream_connect_timeout_secs,
             prediction_return_sinks,
-            prediction_return_streams,
+            return_channels,
         );
     }
 
@@ -98,11 +96,11 @@ pub(super) fn handle_binary_restore_prefill_decode_control(
     let lookup_message = message.clone();
     let lookup_tokens = prefix_tokens.to_vec();
     let local = iteration_scheduler
-        .execute_runtime("binary-restore-prefix", move |runtime| {
+        .execute_global_mutation("binary-restore-prefix", move |runtime| {
             Ok(maybe_prefix_cache_control(
                 &lookup_config,
                 runtime,
-                prepared.as_ref(),
+                prepared,
                 &lookup_telemetry,
                 &lookup_session_id,
                 &lookup_message,
@@ -127,7 +125,7 @@ pub(super) fn handle_binary_restore_prefill_decode_control(
             topology,
             &message,
             downstream_connect_timeout_secs,
-            prediction_return_streams,
+            return_channels,
             StageReply {
                 kind: WireReplyKind::Ack,
                 predicted: 0,
@@ -154,7 +152,7 @@ pub(super) fn handle_binary_restore_prefill_decode_control(
     let scheduler_kv = kv.cloned();
     let sample = route == RestorePrefillDecodeRoute::DirectHit;
     let outcome = iteration_scheduler
-        .execute_runtime_timed("binary-restore-prefill-decode", move |runtime| {
+        .execute_global_mutation_timed("binary-restore-prefill-decode", move |runtime| {
             let output_capacity = stage_output_activation_capacity(
                 has_downstream,
                 scheduler_decode_message.token_count,
@@ -212,11 +210,12 @@ pub(super) fn handle_binary_restore_prefill_decode_control(
 
     if route == RestorePrefillDecodeRoute::ForwardHit {
         let downstream = downstream.expect("forward route requires downstream stage");
-        let forwarded = forwarded_stage_message_timed(config, &message, &output, activation_width)
-            .context("forward restore-decode activation")?;
-        write_stage_message_conditioned(
+        let forwarded =
+            forwarded_stage_message_view_timed(config, &message, &output, activation_width)
+                .context("forward restore-decode activation")?;
+        write_stage_message_view_conditioned(
             &mut *downstream,
-            &forwarded.message,
+            &forwarded.as_write_view(),
             downstream_wire_condition,
         )
         .context("forward restore-decode downstream")?;
@@ -267,7 +266,7 @@ pub(super) fn handle_binary_restore_prefill_decode_control(
         topology,
         &message,
         downstream_connect_timeout_secs,
-        prediction_return_streams,
+        return_channels,
         StageReply {
             kind: WireReplyKind::PredictedToken,
             predicted: predicted_token,
@@ -318,7 +317,7 @@ struct RestoreDecodeTiming<'a> {
     runtime_lock_wait_ms: f64,
     runtime_lock_hold_ms: f64,
     proactive_eviction: &'a BinaryProactiveEviction,
-    forwarded: Option<&'a forwarding::ForwardedStageMessage>,
+    forwarded: Option<&'a forwarding::ForwardedStageMessageView<'a>>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -354,7 +353,7 @@ fn emit_restore_decode_control(
         if let Some(forwarded) = timing.forwarded {
             attrs.insert(
                 "llama_stage.forward_activation_bytes".to_string(),
-                json!(forwarded.message.activation.len()),
+                json!(forwarded.activation.len()),
             );
             attrs.insert(
                 "llama_stage.activation_encode_ms".to_string(),
@@ -370,12 +369,13 @@ fn send_restore_decode_direct_reply(
     topology: Option<&StageTopology>,
     message: &StageWireMessage,
     downstream_connect_timeout_secs: u64,
-    prediction_return_streams: &mut BTreeMap<(u64, u64), TcpStream>,
+    return_channels: &mut SessionReturnChannels<'_>,
     reply: StageReply,
 ) -> Result<()> {
-    if let Some(stream) =
-        prediction_return_streams.get_mut(&(message.request_id, message.session_id))
-    {
+    if let Some(stream) = return_channels.get_mut(PredictionReturnKey::new(
+        message.request_id,
+        message.session_id,
+    )) {
         return direct_return::send_direct_prediction_return(stream, reply);
     }
     send_one_off_direct_return(

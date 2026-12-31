@@ -3,7 +3,7 @@ use std::{
     pin::Pin,
     sync::{
         Arc, OnceLock,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU8, Ordering},
     },
 };
 
@@ -30,9 +30,56 @@ pub type CompletionStream =
 
 pub type InferenceResult<T> = Result<T, InferenceError>;
 
+/// Why an inference request or stream was cancelled.
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StreamCancelReason {
+    Unspecified = 1,
+    ClientDisconnected = 2,
+    DownstreamWriteTimeout = 3,
+    PeerHedged = 4,
+    NodeDraining = 5,
+    DeadlineExceeded = 6,
+}
+
+impl StreamCancelReason {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Unspecified => "unspecified",
+            Self::ClientDisconnected => "client_disconnected",
+            Self::DownstreamWriteTimeout => "downstream_write_timeout",
+            Self::PeerHedged => "peer_hedged",
+            Self::NodeDraining => "node_draining",
+            Self::DeadlineExceeded => "deadline_exceeded",
+        }
+    }
+
+    const fn from_raw(raw: u8) -> Option<Self> {
+        match raw {
+            0 => None,
+            1 => Some(Self::Unspecified),
+            2 => Some(Self::ClientDisconnected),
+            3 => Some(Self::DownstreamWriteTimeout),
+            4 => Some(Self::PeerHedged),
+            5 => Some(Self::NodeDraining),
+            6 => Some(Self::DeadlineExceeded),
+            _ => Some(Self::Unspecified),
+        }
+    }
+}
+
+impl std::fmt::Display for StreamCancelReason {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.as_str())
+    }
+}
+
 #[derive(Debug, Default)]
 struct CancellationState {
-    cancelled: AtomicBool,
+    cancelled: Arc<AtomicBool>,
+    reason: AtomicU8,
     notify: Notify,
 }
 
@@ -42,23 +89,51 @@ pub struct CancellationToken {
 }
 
 impl CancellationToken {
+    #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
     pub fn cancel(&self) {
-        if !self.state.cancelled.swap(true, Ordering::AcqRel) {
+        self.cancel_with_reason(StreamCancelReason::Unspecified);
+    }
+
+    /// Record the first cancellation reason and wake any waiters.
+    pub fn cancel_with_reason(&self, reason: StreamCancelReason) {
+        if self
+            .state
+            .reason
+            .compare_exchange(0, reason as u8, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+        {
+            self.state.cancelled.store(true, Ordering::Release);
             self.state.notify.notify_waiters();
         }
     }
 
+    #[must_use]
     pub fn is_cancelled(&self) -> bool {
-        self.state.cancelled.load(Ordering::Acquire)
+        self.state.reason.load(Ordering::Acquire) != 0
+    }
+
+    #[must_use]
+    pub fn cancel_reason(&self) -> Option<StreamCancelReason> {
+        StreamCancelReason::from_raw(self.state.reason.load(Ordering::Acquire))
+    }
+
+    pub fn as_atomic(&self) -> &AtomicBool {
+        &self.state.cancelled
+    }
+
+    pub fn clone_atomic(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.state.cancelled)
     }
 
     pub async fn cancelled(&self) {
         loop {
             let notified = self.state.notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
             if self.is_cancelled() {
                 return;
             }
@@ -73,6 +148,7 @@ pub struct InferenceRequestContext {
     request_id: Option<RequestId>,
     exchange_id: Arc<OnceLock<String>>,
     stream_usage_observation: bool,
+    stream_delta_usage: bool,
     trusted_agent_session: bool,
     execution_scope: Option<crate::InferenceExecutionScope>,
     execution_lease: Option<Arc<dyn crate::InferenceExecutionLease>>,
@@ -109,6 +185,21 @@ impl InferenceRequestContext {
     /// Return whether an HTTP adapter requested internal stream usage.
     pub fn observes_stream_usage(&self) -> bool {
         self.stream_usage_observation
+    }
+
+    /// Ask the backend to state usage on the content events of a chat stream
+    /// ([`crate::STREAM_DELTA_USAGE_HEADER`]).
+    #[must_use]
+    pub fn with_stream_delta_usage(mut self, stream_delta_usage: bool) -> Self {
+        self.stream_delta_usage = stream_delta_usage;
+        self
+    }
+
+    /// Return whether content events should state usage: the completion tokens
+    /// behind all the text sent up to and including the event.
+    #[must_use]
+    pub fn wants_stream_delta_usage(&self) -> bool {
+        self.stream_delta_usage
     }
 
     pub(crate) fn with_trusted_agent_session(mut self) -> Self {
@@ -204,8 +295,18 @@ impl InferenceRequestContext {
         self.cancellation.cancel();
     }
 
+    pub fn cancel_with_reason(&self, reason: StreamCancelReason) {
+        self.cancellation.cancel_with_reason(reason);
+    }
+
+    #[must_use]
     pub fn is_cancelled(&self) -> bool {
         self.cancellation.is_cancelled()
+    }
+
+    #[must_use]
+    pub fn cancel_reason(&self) -> Option<StreamCancelReason> {
+        self.cancellation.cancel_reason()
     }
 }
 
@@ -217,6 +318,7 @@ impl Default for InferenceRequestContext {
             request_id: None,
             exchange_id: Arc::new(OnceLock::new()),
             stream_usage_observation: false,
+            stream_delta_usage: false,
             trusted_agent_session: false,
             execution_scope: None,
             execution_lease: None,
@@ -389,3 +491,71 @@ pub trait InferenceBackend: Send + Sync + 'static {
 }
 
 pub(crate) type SharedBackend = Arc<dyn InferenceBackend>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn cancellation_reason_is_first_writer_wins_and_wakes_waiters() {
+        let context = InferenceRequestContext::new();
+        let token = context.cancellation_token();
+        assert!(!context.is_cancelled());
+        assert_eq!(context.cancel_reason(), None);
+        assert_eq!(token.cancel_reason(), None);
+
+        let waiter_token = token.clone();
+        let waiter = tokio::spawn(async move {
+            waiter_token.cancelled().await;
+            waiter_token.cancel_reason()
+        });
+        tokio::task::yield_now().await;
+
+        context.cancel_with_reason(StreamCancelReason::ClientDisconnected);
+        token.cancel_with_reason(StreamCancelReason::DeadlineExceeded);
+        context.cancel();
+
+        assert!(context.is_cancelled());
+        assert!(token.is_cancelled());
+        assert_eq!(
+            context.cancel_reason(),
+            Some(StreamCancelReason::ClientDisconnected)
+        );
+        assert_eq!(
+            token.cancel_reason(),
+            Some(StreamCancelReason::ClientDisconnected)
+        );
+        assert_eq!(
+            waiter.await.expect("waiter completes"),
+            Some(StreamCancelReason::ClientDisconnected)
+        );
+    }
+
+    #[test]
+    fn stream_cancel_reason_variants_round_trip_token_and_serde() {
+        let default_token = CancellationToken::new();
+        default_token.cancel();
+        assert_eq!(
+            default_token.cancel_reason(),
+            Some(StreamCancelReason::Unspecified)
+        );
+
+        for reason in [
+            StreamCancelReason::Unspecified,
+            StreamCancelReason::ClientDisconnected,
+            StreamCancelReason::DownstreamWriteTimeout,
+            StreamCancelReason::PeerHedged,
+            StreamCancelReason::NodeDraining,
+            StreamCancelReason::DeadlineExceeded,
+        ] {
+            let token = CancellationToken::new();
+            token.cancel_with_reason(reason);
+            assert_eq!(token.cancel_reason(), Some(reason));
+
+            let json = serde_json::to_string(&reason).expect("serialize");
+            let parsed: StreamCancelReason = serde_json::from_str(&json).expect("deserialize");
+            assert_eq!(parsed, reason);
+            assert_eq!(reason.to_string(), reason.as_str());
+        }
+    }
+}

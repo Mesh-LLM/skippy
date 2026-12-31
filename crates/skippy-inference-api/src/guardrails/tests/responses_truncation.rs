@@ -93,7 +93,7 @@ async fn ordinary_chat_still_compacts_at_the_same_threshold() {
         "model": "tiny",
         "messages": [
             {"role": "tool", "tool_call_id": "call_1", "content": "large stale result"},
-            {"role": "user", "content": "Your previous reply was not valid. Return valid output. Do not add extra text."},
+            {"role": "user", "content": format!("Your previous reply was not valid. {} {}", skippy_guardrails::RETRY_TOOL_CONTRACT, skippy_guardrails::RETRY_NUDGE_END)},
             {"role": "user", "content": "continue"}
         ]
     }))

@@ -98,17 +98,11 @@ pub fn compact_messages(
 
     let target_tokens = target_tokens(&config, before_tokens);
     let mut messages = request.messages;
-    drop_messages_matching(
-        &mut messages,
-        is_retry_nudge_message,
-        &mut report.dropped_nudges,
-    );
-    if estimate_messages_tokens(&messages) > target_tokens {
-        drop_messages_matching(
-            &mut messages,
-            is_tool_result_message,
-            &mut report.dropped_tool_results,
-        );
+    report.dropped_nudges = drop_old_retry_nudges(&mut messages);
+    let estimated_tokens = estimate_messages_tokens(&messages);
+    if estimated_tokens > target_tokens {
+        report.dropped_tool_results =
+            drop_old_tool_results(&mut messages, estimated_tokens, target_tokens);
     }
     if config.allow_reasoning_drop && estimate_messages_tokens(&messages) > target_tokens {
         report.dropped_reasoning = strip_reasoning_fields(&mut messages);
@@ -206,29 +200,97 @@ fn estimate_value_chars(value: &Value) -> usize {
     }
 }
 
-fn drop_messages_matching(
-    messages: &mut Vec<Value>,
-    predicate: fn(&Value) -> bool,
-    dropped_count: &mut usize,
-) {
-    let before = messages.len();
-    messages.retain(|message| !predicate(message));
-    *dropped_count = before.saturating_sub(messages.len());
+/// How a guardrail retry instruction starts and ends, and the sentence before
+/// its end. Compaction recognizes an old instruction by them.
+const RETRY_NUDGE_START: &str = "Your previous reply";
+pub const RETRY_NUDGE_END: &str = "Do not add extra text.";
+pub const RETRY_TEXT_CONTRACT: &str =
+    "Reply with normal assistant text and do not make a tool call.";
+pub const RETRY_TOOL_CONTRACT: &str = "Reply with exactly one valid tool call using only the provided tools and valid JSON arguments.";
+pub const RETRY_STRUCTURED_CONTRACT: &str = "Reply with exactly one valid structured-output tool call whose JSON arguments satisfy the requested schema.";
+const RETRY_CONTRACTS: [&str; 3] = [
+    RETRY_TEXT_CONTRACT,
+    RETRY_TOOL_CONTRACT,
+    RETRY_STRUCTURED_CONTRACT,
+];
+
+/// Drops the retry messages before the last user message, and returns how many.
+/// The model still has to answer the last one, and a retry of the guardrails
+/// starts it with the same text, in front of what the user asked.
+fn drop_old_retry_nudges(messages: &mut Vec<Value>) -> usize {
+    let messages_before = messages.len();
+    let last_user = messages.iter().rposition(is_user_message).unwrap_or(0);
+    let mut index = 0;
+    messages.retain(|message| {
+        let old = index < last_user;
+        index += 1;
+        !(old && is_retry_nudge_message(message))
+    });
+    messages_before - messages.len()
 }
 
+fn is_user_message(message: &Value) -> bool {
+    message.get("role").and_then(Value::as_str) == Some("user")
+}
+
+/// Whether a user message holds a retry instruction and nothing else. Other
+/// messages, such as the result of reading a file, may quote one.
 fn is_retry_nudge_message(message: &Value) -> bool {
-    message
-        .get("content")
-        .and_then(Value::as_str)
-        .is_some_and(|content| {
-            content.contains("Your previous reply")
-                && content.contains("valid")
-                && content.contains("Do not add extra text")
-        })
+    is_user_message(message)
+        && message
+            .get("content")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .is_some_and(|content| {
+                content.starts_with(RETRY_NUDGE_START)
+                    && content
+                        .strip_suffix(RETRY_NUDGE_END)
+                        .map(str::trim_end)
+                        .is_some_and(|content| {
+                            RETRY_CONTRACTS
+                                .iter()
+                                .any(|contract| content.ends_with(contract))
+                        })
+            })
+}
+
+/// Drops tool results from the oldest on, until `estimated_tokens`, the estimate
+/// of `messages`, reaches `target_tokens`, and returns how many. The results of the last tool call
+/// stay until the model has answered them.
+fn drop_old_tool_results(
+    messages: &mut Vec<Value>,
+    mut estimated_tokens: usize,
+    target_tokens: usize,
+) -> usize {
+    let messages_before = messages.len();
+    // An answer has no tool calls. Once there is one, all the results are old.
+    let last_call = messages
+        .iter()
+        .rposition(|message| message.get("role").and_then(Value::as_str) == Some("assistant"))
+        .filter(|last| has_tool_calls(&messages[*last]))
+        .unwrap_or(messages_before);
+    let mut index = 0;
+    messages.retain(|message| {
+        let droppable = index < last_call && is_tool_result_message(message);
+        index += 1;
+        if !droppable || estimated_tokens <= target_tokens {
+            return true;
+        }
+        estimated_tokens = estimated_tokens.saturating_sub(estimate_message_tokens(message));
+        false
+    });
+    messages_before.saturating_sub(messages.len())
 }
 
 fn is_tool_result_message(message: &Value) -> bool {
     matches!(message.get("role").and_then(Value::as_str), Some("tool"))
+}
+
+fn has_tool_calls(message: &Value) -> bool {
+    message
+        .get("tool_calls")
+        .and_then(Value::as_array)
+        .is_some_and(|calls| !calls.is_empty())
 }
 
 fn strip_reasoning_fields(messages: &mut [Value]) -> usize {
@@ -245,14 +307,40 @@ fn strip_reasoning_fields(messages: &mut [Value]) -> usize {
     dropped
 }
 
+const COMPACTION_WARNING: &str = "Context was compacted before this turn: retry nudges, old tool results, or hidden reasoning may have been removed. Use the remaining messages as authoritative.";
+
+/// Tells the model what was removed, at the end of the first system message:
+/// some chat templates reject a second one. Without a system message, the
+/// warning becomes one.
 fn inject_compaction_warning(messages: &mut Vec<Value>) {
-    messages.insert(
-        0,
-        serde_json::json!({
-            "role": "system",
-            "content": "Context was compacted before this turn: retry nudges, old tool results, or hidden reasoning may have been removed. Use the remaining messages as authoritative."
-        }),
-    );
+    let system = messages
+        .iter_mut()
+        .filter(|message| {
+            matches!(
+                message.get("role").and_then(Value::as_str),
+                Some("system" | "developer")
+            )
+        })
+        .find_map(Value::as_object_mut);
+    let Some(system) = system else {
+        messages.insert(
+            0,
+            serde_json::json!({"role": "system", "content": COMPACTION_WARNING}),
+        );
+        return;
+    };
+    match system.get_mut("content") {
+        Some(Value::String(text)) if !text.is_empty() => {
+            text.push_str("\n\n");
+            text.push_str(COMPACTION_WARNING);
+        }
+        Some(Value::Array(parts)) => {
+            parts.push(serde_json::json!({"type": "text", "text": COMPACTION_WARNING}));
+        }
+        _ => {
+            system.insert("content".to_string(), COMPACTION_WARNING.into());
+        }
+    }
 }
 
 #[cfg(test)]
@@ -347,5 +435,151 @@ mod tests {
         assert_eq!(report.decision, CompactionDecision::Compacted);
         assert_eq!(report.dropped_tool_results, 1);
         assert_eq!(compacted[0]["role"], "system");
+    }
+
+    /// A tool call `id` and its result, of about `characters / 4` tokens.
+    fn tool_turn(id: &str, characters: usize) -> [Value; 2] {
+        [
+            serde_json::json!({"role":"assistant","content":"","tool_calls":[{"id":id,"type":"function","function":{"name":"read_file","arguments":"{}"}}]}),
+            serde_json::json!({"role":"tool","tool_call_id":id,"content":"x".repeat(characters)}),
+        ]
+    }
+
+    /// Compacts as a server with 2048 tokens of context does: from 1843
+    /// estimated tokens, down to 1638.
+    fn compact(messages: &[Value]) -> (Vec<Value>, CompactionReport) {
+        compact_messages(
+            CompactionRequest {
+                messages: messages.to_vec(),
+                override_value: CompactionOverride::Unset,
+            },
+            CompactionConfig {
+                enabled: true,
+                context_limit_tokens: Some(2048),
+                ..Default::default()
+            },
+        )
+    }
+
+    fn tool_result_ids(messages: &[Value]) -> Vec<&str> {
+        messages
+            .iter()
+            .filter(|message| is_tool_result_message(message))
+            .filter_map(|message| message["tool_call_id"].as_str())
+            .collect()
+    }
+
+    #[test]
+    fn results_of_the_last_tool_call_are_kept() {
+        let question = serde_json::json!({"role":"user","content":"What does it say?"});
+        let mut messages = vec![question.clone()];
+        messages.extend(tool_turn("only", 7_600));
+        let (actual, report) = compact(&messages);
+        assert_eq!(actual, messages);
+        assert_eq!(report.decision, CompactionDecision::NoReduction);
+
+        // Both results of a parallel call, however large they are.
+        let mut messages = vec![question];
+        messages.extend(tool_turn("old", 4_000));
+        messages.extend(tool_turn("first", 4_000));
+        messages.push(
+            serde_json::json!({"role":"tool","tool_call_id":"second","content":"x".repeat(4_000)}),
+        );
+        let (actual, report) = compact(&messages);
+        assert_eq!(tool_result_ids(&actual), ["first", "second"]);
+        assert_eq!(report.dropped_tool_results, 1);
+    }
+
+    #[test]
+    fn only_old_retry_messages_are_dropped() {
+        let nudge = |contract| {
+            format!(
+                "Your previous reply used invalid JSON tool arguments. {contract} {RETRY_NUDGE_END}\n\n"
+            )
+        };
+        let text = nudge(RETRY_TOOL_CONTRACT);
+        let user = |content: &str| serde_json::json!({"role":"user","content":content});
+        let mut messages = tool_turn("old", 8_000).to_vec();
+        messages.extend(RETRY_CONTRACTS.map(|contract| user(&nudge(contract))));
+        messages.push(user(&format!("What does this mean? {text}")));
+        messages.push(user(
+            "Your previous reply omitted the meeting date. What date is it? Do not add extra text.",
+        ));
+        let mut pending = tool_turn("pending", 10);
+        pending[1]["content"] = serde_json::json!(text);
+        messages.extend(pending);
+
+        // The question and the file that quote the text stay, and so does a
+        // correction in the user's own words.
+        let (actual, report) = compact(&messages);
+        assert_eq!(report.dropped_nudges, 3);
+        assert_eq!(tool_result_ids(&actual), ["pending"]);
+        assert_eq!(actual[actual.len() - 4..], messages[5..]);
+
+        // So does a retry that the model has not answered yet.
+        messages.push(user(&text));
+        let (actual, report) = compact(&messages);
+        assert_eq!(report.dropped_nudges, 3);
+        assert_eq!(actual.last(), messages.last());
+    }
+
+    #[test]
+    fn a_result_that_the_model_has_answered_is_an_old_one() {
+        let mut messages = tool_turn("answered", 8_000).to_vec();
+        messages.push(serde_json::json!({"role":"assistant","content":"It says hello."}));
+        messages.push(serde_json::json!({"role":"user","content":"Thanks. What is 2 + 2?"}));
+        let (actual, report) = compact(&messages);
+        assert!(tool_result_ids(&actual).is_empty());
+        assert_eq!(report.dropped_tool_results, 1);
+
+        // A message of the user alone is not an answer.
+        messages.remove(2);
+        let (actual, report) = compact(&messages);
+        assert_eq!(tool_result_ids(&actual), ["answered"]);
+        assert_eq!(report.dropped_tool_results, 0);
+    }
+
+    #[test]
+    fn old_tool_results_go_first_and_only_down_to_the_target() {
+        let messages: Vec<Value> = ["a", "b", "c", "d", "e"]
+            .into_iter()
+            .flat_map(|id| tool_turn(id, 1_500))
+            .collect();
+        let (actual, report) = compact(&messages);
+        assert_eq!(tool_result_ids(&actual), ["b", "c", "d", "e"]);
+        assert_eq!(report.dropped_tool_results, 1);
+    }
+
+    #[test]
+    fn the_warning_joins_the_first_system_message() {
+        let warned = |system: Value| {
+            let mut messages = vec![system];
+            messages.extend(tool_turn("old", 8_000));
+            messages.extend(tool_turn("new", 10));
+            let (actual, report) = compact(&messages);
+            assert!(report.warning_injected);
+            assert_eq!(actual.len(), 4);
+            actual[0].clone()
+        };
+        let joined = format!("Be brief.\n\n{COMPACTION_WARNING}");
+        for role in ["system", "developer"] {
+            assert_eq!(
+                warned(serde_json::json!({"role":role,"content":"Be brief."})),
+                serde_json::json!({"role":role,"content":joined})
+            );
+        }
+        assert_eq!(
+            warned(
+                serde_json::json!({"role":"system","content":[{"type":"text","text":"Be brief."}]})
+            ),
+            serde_json::json!({"role":"system","content":[
+                {"type":"text","text":"Be brief."},
+                {"type":"text","text":COMPACTION_WARNING}
+            ]})
+        );
+        assert_eq!(
+            warned(serde_json::json!({"role":"system","content":null})),
+            serde_json::json!({"role":"system","content":COMPACTION_WARNING})
+        );
     }
 }

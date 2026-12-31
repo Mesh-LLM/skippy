@@ -202,6 +202,21 @@ impl GenerationEvent {
         }
     }
 
+    /// A content delta that states the usage of the stream so far, for a
+    /// request that asks for it
+    /// ([`crate::InferenceRequestContext::wants_stream_delta_usage`]).
+    #[must_use]
+    pub fn delta_with_usage(
+        model: impl Into<String>,
+        content: impl Into<String>,
+        usage: Usage,
+    ) -> Self {
+        Self {
+            usage: Some(usage),
+            ..Self::delta(model, content)
+        }
+    }
+
     pub fn done(model: impl Into<String>) -> Self {
         Self::done_with_reason(model, FinishReason::Stop)
     }

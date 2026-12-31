@@ -5,7 +5,7 @@ mod dynamic_library;
 // without compiling the crate to determine native-runtime compatibility.
 pub const ABI_VERSION_MAJOR: u32 = 0;
 pub const ABI_VERSION_MINOR: u32 = 2;
-pub const ABI_VERSION_PATCH: u32 = 1;
+pub const ABI_VERSION_PATCH: u32 = 3;
 
 // The facade constants are parsed without compiling; tie them to the generated
 // bindings' view of the native ABI version at compile time so a common.h bump
@@ -26,6 +26,8 @@ pub mod bindings;
 
 mod abi;
 mod activation;
+#[cfg(any(feature = "dynamic-runtime", test))]
+mod cpu_features;
 #[cfg(feature = "dynamic-runtime")]
 mod dynamic;
 pub mod llama_draft;
@@ -60,21 +62,23 @@ pub use abi::{
     FEATURE_LAYA_DECISIONS, FEATURE_MODEL_LOAD_EVENTS_V2, FEATURE_MTP_MULTIMODAL,
     FEATURE_NATIVE_MTP_N1, FEATURE_NATIVE_TRACING, FEATURE_NGRAM_CACHE_DRAFT,
     FEATURE_NON_CHAT_WORKLOADS, FEATURE_RUNTIME_EVENT_REPORTER, FEATURE_RUNTIME_EVENTS,
-    FEATURE_SPEECH_RECOGNITION, FEATURE_STAGE_PLAN, FEATURE_SYSTEM_ONE, FEATURE_UNLOAD_EVENTS,
-    GPU_COMMAND_TIMING_V1_ABI_VERSION, IterationRequest, LAYA_INFO_V1_ABI_VERSION,
-    LAYA_MEMORY_V1_ABI_VERSION, LAYA_QTYPE_COUNT, LayaInfoV1, LayaMemoryV1, LayaModel,
-    LayaSequence, LlamaLogCallback, LlamaPerfContextData, LlamaPerfContextFn, LoadMode, Model,
-    ModelInfo, MtmdProgressCallback, MtpSource, NATIVE_SPAN_ID_BIT, NATIVE_SPAN_V1_ABI_VERSION,
-    NgramCache, Opaque, RuntimeConfig, Session, SkippyDecodeStepSampledMtpFn,
-    SkippyGpuCommandTimingCallback, SkippyGpuCommandTimingV1, SkippyModelAttachMtpDraftModelFn,
-    SkippyNativeSpanCallback, SkippyNativeSpanV1, SkippyRuntimeEventCallback,
+    FEATURE_SPEECH_RECOGNITION, FEATURE_STAGE_PLAN, FEATURE_SYSTEM_ONE, FEATURE_TURBO4_KV,
+    FEATURE_UNLOAD_EVENTS, GPU_COMMAND_TIMING_V1_ABI_VERSION, IterationRequest,
+    LAYA_INFO_V1_ABI_VERSION, LAYA_MEMORY_V1_ABI_VERSION, LAYA_QTYPE_COUNT, LayaInfoV1,
+    LayaMemoryV1, LayaModel, LayaSequence, LlamaLogCallback, LlamaPerfContextData,
+    LlamaPerfContextFn, LoadMode, Model, ModelInfo, MtmdProgressCallback, MtpSource,
+    NATIVE_SPAN_ID_BIT, NATIVE_SPAN_V1_ABI_VERSION, NgramCache, Opaque, OutputHeadProjector,
+    RuntimeConfig, Session, SkippyDecodeStepSampledMtpFn, SkippyGpuCommandTimingCallback,
+    SkippyGpuCommandTimingV1, SkippyModelAttachMtpDraftModelFn, SkippyModelLlamaContextFn,
+    SkippyNativeSpanCallback, SkippyNativeSpanV1, SkippyOutputHeadProjectorArgmaxFn,
+    SkippyOutputHeadProjectorCreateFn, SkippyOutputHeadProjectorFreeFn, SkippyRuntimeEventCallback,
     SkippyRuntimeEventCategory, SkippyRuntimeEventEmitterKind, SkippyRuntimeEventFailureCode,
     SkippyRuntimeEventKind, SkippyRuntimeEventProgressUnit, SkippyRuntimeEventReporterV1,
     SkippyRuntimeEventV1, SkippySessionExportResidentFullStateFn,
     SkippySetGpuCommandTimingCallbackFn, SkippySetNativeSpanCallbackFn, SkippySetTraceTagFn,
-    Status, SystemOneSlot, TRISTATE_AUTO, TRISTATE_FALSE, TRISTATE_TRUE, TensorRole,
-    TokenScoreRequest, WORKLOAD_INFO_V1_ABI_VERSION, WorkloadInfoV1, WorkloadKind, WorkloadPooling,
-    runtime_abi_supported, status_from_raw,
+    SkippyVerifyBatchSampledFn, Status, SystemOneSlot, TRISTATE_AUTO, TRISTATE_FALSE,
+    TRISTATE_TRUE, TensorRole, TokenScoreRequest, VerifyRequest, WORKLOAD_INFO_V1_ABI_VERSION,
+    WorkloadInfoV1, WorkloadKind, WorkloadPooling, runtime_abi_supported, status_from_raw,
 };
 pub use abi::{
     RUNTIME_EVENT_CATEGORY_BACKEND, RUNTIME_EVENT_CATEGORY_DEVICE,
@@ -159,10 +163,12 @@ pub use runtime::{
     llama_perf_context_optional, load_native_runtime_libraries, load_native_runtime_library,
     native_runtime_loaded, skippy_clear_runtime_event_reporter_fn,
     skippy_decode_step_sampled_mtp_fn, skippy_model_attach_mtp_draft_model_fn,
-    skippy_model_open_from_parts_with_events_fn, skippy_model_open_with_events_fn,
+    skippy_model_llama_context_fn, skippy_model_open_from_parts_with_events_fn,
+    skippy_model_open_with_events_fn, skippy_output_head_projector_argmax_fn,
+    skippy_output_head_projector_create_fn, skippy_output_head_projector_free_fn,
     skippy_session_export_resident_full_state_fn, skippy_set_gpu_command_timing_callback_fn,
     skippy_set_native_span_callback_fn, skippy_set_runtime_event_reporter_fn,
-    skippy_set_trace_tag_fn,
+    skippy_set_trace_tag_fn, skippy_verify_batch_sampled_fn,
 };
 
 #[cfg(feature = "dynamic-runtime")]
@@ -212,18 +218,20 @@ pub use dynamic::{
     skippy_model_eval_receipt_region, skippy_model_flush_receipt_recorder, skippy_model_free,
     skippy_model_info_free, skippy_model_info_open, skippy_model_info_tensor_at,
     skippy_model_info_tensor_count, skippy_model_input_activation_boundary,
-    skippy_model_kv_pool_cells, skippy_model_llama_model, skippy_model_memory_cache_capabilities,
-    skippy_model_open, skippy_model_open_for_receipt_audit, skippy_model_open_from_parts,
-    skippy_model_open_from_parts_with_events_fn, skippy_model_open_with_events_fn,
-    skippy_model_output_activation_boundary, skippy_model_pin_receipt_cells,
-    skippy_model_read_receipt_rows, skippy_model_receipt_kv_streams,
-    skippy_model_release_receipt_scratch, skippy_model_replay_receipt,
-    skippy_model_replay_receipt_anchored, skippy_model_replay_receipt_committed,
-    skippy_model_reserve_resident_checkpoints, skippy_model_seed_receipt_replay,
-    skippy_model_seed_receipt_state, skippy_model_set_receipt_recorder,
-    skippy_model_set_receipt_state_observer, skippy_model_supports_causal_readout,
-    skippy_model_workload_info_v1, skippy_ngram_cache_append, skippy_ngram_cache_create,
-    skippy_ngram_cache_draft, skippy_ngram_cache_free, skippy_ngram_cache_reset,
+    skippy_model_kv_pool_cells, skippy_model_llama_context, skippy_model_llama_model,
+    skippy_model_memory_cache_capabilities, skippy_model_open, skippy_model_open_for_receipt_audit,
+    skippy_model_open_from_parts, skippy_model_open_from_parts_with_events_fn,
+    skippy_model_open_with_events_fn, skippy_model_output_activation_boundary,
+    skippy_model_pin_receipt_cells, skippy_model_read_receipt_rows,
+    skippy_model_receipt_kv_streams, skippy_model_release_receipt_scratch,
+    skippy_model_replay_receipt, skippy_model_replay_receipt_anchored,
+    skippy_model_replay_receipt_committed, skippy_model_reserve_resident_checkpoints,
+    skippy_model_seed_receipt_replay, skippy_model_seed_receipt_state,
+    skippy_model_set_receipt_recorder, skippy_model_set_receipt_state_observer,
+    skippy_model_supports_causal_readout, skippy_model_workload_info_v1, skippy_ngram_cache_append,
+    skippy_ngram_cache_create, skippy_ngram_cache_draft, skippy_ngram_cache_free,
+    skippy_ngram_cache_reset, skippy_output_head_projector_argmax,
+    skippy_output_head_projector_create, skippy_output_head_projector_free,
     skippy_parse_chat_response_json, skippy_prefill_chunk, skippy_prefill_chunk_frame,
     skippy_prefill_chunk_frame_sampled, skippy_prefill_chunk_frame_sampled_with_positions,
     skippy_prefill_chunk_frame_with_positions, skippy_receipt_runtime_source,
@@ -248,16 +256,19 @@ pub use dynamic::{
     skippy_stage_plan_validate_chain_v1, skippy_stage_plan_value_at_v1,
     skippy_stage_planner_create_v1, skippy_stage_planner_free, skippy_stage_planner_realize_v1,
     skippy_system_one_canvas_length, skippy_system_one_read, skippy_token_is_eog, skippy_tokenize,
-    skippy_trim_session, skippy_verify_tokens, skippy_verify_tokens_frame_sampled,
-    skippy_write_gguf_from_parts, skippy_write_gguf_from_parts_consuming,
-    skippy_write_gguf_metadata_from_parts,
+    skippy_trim_session, skippy_verify_batch_sampled, skippy_verify_tokens,
+    skippy_verify_tokens_frame_sampled, skippy_write_gguf_from_parts,
+    skippy_write_gguf_from_parts_consuming, skippy_write_gguf_metadata_from_parts,
 };
 
 #[cfg(feature = "dynamic-runtime")]
 pub use dynamic::{
-    skippy_clear_runtime_event_reporter_fn, skippy_session_export_resident_full_state_fn,
+    skippy_clear_runtime_event_reporter_fn, skippy_model_llama_context_fn,
+    skippy_output_head_projector_argmax_fn, skippy_output_head_projector_create_fn,
+    skippy_output_head_projector_free_fn, skippy_session_export_resident_full_state_fn,
     skippy_set_gpu_command_timing_callback_fn, skippy_set_native_span_callback_fn,
-    skippy_set_runtime_event_reporter_fn, skippy_set_trace_tag_fn, symbol_present,
+    skippy_set_runtime_event_reporter_fn, skippy_set_trace_tag_fn, skippy_verify_batch_sampled_fn,
+    symbol_present,
 };
 
 #[cfg(not(feature = "dynamic-runtime"))]
@@ -298,17 +309,19 @@ pub use static_bindings::{
     skippy_model_eval_receipt_region, skippy_model_flush_receipt_recorder, skippy_model_free,
     skippy_model_info_free, skippy_model_info_open, skippy_model_info_tensor_at,
     skippy_model_info_tensor_count, skippy_model_input_activation_boundary,
-    skippy_model_kv_pool_cells, skippy_model_llama_model, skippy_model_memory_cache_capabilities,
-    skippy_model_open, skippy_model_open_for_receipt_audit, skippy_model_open_from_parts,
-    skippy_model_output_activation_boundary, skippy_model_pin_receipt_cells,
-    skippy_model_read_receipt_rows, skippy_model_receipt_kv_streams,
-    skippy_model_release_receipt_scratch, skippy_model_replay_receipt,
-    skippy_model_replay_receipt_anchored, skippy_model_replay_receipt_committed,
-    skippy_model_reserve_resident_checkpoints, skippy_model_seed_receipt_replay,
-    skippy_model_seed_receipt_state, skippy_model_set_receipt_recorder,
-    skippy_model_set_receipt_state_observer, skippy_model_supports_causal_readout,
-    skippy_model_workload_info_v1, skippy_ngram_cache_append, skippy_ngram_cache_create,
-    skippy_ngram_cache_draft, skippy_ngram_cache_free, skippy_ngram_cache_reset,
+    skippy_model_kv_pool_cells, skippy_model_llama_context, skippy_model_llama_model,
+    skippy_model_memory_cache_capabilities, skippy_model_open, skippy_model_open_for_receipt_audit,
+    skippy_model_open_from_parts, skippy_model_output_activation_boundary,
+    skippy_model_pin_receipt_cells, skippy_model_read_receipt_rows,
+    skippy_model_receipt_kv_streams, skippy_model_release_receipt_scratch,
+    skippy_model_replay_receipt, skippy_model_replay_receipt_anchored,
+    skippy_model_replay_receipt_committed, skippy_model_reserve_resident_checkpoints,
+    skippy_model_seed_receipt_replay, skippy_model_seed_receipt_state,
+    skippy_model_set_receipt_recorder, skippy_model_set_receipt_state_observer,
+    skippy_model_supports_causal_readout, skippy_model_workload_info_v1, skippy_ngram_cache_append,
+    skippy_ngram_cache_create, skippy_ngram_cache_draft, skippy_ngram_cache_free,
+    skippy_ngram_cache_reset, skippy_output_head_projector_argmax,
+    skippy_output_head_projector_create, skippy_output_head_projector_free,
     skippy_parse_chat_response_json, skippy_prefill_chunk, skippy_prefill_chunk_frame,
     skippy_prefill_chunk_frame_sampled, skippy_prefill_chunk_frame_sampled_with_positions,
     skippy_prefill_chunk_frame_with_positions, skippy_receipt_runtime_source,
@@ -333,7 +346,7 @@ pub use static_bindings::{
     skippy_stage_plan_validate_chain_v1, skippy_stage_plan_value_at_v1,
     skippy_stage_planner_create_v1, skippy_stage_planner_free, skippy_stage_planner_realize_v1,
     skippy_system_one_canvas_length, skippy_system_one_read, skippy_token_is_eog, skippy_tokenize,
-    skippy_trim_session, skippy_verify_tokens, skippy_verify_tokens_frame_sampled,
-    skippy_write_gguf_from_parts, skippy_write_gguf_from_parts_consuming,
-    skippy_write_gguf_metadata_from_parts,
+    skippy_trim_session, skippy_verify_batch_sampled, skippy_verify_tokens,
+    skippy_verify_tokens_frame_sampled, skippy_write_gguf_from_parts,
+    skippy_write_gguf_from_parts_consuming, skippy_write_gguf_metadata_from_parts,
 };

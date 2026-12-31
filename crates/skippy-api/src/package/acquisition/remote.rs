@@ -2,7 +2,8 @@
 use super::progress::{ForwardProgress, NoPackageProgress, PackageProgress};
 use super::{
     StagePackageRef, cache_resolution, is_metadata_only_package_inspection,
-    manifest_artifact_bytes, resolve_local_package_files, verify_resolved_hf_package_files,
+    manifest_artifact_bytes, manifest_artifact_sha256, resolve_local_package_files,
+    verify_resolved_hf_package_files,
 };
 use crate::materialization::{safe_manifest_file_path, verify_package_v2_artifact};
 use anyhow::{Context, Result};
@@ -18,9 +19,11 @@ use std::{
 };
 
 mod inspection;
+mod preflight;
 pub use inspection::{
     InspectedPackage, PackageInspectionError, PackageInspectionPolicy, PackageInspectionSource,
 };
+use preflight::ensure_download_fits;
 
 /// Explicit storage and transport policy shared by standalone and embedded callers.
 /// The client factory is lazy: a complete cached snapshot never constructs a client.
@@ -300,14 +303,19 @@ impl PackageAcquisition {
 
         let missing_files: Vec<_> = needed_files
             .iter()
-            .filter(|(file, _)| !package_dir.join(file).is_file())
+            .filter(|(file, _, _)| !package_dir.join(file).is_file())
             .collect();
+        let context = format!("{repo}@{revision}");
+        let needed_bytes =
+            preflight::package_bytes_to_fetch(&model_api, &package_dir, &missing_files)
+                .with_context(|| format!("check the cache for {context}"))?;
+        ensure_download_fits(&context, needed_bytes, &package_dir)?;
         let package_scope = self
             .progress
             .batch(&progress_label, missing_files.len() + 1);
 
         // Download each needed file
-        for (index, (file, total_bytes)) in missing_files.into_iter().enumerate() {
+        for (index, (file, total_bytes, _)) in missing_files.into_iter().enumerate() {
             let file_name = file.to_string_lossy().to_string();
             download_layer_package_file(
                 &model_api,
@@ -384,6 +392,14 @@ impl PackageAcquisition {
                     let (owner, name) = repo.split_once('/').context("invalid HF repo format")?;
                     let model_api = api.model(owner, name);
                     let label = layer_package_progress_label(&repo, &revision);
+                    let context = format!("{repo}@{revision}");
+                    let needed_bytes = preflight::stage_bytes_to_fetch(
+                        &model_api,
+                        &package_dir_for_download,
+                        &missing,
+                    )
+                    .with_context(|| format!("check the cache for {context}"))?;
+                    ensure_download_fits(&context, needed_bytes, &package_dir_for_download)?;
                     let scope = acquisition.progress.batch(&label, missing.len());
                     for (index, (artifact, cached)) in missing.iter().enumerate() {
                         download_layer_package_file(
@@ -477,13 +493,17 @@ impl PackageAcquisition {
     }
 }
 
+/// A file a package still needs: its path, its declared size and its
+/// sha256, each optional because legacy manifests may omit them.
+type NeededPackageFile = (PathBuf, Option<u64>, Option<String>);
+
 fn package_download_files(
     manifest_path: &Path,
     layer_start: u32,
     layer_end: u32,
     include_embeddings: bool,
     include_output: bool,
-) -> Result<Vec<(PathBuf, Option<u64>)>> {
+) -> Result<Vec<NeededPackageFile>> {
     // Read manifest to determine which files we need
     let manifest_contents = fs::read(manifest_path).context("read package manifest")?;
     let manifest: serde_json::Value =
@@ -521,6 +541,7 @@ fn package_download_files(
         needed_files.push((
             safe_manifest_file_path(&metadata_artifact.path)?,
             Some(metadata_artifact.byte_size),
+            Some(metadata_artifact.sha256.clone()),
         ));
         return Ok(needed_files);
     }
@@ -539,7 +560,7 @@ fn legacy_download_files(
     layer_end: u32,
     include_embeddings: bool,
     include_output: bool,
-) -> Result<Vec<(PathBuf, Option<u64>)>> {
+) -> Result<Vec<NeededPackageFile>> {
     let mut needed_files = Vec::new();
     // Legacy packages always need shared/metadata.gguf.
     let metadata_artifact = manifest
@@ -552,6 +573,7 @@ fn legacy_download_files(
     needed_files.push((
         safe_manifest_file_path(metadata_path)?,
         manifest_artifact_bytes(metadata_artifact),
+        manifest_artifact_sha256(metadata_artifact),
     ));
     if include_embeddings
         && let Some(artifact) = manifest.pointer("/shared/embeddings")
@@ -560,6 +582,7 @@ fn legacy_download_files(
         needed_files.push((
             safe_manifest_file_path(path)?,
             manifest_artifact_bytes(artifact),
+            manifest_artifact_sha256(artifact),
         ));
     }
     if include_output
@@ -569,6 +592,7 @@ fn legacy_download_files(
         needed_files.push((
             safe_manifest_file_path(path)?,
             manifest_artifact_bytes(artifact),
+            manifest_artifact_sha256(artifact),
         ));
     }
 
@@ -587,6 +611,7 @@ fn legacy_download_files(
                 needed_files.push((
                     safe_manifest_file_path(path)?,
                     manifest_artifact_bytes(layer),
+                    manifest_artifact_sha256(layer),
                 ));
             }
         }
@@ -599,6 +624,7 @@ fn legacy_download_files(
                 needed_files.push((
                     safe_manifest_file_path(path)?,
                     manifest_artifact_bytes(projector),
+                    manifest_artifact_sha256(projector),
                 ));
             }
         }

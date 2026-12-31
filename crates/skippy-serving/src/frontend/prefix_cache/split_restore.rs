@@ -16,15 +16,15 @@ impl StageOpenAiBackend {
         }
         let base = self.local_kv_message_base(session_key, request.ids);
         let identities = kv.lookup_identities(request.config, &base, 0, prefill_tokens);
-        let prepared = kv.prepare_exact_state_restore(&identities, true);
+        let mut prepared = kv.prepare_exact_state_restore(&identities, true);
         let mut restore_stats = StageReplyStats::default();
         let scheduler_kv = Arc::clone(kv);
         let scheduler_session_key = session_key.to_string();
         let scheduler_prefill_tokens = prefill_tokens.to_vec();
-        let local_restore = self.iteration_scheduler.execute_runtime(
+        let local_restore = self.iteration_scheduler.execute_global_mutation(
             "embedded-split-prefix-restore",
             move |runtime| match scheduler_kv
-                .restore_prepared_exact_state(runtime, &scheduler_session_key, &prepared, None)
+                .restore_prepared_exact_state(runtime, &scheduler_session_key, &mut prepared, None)
                 .map_err(openai_backend_error)?
             {
                 Some(restored) => Ok(Some(restored.token_count)),

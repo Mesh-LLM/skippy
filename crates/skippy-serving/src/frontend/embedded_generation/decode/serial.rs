@@ -297,7 +297,6 @@ impl DecodeLoop<'_, '_> {
         let (native_mtp_decision, suppress_cooldown_draft) =
             self.observe_serial_prediction(&reply, observation.downstream_wait_ms);
         self.tokens.decoded += 1;
-        self.tokens.exact_replay.push(self.tokens.current);
         self.tokens.context.push(self.tokens.current);
         self.emit_serial_progress(
             decode_step,
@@ -394,7 +393,7 @@ impl DecodeLoop<'_, '_> {
         let output = batch_outcome.output;
         let stage0_compute_ms = stage0_timer.elapsed_ms();
         self.metrics.stage0_compute_ms += stage0_compute_ms;
-        let forwarded = forwarded_stage_message_timed(
+        let forwarded = forwarded_stage_message_view_timed(
             self.request.config,
             message,
             &output,
@@ -409,7 +408,7 @@ impl DecodeLoop<'_, '_> {
         self.metrics.forward_activation_bytes = self
             .metrics
             .forward_activation_bytes
-            .saturating_add(forwarded.message.activation.len());
+            .saturating_add(forwarded.activation.len());
         self.request
             .record_forwarded_features(false, forwarded.dflash_feature_bytes);
         let write_timer = PhaseTimer::start();
@@ -419,9 +418,9 @@ impl DecodeLoop<'_, '_> {
             self.request.ids,
             write_timer.start_unix_nanos,
             || {
-                write_stage_message_conditioned(
+                write_stage_message_view_conditioned(
                     &mut *self.downstream,
-                    &forwarded.message,
+                    &forwarded.as_write_view(),
                     self.request.downstream_wire_condition,
                 )
             },
@@ -448,7 +447,7 @@ impl DecodeLoop<'_, '_> {
                 batch_size: batch_outcome.batch_size,
                 batch_wait_ms: batch_outcome.batch_wait_ms,
                 output_activation_bytes: output.payload.len(),
-                forward_activation_bytes: forwarded.message.activation.len(),
+                forward_activation_bytes: forwarded.activation.len(),
                 activation_encode_ms: forwarded.activation_encode_ms,
                 forward_write_ms,
                 downstream_wait_ms,
@@ -476,7 +475,7 @@ impl DecodeLoop<'_, '_> {
                     ids: self.request.ids,
                     prompt_token_ids: self.request.prompt_token_ids,
                     checkpoint_token_ids: &self.tokens.context,
-                    predicted_tokens: &self.tokens.exact_replay,
+                    predicted_tokens: &self.tokens.context[self.request.prompt_token_ids.len()..],
                     predicted,
                     sampling: self.request.sampling,
                     chat_sampling_metadata: self.request.chat_sampling_metadata,

@@ -81,11 +81,13 @@ run its full path, such as `skippy models download --help`.
 | `skippy serve --config FILE` | Serve a prepared JSON stage configuration. For a pipeline, add `--stage-transport binary`, and add `--worker-only` on downstream stages. |
 | `--settings FILE` | Load TOML for one model or a list of models. Each `[[models]]` entry can use a `model` reference or an explicit `model_path`. |
 | `--print-effective-config` | Report resolved settings and where they came from, then exit. |
+| `--native-startup-receipt` | Emit the native KV allocation and layer placement before the ready event. Requires one eagerly loaded local llama model and `--output jsonl`. With a speculative draft, the receipt describes the target model. |
 | `--bind-addr ADDRESS` | Set the public API address, which defaults to `127.0.0.1:9337`. In worker-only mode this overrides the binary stage listener. |
 | `--model-id ID` | Set the model ID the public API advertises and accepts for single-model serving. For a model list, set `id` on the entry. |
 | `--prompt` | Open an interactive prompt after the public API is ready. Off by default. |
 | `--default-max-tokens N` | Set the default API completion ceiling. Defaults to 8192, bounded by the remaining context. |
 | `--ctx-size N` | Set the context size for a local model. By default, Skippy plans it from available memory and model metadata. |
+| `--kv-cache-type-k TYPE`, `--kv-cache-type-v TYPE` | Set live KV precision. For Turbo4 on CUDA, Metal, or ROCm RDNA, use `q8_0` keys and `turbo4` values with Flash Attention and KV offload enabled. |
 | `--n-gpu-layers N` | Set the number of local model layers to offload. Use `-1` to offload all supported layers. |
 | `--gpu-id ID` | Pin an offloaded local model to a stable GPU ID. Use `doctor --device-inventory` to inspect IDs and visibility. |
 | `--onnx-device DEVICE` | Choose `auto` (default), `cpu`, or `ane`. Auto selects ANE on Apple silicon with Core ML available and CPU otherwise. |
@@ -196,7 +198,7 @@ Use the separate `skippy-quantize` tool to convert or quantize local weights.
 | `installed` | List GGUF models, ONNX bundles, and installed layer packages in the local Hugging Face cache. |
 | `updates [REPO]` | Check for newer revisions with `--check`. To refresh cached files, name a repository or use `--all`. The alias is `update`. |
 | `delete MODEL` | Preview removal of a specific model from local storage. Apply with `--yes`. |
-| `cleanup` | Preview removal of Skippy-managed model files. Filter by age with `--unused-since 30d` or `--unused-since 12h`. Apply with `--yes`. |
+| `cleanup` | Preview removal of Skippy-managed model files. Filter by age with `--unused-since 30d` or `--unused-since 12h`, counted from the last download or `skippy serve` start. A stage served with `--config` does not renew it. Apply with `--yes`. |
 | `prune` | Preview removal of stale derived stage artifacts. Apply with `--yes`. |
 | `package [SOURCE]` | Plan, submit, or manage a Hugging Face Jobs layer-package build. See the options below. |
 | `certify MODEL` | Verify a layer package. Choose `--package-only` for package checks and stage materialization, or `--api-base URL` to include runtime smoke checks. Use `--report-out FILE` to save the report. Runtime smoke defaults are `--prompt 'Say ok.'` and `--max-tokens 2`. |
@@ -325,5 +327,5 @@ requirements.
 | Command | Options and behavior |
 | --- | --- |
 | `skippy example-config` | Emit an example single-stage config as JSON without loading a runtime. |
-| `skippy doctor` | Report host hardware, native-runtime selection, and cache locations. Add `--device-inventory` for stable device IDs, visibility, and known capacity. |
+| `skippy doctor` | Report host hardware, native-runtime selection, a detected GPU that the selected runtime leaves unused (`unused_gpu`), and cache locations. Add `--device-inventory` for stable device IDs, visibility, and known capacity. |
 | `skippy gpu-benchmark` | Measure GPU bandwidth and compute using an installed Metal, CUDA, or ROCm runtime with a benchmark tool. `--timeout-secs` defaults to 120 and accepts 1–86400. |
