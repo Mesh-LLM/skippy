@@ -76,6 +76,10 @@ enum ExactModelRef {
         file: String,
     },
 }
+
+/// Kind label of an NInfer model file.
+pub const NINFER_KIND: &str = "NInfer";
+
 struct ResolvedFile {
     path: String,
     onnx: Option<OnnxDetails>,
@@ -176,7 +180,11 @@ pub async fn show_exact_model(input: &str, fit_budget_bytes: u64) -> Result<Mode
                     .to_string(),
                 exact_ref,
                 source: "huggingface",
-                kind: "🦙 GGUF",
+                kind: if skippy_model_ref::is_ninfer_reference(&file) {
+                    NINFER_KIND
+                } else {
+                    "🦙 GGUF"
+                },
                 onnx_bundle: None,
                 download_url,
                 size_label,
@@ -300,8 +308,10 @@ pub fn matching_remote_catalog_model_for_huggingface(
 }
 
 fn parse_exact_model_ref(input: &str) -> Result<ExactModelRef> {
+    // A selector that names a file in a directory holds a `/`, so it has to be
+    // read as a selector before the file form splits on that `/`.
     if let Some((repo, revision, Some(file))) = parse_huggingface_repo_ref(input)
-        && is_onnx_selector(&file)
+        && (is_onnx_selector(&file) || skippy_model_ref::is_ninfer_reference(&file))
     {
         return Ok(ExactModelRef::HuggingFace {
             repo,
@@ -334,7 +344,7 @@ fn parse_exact_model_ref(input: &str) -> Result<ExactModelRef> {
         return Ok(ExactModelRef::Catalog(Box::new(model)));
     }
     bail!(
-        "Expected a model ref like a catalog id, org/repo@rev:QUANT, org/repo:file.gguf, or org/repo@rev:onnx."
+        "Expected a model ref like a catalog id, org/repo@rev:QUANT, org/repo:file.gguf, org/repo@rev:file.ninfer, or org/repo@rev:onnx."
     )
 }
 
@@ -373,6 +383,17 @@ pub async fn canonicalize_model_ref_input(input: &str) -> Result<String> {
         return Ok(repo);
     }
     Ok(input.to_string())
+}
+
+/// Reject an NInfer model file where no engine can run it, before it is
+/// downloaded.
+pub fn reject_ninfer_model_ref(model_ref: &str) -> Result<()> {
+    anyhow::ensure!(
+        !skippy_model_ref::is_ninfer_reference(model_ref),
+        "{model_ref}: {}",
+        skippy_model_ref::NINFER_SERVING_GUIDANCE
+    );
+    Ok(())
 }
 
 /// Reject an explicit SafeTensors checkpoint before runnable-model discovery.

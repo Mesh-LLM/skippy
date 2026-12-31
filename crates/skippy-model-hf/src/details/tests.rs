@@ -268,3 +268,33 @@ async fn show_model_variants_requests_the_pinned_revision_for_an_unrecognized_qu
         variant.exact_ref == format!("ggml-org/gpt-oss-20b-GGUF@{REVISION}:Q4_K_M")
     }));
 }
+
+#[test]
+fn a_ninfer_reference_names_one_file_in_each_form() {
+    for reference in [
+        "org/repo@abc:text/model.ninfer",
+        "org/repo@abc/text/model.ninfer",
+        "https://huggingface.co/org/repo/resolve/abc/text/model.ninfer",
+    ] {
+        let ExactModelRef::HuggingFace {
+            repo,
+            revision,
+            file,
+        } = parse_exact_model_ref(reference).unwrap()
+        else {
+            panic!("{reference} is a Hugging Face reference");
+        };
+        assert_eq!(
+            (repo.as_str(), revision.as_deref(), file.as_str()),
+            ("org/repo", Some("abc"), "text/model.ninfer"),
+            "{reference}"
+        );
+    }
+}
+
+#[test]
+fn a_host_without_engines_refuses_only_ninfer_files() {
+    let error = reject_ninfer_model_ref("org/repo@abc:model.ninfer").unwrap_err();
+    assert!(error.to_string().contains("Skippy engine"), "{error}");
+    reject_ninfer_model_ref("org/repo:Q4_K_M").unwrap();
+}

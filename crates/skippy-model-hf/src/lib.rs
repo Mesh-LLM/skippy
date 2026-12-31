@@ -159,6 +159,15 @@ impl HfModelRepository {
                     );
                 }
             }
+            ModelFormat::Ninfer => {
+                for file in &artifact.files {
+                    anyhow::ensure!(
+                        skippy_model_ref::is_ninfer_reference(&file.path),
+                        "expected an NInfer artifact file: {}",
+                        file.path
+                    );
+                }
+            }
             ModelFormat::Onnx => {
                 let complete = OnnxBundle::resolve(&artifact.files, Some(&artifact.primary_file));
                 anyhow::ensure!(

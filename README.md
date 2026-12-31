@@ -31,6 +31,20 @@ See the [CLI guide](crates/skippy-cli/README.md) for runtime management, model
 downloads, single-model serving, and explicit split-worker commands. See
 [CONTRIBUTING.md](CONTRIBUTING.md) for the development workflow.
 
+## Model-specific engines
+
+An engine is a separate, versioned program for an exact set of model
+files and devices. Start with the [CPU example](crates/skippy-engine-table/README.md)
+to run a tiny model locally. The [authoring guide](docs/design/SKIPPY_ENGINE_AUTHORING.md)
+walks through a new format, the NInfer v3 GPU adapter, package verification
+and qualification. Hosts can implement the [worker protocol](docs/design/SKIPPY_ENGINE_V1.md)
+without linking the model's dependencies. These workers use a separate
+catalog from the native runtimes used by `skippy serve`.
+
+Run `just engine-new myformat` to create a private starter crate and a
+development registration. Follow the [first build](docs/design/SKIPPY_ENGINE_AUTHORING.md#generate-a-working-starting-point)
+to test it and replace the sample loader.
+
 ## Source layout
 
 | Path | Ownership |
