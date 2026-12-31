@@ -1227,6 +1227,7 @@ fn command_barrier_scope_and_deferred_queue_enforce_barriers_and_cap() {
                 0,
                 CacheSchedulingPolicy::Serialized,
                 Box::new(skippy_scheduler::CacheAffinity::default),
+                None,
             ),
             CommandBarrierScope::GlobalMutation,
             CoalesceDirective::StopCoalescing,
@@ -1240,6 +1241,7 @@ fn command_barrier_scope_and_deferred_queue_enforce_barriers_and_cap() {
                 0,
                 CacheSchedulingPolicy::Serialized,
                 Box::new(skippy_scheduler::CacheAffinity::default),
+                None,
             ),
             CommandBarrierScope::ReadOnly,
             CoalesceDirective::Continue,
@@ -1591,6 +1593,7 @@ fn coalesce_verifications_defers_mutating_cache_aware_runtime_as_global_barrier(
         0,
         CacheSchedulingPolicy::Serialized,
         Box::new(skippy_scheduler::CacheAffinity::default),
+        None,
     ))
     .unwrap();
     send.send(SchedulerCommand::Verify(operation("lane-b", 4)))

@@ -36,10 +36,10 @@ pub(crate) mod scheduling;
 pub use pending_records::PENDING_RECORD_WAIT_ENV;
 pub use scheduling::{PREFILL_ADMISSION_ENV, prefill_admission_override};
 mod snapshot_validation;
-pub(crate) use exact_state::PreparedExactStateRestore;
 pub(crate) use exact_state::{
     CaptureAdmission, ExactStateAdmissionBudget, ExactStateKvExport, SessionEndCapture,
 };
+pub(crate) use exact_state::{MAX_STAGING_SLOTS, PreparedExactStateRestore, StagingExecutor};
 mod identity;
 mod l2_serving;
 mod l3_eviction;
@@ -296,10 +296,10 @@ pub struct KvStageIntegration {
     /// Whether this stage passed the backend and dtype gate for serving-path
     /// CacheGen writes. Exposed in status so an opt-in fallback is visible.
     pub(crate) disk_archive: Option<skippy_cache::KvArchiveCodec>,
-    /// Manifest keys with an L3 fill in flight. Concurrent misses on one
-    /// stored prefix must not each read it from disk: the loser prefills
-    /// normally while the winner re-warms the radix for everyone.
-    pub(crate) inflight_fills: Arc<Mutex<BTreeSet<String>>>,
+    /// Single-flight registry for in-flight L3 fills shared across stages on
+    /// the same L3 root. Concurrent misses on one stored prefix coalesce on
+    /// one reader instead of duplicating physical disk reads.
+    pub(crate) inflight_fills: Arc<skippy_cache::InflightFillTable>,
     /// The model has attention KV but no recurrent memory, so an exact-state
     /// entry legitimately carries an empty recurrent snapshot. Restores set
     /// the position directly instead of importing one. Never true for a
@@ -337,10 +337,10 @@ pub(crate) struct PendingExactStateRecord {
     pub(crate) retention_priority: ExactStateRetentionPriority,
     pub(crate) token_ids: Vec<i32>,
     /// When this record re-warms the radix after an L3 fill, the fill's
-    /// claim key. The worker releases it only once the radix insert lands,
-    /// so requests arriving during the asynchronous re-warm prefill normally
-    /// instead of duplicating the disk read.
-    pub(crate) l3_fill_claim: Option<String>,
+    /// move-only leader handle. The worker completes it once the radix insert
+    /// lands (or aborts automatically on failure/drop), waking coalesced
+    /// waiters immediately.
+    pub(crate) l3_fill_claim: Option<skippy_cache::FillLeader>,
     /// Only freshly exported request state writes through. Tier fills that
     /// merely re-warm L1 must not rewrite their existing durable entry.
     pub(crate) write_through_l3: bool,
@@ -570,7 +570,7 @@ fn run_exact_state_record_job(
     observer: Option<&Arc<dyn KvLifecycleObserver>>,
     queued: QueuedExactStateRecord,
     work: impl FnOnce(PendingExactStateRecord) -> Result<()>,
-) {
+) -> bool {
     let notify = |event: KvLifecycleEvent| {
         if let Some(observer) = observer {
             observer.observe(event);
@@ -601,18 +601,20 @@ fn run_exact_state_record_job(
         handles
             .pending_records
             .settle_record(registration, tokens, false);
-        return;
+        return false;
     }
 
-    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(pending)));
-    let published = matches!(outcome, Ok(Ok(())));
-    match outcome {
-        Ok(Ok(())) => notify(KvLifecycleEvent::ExactStateRecordCompleted),
+    let succeeded = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(pending))) {
+        Ok(Ok(())) => {
+            notify(KvLifecycleEvent::ExactStateRecordCompleted);
+            true
+        }
         Ok(Err(_)) => {
             handles
                 .dropped
                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             notify(KvLifecycleEvent::ExactStateRecordFailed);
+            false
         }
         Err(_) => {
             handles
@@ -625,8 +627,9 @@ fn run_exact_state_record_job(
                 .worker_healthy
                 .store(false, std::sync::atomic::Ordering::Release);
             notify(KvLifecycleEvent::ExactStateRecordFailed);
+            false
         }
-    }
+    };
     finish_exact_state_record(
         handles.inflight_records,
         handles.pending_count,
@@ -636,7 +639,8 @@ fn run_exact_state_record_job(
     );
     handles
         .pending_records
-        .settle_record(registration, tokens, published);
+        .settle_record(registration, tokens, succeeded);
+    succeeded
 }
 
 #[allow(clippy::too_many_arguments)]

@@ -46,7 +46,7 @@ struct StartedRecordWorker {
     radix: Arc<Mutex<UnifiedRadixCache<super::RadixResidentEntry, RadixExactEntry>>>,
     exact_blobs: Arc<Mutex<CacheBlobStore>>,
     inflight_records: Arc<Mutex<BTreeSet<String>>>,
-    inflight_fills: Arc<Mutex<BTreeSet<String>>>,
+    inflight_fills: Arc<skippy_cache::InflightFillTable>,
     /// Exact-state records queued for the record worker and not yet settled.
     pending_records: Arc<super::pending_records::PendingRecords>,
     exact_state_record_queue_bytes: Arc<std::sync::atomic::AtomicU64>,
@@ -107,11 +107,10 @@ fn start_exact_record_worker(settings: RecordWorkerConfig<'_>) -> Result<Started
     let worker_inflight_records = inflight_records.clone();
     let pending_records = Arc::new(super::pending_records::PendingRecords::default());
     let worker_pending_records = Arc::clone(&pending_records);
-    let inflight_fills: Arc<Mutex<BTreeSet<String>>> = l3.map_or_else(
-        || Arc::new(Mutex::new(BTreeSet::new())),
-        |tier| tier.manager().fill_claims(),
+    let inflight_fills: Arc<skippy_cache::InflightFillTable> = l3.map_or_else(
+        || Arc::new(skippy_cache::InflightFillTable::default()),
+        |tier| tier.manager().inflight_fills(),
     );
-    let worker_inflight_fills = inflight_fills.clone();
     let exact_state_record_queue_bytes = Arc::new(std::sync::atomic::AtomicU64::new(0));
     let worker_exact_state_record_queue_bytes = exact_state_record_queue_bytes.clone();
     let exact_state_records_queued = Arc::new(std::sync::atomic::AtomicU64::new(0));
@@ -166,8 +165,8 @@ fn start_exact_record_worker(settings: RecordWorkerConfig<'_>) -> Result<Started
                         == super::exact_state::CaptureAdmission::Continuation
                 },
             );
-            while let Some(pending) = backlog.next(&exact_state_record_rx) {
-                let fill_claim = pending.record.l3_fill_claim.clone();
+            while let Some(mut pending) = backlog.next(&exact_state_record_rx) {
+                let fill_claim = pending.record.l3_fill_claim.take();
                 #[cfg(test)]
                 worker_exact_state_worker_received
                     .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
@@ -175,7 +174,7 @@ fn start_exact_record_worker(settings: RecordWorkerConfig<'_>) -> Result<Started
                 while worker_exact_state_pause.load(std::sync::atomic::Ordering::Acquire) {
                     std::thread::sleep(std::time::Duration::from_millis(2));
                 }
-                super::run_exact_state_record_job(
+                let succeeded = super::run_exact_state_record_job(
                     super::ExactStateWorkerHandles {
                         inflight_records: &worker_inflight_records,
                         pending_records: &worker_pending_records,
@@ -233,13 +232,14 @@ fn start_exact_record_worker(settings: RecordWorkerConfig<'_>) -> Result<Started
                     },
                 );
                 if let Some(fill_claim) = fill_claim {
-                    // The filled entry is radix-resident now (or the
-                    // insert failed, and a re-fill is the right call
-                    // either way): release the claim.
-                    worker_inflight_fills
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .remove(&fill_claim);
+                    // The filled entry is radix-resident now (or the insert
+                    // failed, and a re-fill is the right call either way):
+                    // release the claim and wake coalesced waiters.
+                    fill_claim.finish(if succeeded {
+                        skippy_cache::FillWaitOutcome::Completed
+                    } else {
+                        skippy_cache::FillWaitOutcome::Aborted
+                    });
                 }
             }
         });
@@ -370,7 +370,7 @@ impl KvStageIntegration {
             return Ok(None);
         };
         let payload_selection_reason = "loaded_graph_and_memory";
-        let dense_without_recurrent = admitted.resident && !admitted.resident_checkpoint;
+        let dense_without_recurrent = is_dense_without_recurrent(admitted, model_state_kind);
         let (durable_payload, l3) = resolve_l3_tier(config, &cache_config, admitted, manager)?;
         let l2 = l3
             .as_ref()
@@ -1059,6 +1059,16 @@ fn store_exact_radix_record_with_codec(
 /// The lossy L3 archive the serving worker encodes KV pages with, or `None`
 /// for exact native KV pages. The archive codec runs on the host, so no backend
 /// qualifies or disqualifies it; only the page's own types do, at encode time.
+fn is_dense_without_recurrent(
+    admitted: skippy_runtime::MemoryCacheCapabilities,
+    model_state_kind: Option<ModelStateKind>,
+) -> bool {
+    (admitted.resident && !admitted.resident_checkpoint)
+        || (!admitted.resident
+            && admitted.kv_recurrent
+            && model_state_kind == Some(ModelStateKind::Dense))
+}
+
 fn disk_archive_codec(
     config: &StageConfig,
     codec: StageKvCacheCodec,
@@ -1076,8 +1086,16 @@ fn disk_archive_codec(
         .map(|device| device.backend_device.to_ascii_lowercase())
         .unwrap_or_default();
     let metal = device.contains("metal") || device.starts_with("mtl");
-    let key = config.cache_type_k.trim().to_ascii_lowercase();
-    let value = config.cache_type_v.trim().to_ascii_lowercase();
+    let normalize_cache_type = |raw: &str| {
+        let trimmed = raw.trim().to_ascii_lowercase();
+        if trimmed.is_empty() {
+            "f16".to_string()
+        } else {
+            trimmed
+        }
+    };
+    let key = normalize_cache_type(&config.cache_type_k);
+    let value = normalize_cache_type(&config.cache_type_v);
     if metal
         && matches!(
             (key.as_str(), value.as_str()),

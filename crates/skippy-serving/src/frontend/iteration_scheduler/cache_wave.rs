@@ -24,7 +24,7 @@ impl SchedulerWorker {
             && !self.cache_runtime_queue.is_empty()
     }
 
-    pub(super) fn run_work_turn(&mut self) {
+    pub(super) fn run_work_turn(&mut self) -> bool {
         self.cache_runtime_queue.prune_inactive();
         let has_cache_runtime = !self.cache_runtime_queue.is_empty();
         let has_wave_aware_cache_runtime = self.cache_runtime_queue.has_wave_aware_operations();
@@ -32,7 +32,7 @@ impl SchedulerWorker {
         let has_planned = !self.requests.is_empty();
         let has_iteration = has_planned || has_direct;
         if !has_cache_runtime && !has_iteration {
-            return;
+            return false;
         }
         if has_wave_aware_cache_runtime
             && has_direct
@@ -60,13 +60,16 @@ impl SchedulerWorker {
                     self.last_served_cache_runtime,
                 ));
         self.cache_runtime_queue.advance_turn();
-        if serve_cache_runtime {
+        if serve_cache_runtime && self.run_cache_runtime_operation() {
             self.last_served_cache_runtime = true;
-            self.run_cache_runtime_operation();
-        } else {
-            self.last_served_cache_runtime = false;
-            self.run_iteration();
+            return true;
         }
+        if !has_iteration {
+            return false;
+        }
+        self.last_served_cache_runtime = false;
+        self.run_iteration();
+        true
     }
 }
 
@@ -154,7 +157,7 @@ mod tests {
         for expired in [false, true] {
             let cancellation = skippy_inference_api::CancellationToken::new();
             let prepared = kv.prepare_local_restore(std::slice::from_ref(&identity));
-            assert_eq!(kv.inflight_fills.lock().unwrap().len(), 1);
+            assert_eq!(kv.inflight_fills.len(), 1);
             let deadline = if expired {
                 Instant::now()
             } else {
@@ -186,7 +189,7 @@ mod tests {
                 worker.run_work_turn();
             }
             assert!(worker.cache_runtime_queue.is_empty());
-            assert!(kv.inflight_fills.lock().unwrap().is_empty());
+            assert!(kv.inflight_fills.is_empty());
         }
         drop(kv);
         root.close().unwrap();
@@ -236,6 +239,161 @@ mod tests {
     }
 
     #[test]
+    fn pop_admitted_refreshes_affinities_at_most_once_per_pop_with_staged_import() {
+        use crate::kv_integration::restore_fixture;
+        use std::sync::atomic::AtomicUsize;
+
+        let root = tempfile::tempdir().unwrap();
+        let (kv, identity) = restore_fixture::fixture(root.path());
+        restore_fixture::spill(&kv, &identity);
+        let prepared = kv.prepare_local_restore(std::slice::from_ref(&identity));
+        assert!(prepared.has_staged_import());
+        let pending = Arc::new(Mutex::new(Some(prepared)));
+
+        let runtime = Arc::new(Mutex::new(RuntimeState::new_modelless_for_test(4)));
+        let mut worker = worker(runtime, 0);
+        worker.direct_wave_full = false;
+        worker.step_planner = Some(step_planner::StepPlannerState::for_scheduler(
+            skippy_protocol::BatchPolicyKind::ShortestFirst,
+            None,
+            None,
+        ));
+        let refreshes = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&refreshes);
+        let (operation, _rx, _) = cache_runtime_operation::<()>(
+            "staged-dedup",
+            "req-dedup".to_string(),
+            Instant::now() + Duration::from_secs(30),
+            None,
+            |_, _| Ok(()),
+        );
+        worker.cache_runtime_queue.enqueue_lazy(
+            operation,
+            Arc::from([1, 2, 3]),
+            0,
+            CacheSchedulingPolicy::Cooperative,
+            Box::new(move || {
+                counter.fetch_add(1, Ordering::Relaxed);
+                skippy_scheduler::CacheAffinity::default()
+            }),
+            Some(pending),
+        );
+
+        let popped = worker.pop_admitted_cache_runtime_operation();
+        assert!(popped.is_some());
+        assert_eq!(
+            refreshes.load(Ordering::Relaxed),
+            1,
+            "pop_admitted_cache_runtime_operation must refresh affinities at most once"
+        );
+        drop(kv);
+        root.close().unwrap();
+    }
+
+    #[test]
+    fn suppressed_cache_only_turn_returns_false_instead_of_running_empty_iteration() {
+        let runtime = Arc::new(Mutex::new(RuntimeState::new_modelless_for_test(4)));
+        let mut worker = worker(runtime, 4);
+        let (operation, _rx, _) = cache_runtime_operation::<()>(
+            "suppressed-cache-op",
+            "req-suppressed".to_string(),
+            Instant::now() + Duration::from_secs(30),
+            None,
+            |_, _| Ok(()),
+        );
+        worker.cache_runtime_queue.enqueue_with_policy(
+            operation,
+            skippy_scheduler::CacheAffinity::default(),
+            Arc::from([1]),
+            0,
+            CacheSchedulingPolicy::Cooperative,
+            None,
+        );
+        assert!(worker.should_defer_cache_runtime());
+        assert!(
+            !worker.run_work_turn(),
+            "suppressed cache-only turn with no iterations must return false so the loop waits"
+        );
+    }
+
+    #[test]
+    fn planner_unavailable_staged_import_falls_back_instead_of_starving() {
+        use crate::kv_integration::restore_fixture;
+
+        let root = tempfile::tempdir().unwrap();
+        let (kv, identity) = restore_fixture::fixture(root.path());
+        restore_fixture::spill(&kv, &identity);
+        let prepared = kv.prepare_local_restore(std::slice::from_ref(&identity));
+        assert!(prepared.has_staged_import());
+        let pending = Arc::new(Mutex::new(Some(prepared)));
+
+        let runtime = Arc::new(Mutex::new(RuntimeState::new_modelless_for_test(4)));
+        let mut worker = worker(runtime, 0);
+        worker.direct_wave_full = false;
+        // Two prompt iterations with identical PromptStart order force
+        // StepPlannerState::queued_view to return None (Unavailable) while also
+        // keeping direct_iterations non-empty so the idle guard cannot mask it.
+        let first = super::super::tests::direct_iteration("dup-order-a", 4);
+        let mut second = super::super::tests::direct_iteration("dup-order-b", 4);
+        second.work = first.work;
+        worker.direct_iterations.push_back(first);
+        worker.direct_iterations.push_back(second);
+        worker.step_planner = Some(step_planner::StepPlannerState::for_scheduler(
+            skippy_protocol::BatchPolicyKind::ShortestFirst,
+            None,
+            None,
+        ));
+        let (operation, _rx, _) = cache_runtime_operation::<()>(
+            "staged-unavailable",
+            "req-unavailable".to_string(),
+            Instant::now() + Duration::from_secs(30),
+            None,
+            |_, _| Ok(()),
+        );
+        worker.cache_runtime_queue.enqueue_lazy(
+            operation,
+            Arc::from([1, 2, 3]),
+            0,
+            CacheSchedulingPolicy::Cooperative,
+            Box::new(skippy_scheduler::CacheAffinity::default),
+            Some(pending),
+        );
+
+        let limits = worker.batch_limits();
+        let selection = {
+            let mut rt = lock_runtime(&worker.runtime);
+            let engine = worker.capture_engine_facts(&rt);
+            worker
+                .step_planner
+                .as_mut()
+                .expect("step planner configured")
+                .select_staged_import_order(
+                    &mut rt,
+                    &worker.direct_iterations,
+                    limits,
+                    engine,
+                    |offers| {
+                        worker
+                            .cache_runtime_queue
+                            .ordered_device_import_offers_into_prepared(offers)
+                    },
+                )
+        };
+        assert_eq!(
+            selection,
+            step_planner::StagedImportSelection::Unavailable,
+            "test must genuinely exercise StagedImportSelection::Unavailable"
+        );
+
+        assert!(
+            worker.pop_admitted_cache_runtime_operation().is_some(),
+            "planner Unavailable must fall back to popping the staged op instead of starving"
+        );
+        drop(kv);
+        root.close().unwrap();
+    }
+
+    #[test]
     fn local_clock_covers_an_inline_restore_outside_a_work_turn() {
         let mut worker = worker(
             Arc::new(Mutex::new(RuntimeState::new_modelless_for_test(4))),
@@ -259,7 +417,9 @@ mod tests {
             },
         );
         assert!(clock.busy_for().is_none());
-        let task = std::thread::spawn(move || worker.run_cache_runtime_operation());
+        let task = std::thread::spawn(move || {
+            let _ = worker.run_cache_runtime_operation();
+        });
         ready.recv_timeout(Duration::from_secs(5)).unwrap();
         let busy = clock.busy_for();
         release.send(()).unwrap();

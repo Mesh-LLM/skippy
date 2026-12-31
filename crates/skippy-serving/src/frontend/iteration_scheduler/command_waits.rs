@@ -443,7 +443,9 @@ impl SchedulerWorker {
         ) {
             self.cache_runtime_queue.advance_turn();
             let started = Instant::now();
-            self.run_cache_runtime_operation();
+            if !self.run_cache_runtime_operation() {
+                break;
+            }
             first_operation.get_or_insert_with(|| started.elapsed());
             self.refresh_cache_wave_sessions();
         }

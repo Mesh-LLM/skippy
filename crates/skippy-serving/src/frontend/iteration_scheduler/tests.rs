@@ -1120,7 +1120,7 @@ fn withdrawn_cache_request_releases_only_unstarted_staging() {
         else {
             panic!("expected a staged restore");
         };
-        assert_eq!(kv.inflight_fills.lock().unwrap().len(), 1);
+        assert_eq!(kv.inflight_fills.len(), 1);
         let worker = if importing {
             let worker = thread::spawn(move || {
                 let runtime = Arc::new(Mutex::new(RuntimeState::new_modelless_for_test(1)));
@@ -1134,15 +1134,12 @@ fn withdrawn_cache_request_releases_only_unstarted_staging() {
         cancellation.cancel();
         assert!(request.join().unwrap().is_err());
         assert!(matches!(receiver.try_recv(), Ok(SchedulerCommand::Wake)));
-        assert_eq!(
-            kv.inflight_fills.lock().unwrap().len(),
-            usize::from(importing)
-        );
+        assert_eq!(kv.inflight_fills.len(), usize::from(importing));
         if let Some(worker) = worker {
             finish.send(()).unwrap();
             worker.join().unwrap();
         }
-        assert!(kv.inflight_fills.lock().unwrap().is_empty());
+        assert!(kv.inflight_fills.is_empty());
     }
     drop(kv);
     root.close().unwrap();

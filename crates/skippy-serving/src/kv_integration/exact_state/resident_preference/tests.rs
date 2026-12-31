@@ -170,7 +170,7 @@ fn stage_only_reads_longer_extensions_and_import_never_retries_disk() {
                 .is_err()
         );
         assert_eq!(l3.activity().bytes_read - before, expected_bytes);
-        assert!(kv.inflight_fills.lock().unwrap().is_empty());
+        assert!(kv.inflight_fills.is_empty());
         assert!(
             !kv.radix
                 .lock()
@@ -192,7 +192,7 @@ fn abandoned_staged_fill_releases_claim_and_competitor_keeps_ram() {
     record_ram(&kv, &identity, 4);
     let prepare = || kv.prepare_local_restore(std::slice::from_ref(&identity));
     let first = prepare();
-    assert_eq!(kv.inflight_fills.lock().unwrap().len(), 1);
+    assert_eq!(kv.inflight_fills.len(), 1);
     let mut other = prepare();
     let mut runtime = RuntimeState::new_modelless_for_test(1);
     assert!(
@@ -201,7 +201,7 @@ fn abandoned_staged_fill_releases_claim_and_competitor_keeps_ram() {
     );
     assert_eq!(kv.l3.as_ref().unwrap().activity().bytes_read, 272);
     drop(first);
-    assert!(kv.inflight_fills.lock().unwrap().is_empty());
+    assert!(kv.inflight_fills.is_empty());
     drop(prepare());
     assert_eq!(kv.l3.as_ref().unwrap().activity().bytes_read, 544);
     drop(kv);
@@ -238,7 +238,7 @@ fn local_extensions_price_only_tokens_beyond_native_ram_and_recheck_growth() {
             .unwrap()
             .is_none()
     );
-    assert!(kv.inflight_fills.lock().unwrap().is_empty());
+    assert!(kv.inflight_fills.is_empty());
     // Split restore still admits a longer durable boundary over native RAM.
     let mut query = identity.clone();
     query.token_ids.extend_from_slice(&[9, 10]);
@@ -288,7 +288,7 @@ fn disk_rewarm_cannot_release_another_recorders_page_claim() {
     assert!(kv.try_begin_record(&identity.page_id));
     assert!(!kv.rewarm_staged(&identity, location, staged));
     assert!(!kv.try_begin_record(&identity.page_id));
-    assert!(kv.inflight_fills.lock().unwrap().is_empty());
+    assert!(kv.inflight_fills.is_empty());
     assert_eq!(
         kv.admission_outstanding
             .load(std::sync::atomic::Ordering::Acquire),
@@ -305,7 +305,7 @@ fn resident_growing_during_fill_supersedes_staged_bytes() {
     let (kv, identity) = fixture(root.path());
     spill(&kv, &identity);
     let mut prepared = kv.prepare_local_restore(std::slice::from_ref(&identity));
-    assert_eq!(kv.inflight_fills.lock().unwrap().len(), 1);
+    assert_eq!(kv.inflight_fills.len(), 1);
     resident(&kv, &identity, 8, 9);
     let mut runtime = RuntimeState::new_modelless_for_test(1);
     assert!(
@@ -313,7 +313,7 @@ fn resident_growing_during_fill_supersedes_staged_bytes() {
             .unwrap()
             .is_none()
     );
-    assert!(kv.inflight_fills.lock().unwrap().is_empty());
+    assert!(kv.inflight_fills.is_empty());
     drop(kv);
     root.close().unwrap();
 }
@@ -386,7 +386,7 @@ fn warm_radix_skips_keep_and_only_stages_a_whole_stride_extension() {
         .restore_prepared_exact_state(&mut runtime, "target", &mut ram, None)
         .unwrap_err();
     assert_eq!(error.to_string(), ram_error.to_string());
-    assert!(kv.inflight_fills.lock().unwrap().is_empty());
+    assert!(kv.inflight_fills.is_empty());
     drop(kv);
     root.close().unwrap();
 }
@@ -431,7 +431,7 @@ fn bounded_disk_refusal_keeps_a_valid_host_mirror_until_the_manifest_disappears(
     .unwrap();
     assert!(kv.stage_restore(&prepared, None).is_none());
     assert_eq!(l2.stats().entries, 0);
-    assert!(kv.inflight_fills.lock().unwrap().is_empty());
+    assert!(kv.inflight_fills.is_empty());
     drop(kv);
     root.close().unwrap();
 }
@@ -467,9 +467,9 @@ fn corrupt_host_descriptor_is_evicted_before_falling_back_to_disk() {
     assert_eq!(l2.stats().entries, 0);
     assert_eq!(prepared.staged_tokens(), Some(8));
     assert_eq!(l3.activity().bytes_read, 272);
-    assert_eq!(kv.inflight_fills.lock().unwrap().len(), 1);
+    assert_eq!(kv.inflight_fills.len(), 1);
     drop(prepared);
-    assert!(kv.inflight_fills.lock().unwrap().is_empty());
+    assert!(kv.inflight_fills.is_empty());
     assert!(l2.promote(
         &identity.namespace,
         &identity.token_ids,
@@ -482,7 +482,7 @@ fn corrupt_host_descriptor_is_evicted_before_falling_back_to_disk() {
     let mut host = kv.prepare_local_restore(std::slice::from_ref(&identity));
     assert_eq!(host.staged_tokens(), Some(8));
     assert_eq!(l3.activity().bytes_read, 272);
-    assert!(kv.inflight_fills.lock().unwrap().is_empty());
+    assert!(kv.inflight_fills.is_empty());
     drop(host.ready.take());
     // Simulate a stale disk descriptor with the same authoritative payload
     // digest. The host's independent descriptor is valid.
@@ -704,11 +704,11 @@ fn stalled_staging_releases_the_waiter_but_retains_the_read_claim() {
             result.recv_timeout(Duration::from_secs(5)).unwrap(),
             Some(expected)
         );
-        assert_eq!(kv.inflight_fills.lock().unwrap().len(), 1);
+        assert_eq!(kv.inflight_fills.len(), 1);
         assert_eq!(kv.l3.as_ref().unwrap().activity().bytes_read, 0);
         paused.writer.as_mut().unwrap().write_all(&bytes).unwrap();
         paused.finish().unwrap();
-        assert!(kv.inflight_fills.lock().unwrap().is_empty());
+        assert!(kv.inflight_fills.is_empty());
         drop(kv);
         root.close().unwrap();
     }
@@ -771,7 +771,7 @@ fn check_stalled_read(directory: &str) {
         lookup: Some(lookup),
     };
     paused.wait_for_reader();
-    let claims = kv.inflight_fills.lock().unwrap().len();
+    let claims = kv.inflight_fills.len();
     let (progress_tx, progress_rx) = mpsc::channel();
     let progress = thread::spawn(move || {
         let result = scheduler.execute_runtime("unrelated-during-disk-lookup", |runtime| {
@@ -787,7 +787,7 @@ fn check_stalled_read(directory: &str) {
     if directory == "pack-indexes" {
         assert_eq!(claims, 1, "the checkpoint load must already be in flight");
         assert_eq!(kv.l3.as_ref().unwrap().activity().bytes_read, 272);
-        assert!(kv.inflight_fills.lock().unwrap().is_empty());
+        assert!(kv.inflight_fills.is_empty());
     }
     assert_eq!(
         completed.unwrap().unwrap(),

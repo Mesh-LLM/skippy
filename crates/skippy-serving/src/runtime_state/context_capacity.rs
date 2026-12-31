@@ -80,6 +80,25 @@ impl RuntimeState {
             .unwrap_or(u64::MAX)
             .saturating_sub(materialized)
     }
+
+    /// Physical device KV-pool tokens currently free for importing an already
+    /// budget-admitted staged prefix (`pool_tokens - materialized`).
+    ///
+    /// Admitted local requests have already reserved their prompt+headroom in
+    /// `generation_token_budget.active_tokens()`, so subtracting
+    /// `unmaterialized_generation_tokens()` would double-count the importing
+    /// request's own `kv_room_tokens` and cause false `KvHeadroom` starvation.
+    pub(crate) fn kv_pool_import_room_tokens(&self) -> Option<usize> {
+        let pool_tokens = u64::from(self.kv_pool_tokens());
+        if pool_tokens == 0 {
+            return None;
+        }
+        let materialized = self
+            .session_token_counts
+            .values()
+            .fold(0u64, |total, tokens| total.saturating_add(*tokens));
+        usize::try_from(pool_tokens.saturating_sub(materialized)).ok()
+    }
 }
 
 /// Encoder output is context-global, so native admits only one execution lane

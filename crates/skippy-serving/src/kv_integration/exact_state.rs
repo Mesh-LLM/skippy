@@ -27,6 +27,7 @@ enum RadixHitPolicy {
 
 use resident_preference::DurableRestoreLookup;
 pub(crate) use resident_preference::PreparedExactStateRestore;
+pub(crate) use staging::{MAX_STAGING_SLOTS, StagingExecutor};
 mod restore;
 use restore::ImportedExactState;
 mod snapshot_headroom;
@@ -41,6 +42,7 @@ pub(super) struct RestoreProbe {
 }
 
 impl RestoreProbe {
+    #[cfg(test)]
     fn admits_restore(
         &self,
         cost: &OnlineStepCost,
@@ -49,7 +51,25 @@ impl RestoreProbe {
         prompt_tokens: usize,
         now: Instant,
     ) -> bool {
-        if restore_beats_prefill(cost, shape, prefill_tokens, prompt_tokens) {
+        self.admits_marginal_restore(cost, shape, prefill_tokens, 0, prompt_tokens, now)
+    }
+
+    fn admits_marginal_restore(
+        &self,
+        cost: &OnlineStepCost,
+        shape: &CacheRestoreShape,
+        baseline_prefill_tokens: usize,
+        suffix_prefill_tokens: usize,
+        prompt_tokens: usize,
+        now: Instant,
+    ) -> bool {
+        if restore_beats_marginal_prefill(
+            cost,
+            shape,
+            baseline_prefill_tokens,
+            suffix_prefill_tokens,
+            prompt_tokens,
+        ) {
             return true;
         }
         let mut next = self
@@ -65,16 +85,33 @@ impl RestoreProbe {
     }
 }
 
-/// The gate a restore passes: predicted faster than prefilling the
-/// `prefill_tokens` it covers, at the context depth the request reaches
-/// either way, the deeper of its prompt and the record.
+/// The gate a restore passes: predicted faster than the marginal prefill
+/// saved by reducing remaining prefill from `baseline_prefill_tokens` to
+/// `suffix_prefill_tokens`, at the deeper of the prompt and baseline depth.
+fn restore_beats_marginal_prefill(
+    cost: &OnlineStepCost,
+    restore: &CacheRestoreShape,
+    baseline_prefill_tokens: usize,
+    suffix_prefill_tokens: usize,
+    prompt_tokens: usize,
+) -> bool {
+    cost.restore_beats_marginal_prefill(
+        restore,
+        baseline_prefill_tokens,
+        suffix_prefill_tokens,
+        prompt_tokens.max(baseline_prefill_tokens),
+    )
+}
+
+/// The gate a restore passes when eliminating the whole `prefill_tokens`.
+#[cfg(test)]
 fn restore_beats_prefill(
     cost: &OnlineStepCost,
     restore: &CacheRestoreShape,
     prefill_tokens: usize,
     prompt_tokens: usize,
 ) -> bool {
-    cost.restore_beats_prefill(restore, prefill_tokens, prompt_tokens.max(prefill_tokens))
+    restore_beats_marginal_prefill(cost, restore, prefill_tokens, 0, prompt_tokens)
 }
 
 fn l3_fill_claim_key(l3: &skippy_cache::L3Tier, location: &skippy_cache::L3Location) -> String {

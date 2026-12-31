@@ -621,6 +621,14 @@ impl CacheRuntimeContext {
         }
     }
 
+    pub(crate) fn deadline(&self) -> Instant {
+        self.deadline
+    }
+
+    pub(crate) fn cancellation(&self) -> Option<&skippy_inference_api::CancellationToken> {
+        self.cancellation.as_ref()
+    }
+
     pub(crate) fn ensure_active(&self) -> InferenceResult<()> {
         if self
             .cancellation
@@ -921,6 +929,7 @@ enum SchedulerCommand {
         u64,
         CacheSchedulingPolicy,
         CacheAffinityRefresh,
+        Option<cache_runtime::PendingPreparedRestore>,
     ),
     Cancel(String),
     Shutdown,
@@ -2629,12 +2638,21 @@ impl SchedulerWorker {
             if !yield_to_direct && (!self.drafts.is_empty() || !self.verifications.is_empty()) {
                 continue;
             }
-            {
+            let ran_work_turn = {
                 let clock = self.local_execution.clone();
                 let _turn = clock.turn();
                 #[cfg(feature = "fault-injection")]
                 crate::local_execution::injected_stall(&self.stage_id);
-                self.run_work_turn();
+                self.run_work_turn()
+            };
+            if !ran_work_turn && !self.cache_runtime_queue.is_empty() {
+                if !self.wait_for_scheduler_command(
+                    "stage.scheduler_cache_defer",
+                    DIRECT_ITERATION_COALESCE_WINDOW,
+                ) {
+                    return;
+                }
+                continue;
             }
             speculative_passes = 0;
             if !self.run_prefix_capture_after_work() {
@@ -2697,6 +2715,7 @@ impl SchedulerWorker {
                 priority,
                 payload,
                 refresh_affinity,
+                staged,
             ) => {
                 self.cache_runtime_queue.enqueue_lazy(
                     operation,
@@ -2704,6 +2723,7 @@ impl SchedulerWorker {
                     priority,
                     payload,
                     refresh_affinity,
+                    staged,
                 );
             }
             SchedulerCommand::Cancel(id) => self.cancel(&id),
@@ -2721,9 +2741,94 @@ impl SchedulerWorker {
         passes > 0 && has_runnable_work_turn
     }
 
-    fn run_cache_runtime_operation(&mut self) {
-        let Some((queued, telemetry)) = self.cache_runtime_queue.pop_next() else {
-            return;
+    pub(super) fn pop_admitted_cache_runtime_operation(
+        &mut self,
+    ) -> Option<(
+        cache_runtime::CacheAwareRuntimeOperation,
+        CacheRuntimeTelemetry,
+    )> {
+        const STAGED_IMPORT_STARVATION_CAP: Duration = Duration::from_millis(500);
+
+        self.cache_runtime_queue.prune_inactive();
+        if self.cache_runtime_queue.is_empty() || self.should_defer_cache_runtime() {
+            return None;
+        }
+        // Refresh affinities and sort at most once per pop decision.
+        self.cache_runtime_queue.prepare_for_pop();
+        if self.step_planner.is_none()
+            || !self.cache_runtime_queue.has_staged_imports()
+            || self
+                .cache_runtime_queue
+                .top_operation_is_non_staged_prepared()
+        {
+            return self.cache_runtime_queue.pop_next_prepared();
+        }
+        let limits = self.batch_limits();
+        let (selection, off_primary_cycling) = {
+            let mut runtime = lock_runtime(&self.runtime);
+            self.direct_sessions
+                .set_restores_prefixes_alone(runtime.restores_prefixes_alone());
+            let engine = self.capture_engine_facts(&runtime);
+            let off_primary_cycling = engine.off_primary_cycling;
+            let selection = self
+                .step_planner
+                .as_mut()
+                .expect("checked step_planner.is_some()")
+                .select_staged_import_order(
+                    &mut runtime,
+                    &self.direct_iterations,
+                    limits,
+                    engine,
+                    |offers| {
+                        self.cache_runtime_queue
+                            .ordered_device_import_offers_into_prepared(offers)
+                    },
+                );
+            (selection, off_primary_cycling)
+        };
+        let held = match selection {
+            step_planner::StagedImportSelection::Admitted(order) => {
+                return self.cache_runtime_queue.pop_by_order_prepared(order);
+            }
+            step_planner::StagedImportSelection::AllHeld(held) => held,
+            step_planner::StagedImportSelection::Unavailable => {
+                return self.cache_runtime_queue.pop_next_prepared();
+            }
+            step_planner::StagedImportSelection::Empty => {
+                return self
+                    .cache_runtime_queue
+                    .pop_next_non_staged_prepared()
+                    .or_else(|| self.cache_runtime_queue.pop_next_prepared());
+            }
+        };
+        if let Some(non_staged) = self.cache_runtime_queue.pop_next_non_staged_prepared() {
+            return Some(non_staged);
+        }
+        if self.direct_iterations.is_empty() && self.requests.is_empty() {
+            // Idle deadlock guard: nothing else is running to free parked KV cells,
+            // so drain the oldest staged import held on KvHeadroom so the operation
+            // can evict parked lanes or fall back cleanly. BusContention and other
+            // non-headroom holds still wait for active transfers or the starvation cap.
+            if !off_primary_cycling
+                && let Some(oldest_order) =
+                    self.cache_runtime_queue.oldest_headroom_staged_order(&held)
+            {
+                return self.cache_runtime_queue.pop_by_order_prepared(oldest_order);
+            }
+        }
+        if let Some((oldest_order, waited)) = self
+            .cache_runtime_queue
+            .oldest_non_headroom_staged_wait(&held, Instant::now())
+            && waited >= STAGED_IMPORT_STARVATION_CAP
+        {
+            return self.cache_runtime_queue.pop_by_order_prepared(oldest_order);
+        }
+        None
+    }
+
+    fn run_cache_runtime_operation(&mut self) -> bool {
+        let Some((queued, telemetry)) = self.pop_admitted_cache_runtime_operation() else {
+            return false;
         };
         while !self.drafts.is_empty() {
             self.run_draft_batch();
@@ -2732,6 +2837,7 @@ impl SchedulerWorker {
             self.run_verification_batch();
         }
         self.run_runtime_operation(queued.operation, Some(telemetry));
+        true
     }
 
     fn run_runtime_operation(
