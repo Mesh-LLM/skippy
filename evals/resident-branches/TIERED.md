@@ -4,7 +4,7 @@
 
 The development check compares resident, mirrored and evicted versions of the same private checkpoint. Use the pinned Inkling 2 Mini UD-Q4_K_M file in the [README](README.md), unified Q8_0 KV, full SWA allocation, one 65,536-token lane, 2,048-token batches and microbatches, flash attention, and no speculation. The synthetic prefix is 4,096 token IDs computed as 1 + (17i mod 131), starting at i = 0. There is no text template, sampling or EOS stop. Feed the 32 fixed IDs 3, 6, …, 96 individually and compare each greedy prediction with the uninterrupted run on that device.
 
-Run five exchanges per tier, in L1, L2, L3 order, then load the same disk image on a fresh runtime. The initial gate requires exact prediction agreement with uninterrupted execution, segment sharing after a 32-token extension, successful pruning after final release and no eviction of a live image. Time the complete switch, including retaining the outgoing branch. Evict L2 before every L3 exchange. The operating system file cache stays warm. Report median and maximum, with no outlier exclusions. Separately measure 20 batches of 1,000 clone/drop pairs per tier and one explicit write-through offload. A clone should require no native call, storage access or payload allocation. Count host segment bytes and disk store usage separately. These paired repetitions measure one synthetic path and cannot estimate production tail latency.
+Run five exchanges per tier, in L1, L2, L3 order, then load the same disk image on a fresh runtime. The gate requires exact prediction agreement with uninterrupted execution, segment sharing after a 32-token extension, successful pruning after final release and no eviction of a live image. Time the complete switch, including retaining the outgoing branch. Evict L2 before every L3 exchange. The operating system file cache stays warm. Report median and maximum, with no outlier exclusions. Separately measure 20 batches of 1,000 clone/drop pairs per tier and one explicit write-through offload. A clone should require no native call, storage access or payload allocation. Count host segment bytes and disk store usage separately. These paired repetitions measure one synthetic path and cannot estimate production tail latency.
 
 ## Running the experiment
 
@@ -25,6 +25,86 @@ The first five candidate sequences use the resident path. The next ten exercise
 RAM and disk. The last one uses an image attached to a new runtime in the same
 process. All comparisons are within a device. Predictions use fixed inputs, so a
 mismatch does not change later inputs. The 512 positions repeat one sequence.
+
+## Relocation correctness
+
+The earlier controls below reproduced a failure even with the cache bypassed.
+The imported KV and recurrent bytes matched, but the keys occupied different
+cells. Relative attention reduced the same keys in a different order. Sorting
+the ordinary row list alone left CUDA at 495/512 because the relative-bias
+path built its own dense mask.
+
+The new path maps a key at position `p` to column `p`, keeps missing positions
+masked, and builds the relative bias over the same columns. This preserves
+the padded reduction width after relocation. It requires unified, single-sequence
+causal flash attention with row support and unambiguous positions. Other
+layouts retain the physical mask. This can add a row scan and a gather during
+decode. The experiment does not measure the change in sustained throughput.
+
+The optimized `ci-perf` test now fails on any difference against either
+uninterrupted execution or the direct-import control. Each backend ran the
+4,096-token test once. The historical column is the earlier per-run result
+for this workload, not a simultaneous timing control. Hardware and load vary.
+
+| Device | Earlier uninterrupted matches | Current matches | Complete sequences | Direct control | Exact re-exports |
+|---|---:|---:|---:|---:|---:|
+| GB10 CUDA | 495/512 | 512/512 | 16/16 | 512/512 | 11/11 |
+| M5 Pro Metal | 501/512 | 512/512 | 16/16 | 512/512 | 11/11 |
+
+The 512 positions repeat 32 fixed inputs. References are local to each
+backend. They can disagree across devices. The switches below include
+rollback retention and exclude subsequent decode. Each entry reports the
+median and maximum of five observations in milliseconds.
+
+| Device | Resident | Host | Disk |
+|---|---:|---:|---:|
+| GB10 CUDA | 2.25 / 2.62 | 62.96 / 265.43 | 239.59 / 240.07 |
+| M5 Pro Metal, 64 GiB | 0.63 / 0.84 | 10.53 / 11.73 | 163.83 / 165.38 |
+
+### Long exchange
+
+At 49,152 tokens, the parent and its 32-token extension cannot both fit
+as independent imports in the lane. The test first requires refusal with a
+resident child. It explicitly offloads the child, prepares both pinned
+images serially on another thread with L2 disabled, then activates the parent.
+Both devices reproduced the descriptor and all 948,602,004 bytes of KV and
+recurrent state and matched all 32 uninterrupted predictions.
+
+| Device | Parent save | Prepare both images | Switch with prepared rollback | Greedy matches |
+|---|---:|---:|---:|---:|
+| GB10 CUDA | 3,601 ms | 3,229 ms | 192 ms | 32/32 |
+| M5 Pro Metal, 64 GiB | 1,770 ms | 1,650 ms | 63 ms | 32/32 |
+
+Each phase has one observation. The parent save excludes the separate child
+save. The worker reads immediately after writing, so filesystem caches may be
+warm. The test joins the worker before switching and makes no claim of overlap.
+The Metal test processes reached maximum resident sizes of 17.53 GiB for
+the short case and 26.35 GiB for the long case, measured with `/usr/bin/time -l`.
+This includes the loaded model and test reference copies. CUDA ran on a shared
+host alongside other builds. Neither test measures application peak memory.
+
+### Full-vocabulary control
+
+The native test pins the advanced descendant, resets the live sequence,
+imports the 4,096-token prefix, checks physical occupancy and re-exports the
+saved bytes. It feeds 32 fixed tokens from a separate sequence and requires
+finite scores with maximum absolute error at most 1e-6 across the vocabulary.
+The two resident sibling controls use different continuations and the same
+limit. In a separate native test on both CUDA and Metal, the maximum absolute logit difference was zero over 32 steps for the relocated 4,096-token prefix and for each of two divergent resident branches. The acceptance limit was 1e-6.
+
+Run these commands with the model variables above and the native test build
+from the [resident benchmark](README.md).
+
+```sh
+just with-lld cargo test --profile ci-perf --locked -p skippy-serving --lib tiered_branches -- --include-ignored --nocapture --test-threads=1
+just with-lld cargo test --profile ci-perf --locked -p skippy-serving --lib long_branch_exchange -- --include-ignored --nocapture --test-threads=1
+bin="$(scripts/build-llama.sh --print-build-dir)/bin"
+SKIPPY_TEST_RESIDENT_BRANCHES=1 SKIPPY_TEST_BRANCH_RELOCATION=1 \
+  "$bin/skippy-recurrent-retention" "$SKIPPY_BRANCH_MODEL" gpu
+SKIPPY_TEST_RESIDENT_BRANCHES=1 "$bin/skippy-recurrent-retention" "$SKIPPY_BRANCH_MODEL" gpu
+```
+
+The following sections retain the earlier controls and failures for comparison.
 
 ## Controls and limitations
 
@@ -72,7 +152,7 @@ A single 4,096-token synthetic prefix and its 32-token extension ran in a 65,536
 | GB10 CUDA | 1681 | 512/512 | 495/512 | 11/11 |
 | M5 Pro 64 GiB Metal | 601 | 512/512 | 501/512 | 11/11 |
 
-The matched column counts positions against the resident reference or direct-import control. Each cold restore re-exported the original KV, descriptor and recurrent bytes exactly. The matched control repeats the same exchanges using a raw snapshot without either cache. The uninterrupted control keeps the original live placement. **Greedy predictions diverged from uninterrupted execution.** Direct import reproduced the differences. Only 6/16 complete sequences on each device matched uninterrupted execution. All five resident exchanges matched. On a fresh runtime CUDA matched 32/32 predictions and Metal matched 30/32. Identical decoding after relocation remains unproven.
+The matched column counts positions against the resident reference or direct-import control. Each cold restore re-exported the original KV, descriptor and recurrent bytes exactly. The matched control repeats the same exchanges using a raw snapshot without either cache. The uninterrupted control keeps the original live placement. **Greedy predictions diverged from uninterrupted execution.** Direct import reproduced the differences. Only 6/16 complete sequences on each device matched uninterrupted execution. All five resident exchanges matched. On a fresh runtime CUDA matched 32/32 predictions and Metal matched 30/32. This earlier build did not reproduce uninterrupted decoding after relocation.
 
 For the two checkpoints, 329,091,368 logical bytes occupied 213,223,720 bytes of host segments. The aligned cuts reused 115,867,648 bytes (35.2%). Disk usage was 213,467,439 bytes on CUDA including manifest and index overhead. Aggregate byte counts exclude live KV, scratch buffers, process memory and the OS file cache.
 
@@ -142,7 +222,7 @@ GB10 CUDA matched 1,024/1,024 predictions between builds and 1,024/1,024 against
 
 M5 Pro 48 GiB Metal matched 1,024/1,024 predictions between builds and 1,024/1,024 against the paired direct control. Against uninterrupted execution the candidate matched 1,002/1,024 positions and 12/32 full sequences. The baseline matched 1,002/1,024 positions.
 
-Every cold restore and fresh attach re-exported the original descriptor, KV and recurrent bytes exactly. Host storage for the pair remained 213,223,720 bytes, with 115,867,648 bytes shared. The uninterrupted comparison still fails. The GB10 shared the host with other GPU work and builds. The CUDA measurement order also had separate diagnostics between the first baseline and first candidate. No samples were excluded. The two runs per build reuse the same synthetic sequence and cannot establish tail latency, independence of samples, speculative decoding behavior or 64K-prefix performance.
+Every cold restore and fresh attach re-exported the original descriptor, KV and recurrent bytes exactly. Host storage for the pair remained 213,223,720 bytes, with 115,867,648 bytes shared. The uninterrupted comparison failed on both builds in this experiment. The GB10 shared the host with other GPU work and builds. The CUDA measurement order also had separate diagnostics between the first baseline and first candidate. No samples were excluded. The two runs per build reuse the same synthetic sequence and cannot establish tail latency, independence of samples, speculative decoding behavior or 64K-prefix performance.
 
 ## CUDA branch export destinations
 
