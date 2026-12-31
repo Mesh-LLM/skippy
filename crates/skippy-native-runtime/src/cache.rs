@@ -3,6 +3,7 @@ use crate::{
     manifest::{NATIVE_RUNTIME_MANIFEST_FILE, validate_runtime_identity},
 };
 use anyhow::{Context, Result, bail};
+use semver::Version;
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
@@ -464,12 +465,17 @@ impl NativeRuntimeCache {
         mode: NativeRuntimePruneMode,
     ) -> Result<CachePrunePlan> {
         let mut versions = self.installed_versions()?;
-        versions.sort();
+        versions.sort_by(|left, right| {
+            (Version::parse(left).ok(), left).cmp(&(Version::parse(right).ok(), right))
+        });
         let previous = match mode {
             NativeRuntimePruneMode::ActiveOnly => None,
             NativeRuntimePruneMode::KeepActiveAndPrevious => versions
                 .iter()
-                .rfind(|version| version.as_str() != active_release_version)
+                .rev()
+                .find(|version| {
+                    version.as_str() != active_release_version && Version::parse(version).is_ok()
+                })
                 .cloned(),
         };
         let remove_dirs = versions
@@ -1257,6 +1263,88 @@ mod tests {
             .unwrap();
 
         assert_eq!(plan.remove_dirs, vec![cache.root().join("0.67.0")]);
+    }
+
+    #[test]
+    fn prune_orders_versions_semantically() {
+        let temp = tempfile::tempdir().unwrap();
+        let cache = NativeRuntimeCache::new(temp.path().join("cache"));
+        for version in ["0.80.9", "0.80.17", "0.80.18"] {
+            write_runtime(
+                &cache.runtime_dir(version, "meshllm-native-linux-x86_64-cpu"),
+                version,
+                "meshllm-native-linux-x86_64-cpu",
+            );
+        }
+
+        let plan = cache
+            .prune_plan("0.80.18", NativeRuntimePruneMode::KeepActiveAndPrevious)
+            .unwrap();
+
+        assert_eq!(plan.remove_dirs, vec![cache.root().join("0.80.9")]);
+    }
+
+    #[test]
+    fn prune_does_not_keep_non_semver_directory_as_previous() {
+        let temp = tempfile::tempdir().unwrap();
+        let cache = NativeRuntimeCache::new(temp.path().join("cache"));
+        for version in ["0.80.9", "0.80.17", "0.80.17.5", "0.80.18"] {
+            write_runtime(
+                &cache.runtime_dir(version, "meshllm-native-linux-x86_64-cpu"),
+                version,
+                "meshllm-native-linux-x86_64-cpu",
+            );
+        }
+
+        let plan = cache
+            .prune_plan("0.80.18", NativeRuntimePruneMode::KeepActiveAndPrevious)
+            .unwrap();
+
+        assert_eq!(
+            plan.remove_dirs,
+            vec![cache.root().join("0.80.17.5"), cache.root().join("0.80.9"),]
+        );
+    }
+
+    #[test]
+    fn prune_removes_non_semver_directory_when_it_is_the_only_other_version() {
+        let temp = tempfile::tempdir().unwrap();
+        let cache = NativeRuntimeCache::new(temp.path().join("cache"));
+        for version in ["0.80.18", "0.80.18.5"] {
+            write_runtime(
+                &cache.runtime_dir(version, "meshllm-native-linux-x86_64-cpu"),
+                version,
+                "meshllm-native-linux-x86_64-cpu",
+            );
+        }
+
+        let plan = cache
+            .prune_plan("0.80.18", NativeRuntimePruneMode::KeepActiveAndPrevious)
+            .unwrap();
+
+        assert_eq!(plan.remove_dirs, vec![cache.root().join("0.80.18.5")]);
+    }
+
+    #[test]
+    fn prune_keeps_valid_previous_when_active_is_non_semver() {
+        let temp = tempfile::tempdir().unwrap();
+        let cache = NativeRuntimeCache::new(temp.path().join("cache"));
+        for version in ["0.80.17", "0.80.18", "custom-build"] {
+            write_runtime(
+                &cache.runtime_dir(version, "meshllm-native-linux-x86_64-cpu"),
+                version,
+                "meshllm-native-linux-x86_64-cpu",
+            );
+        }
+
+        let plan = cache
+            .prune_plan(
+                "custom-build",
+                NativeRuntimePruneMode::KeepActiveAndPrevious,
+            )
+            .unwrap();
+
+        assert_eq!(plan.remove_dirs, vec![cache.root().join("0.80.17")]);
     }
 
     #[test]

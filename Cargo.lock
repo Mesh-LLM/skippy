@@ -6289,6 +6289,7 @@ version = "0.80.0"
 dependencies = [
  "anyhow",
  "hex",
+ "semver",
  "serde",
  "serde_json",
  "sha2 0.11.3",
