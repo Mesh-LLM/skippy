@@ -21,9 +21,13 @@ the PR establishes a non-obvious invariant or belongs to a stack:
 2. **Do not hack around with:** list shortcuts you explicitly rejected so a
    follow-up agent does not re-introduce them under CI pressure.
 3. **Planned follow-up / stacked seams:** call out any staged types, traits, or
-   helpers whose consumer lives in the next PR in the stack, and annotate them
-   in code with `#[expect(dead_code, reason = "consumed by stacked PR ...")]`
-   rather than bare `#[allow(dead_code)]`.
+   helpers whose consumer lives in the next PR in the stack. Annotate only
+   items where `dead_code` actually fires (private items not reachable from
+   tests or another public path) with
+   `#[expect(dead_code, reason = "consumed by stacked PR ...")]` rather than
+   bare `#[allow(dead_code)]`. Do not annotate staged `pub` items or private
+   items exercised by unit tests: the lint does not fire for them, so the
+   expectation is unfulfilled and fails under `-D warnings`.
 
 ## When picking up an existing PR (CI fix, rebase, or review follow-up)
 
