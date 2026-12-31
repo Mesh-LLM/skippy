@@ -121,6 +121,16 @@ class StarterTests(unittest.TestCase):
         self.assertEqual(stat.S_IMODE((self.root / registry.REGISTRY).stat().st_mode), 0o640)
         self.assertFalse(os.path.lexists(self.root / starter.LOCK))
 
+    def test_generates_a_crate_next_to_every_registered_engine(self):
+        shutil.copyfile(ROOT / registry.REGISTRY, self.root / registry.REGISTRY)
+        for engine in registry.load(ROOT).values():
+            for relative in (engine.descriptor, engine.manifest, engine.notice):
+                if relative is not None:
+                    target = self.root / relative
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copyfile(ROOT / relative, target)
+        self.assert_generated("demo")
+
     def test_appends_to_compact_and_crlf_registries(self):
         for layout in ("compact", "crlf"):
             with self.subTest(layout):

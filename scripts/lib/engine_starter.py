@@ -247,8 +247,9 @@ def _validate(root, engines, registry_raw, staged, package):
         scratch = Path(scratch)
         files = {registry.REGISTRY: registry_raw}
         for engine in engines.values():
-            for relative in (engine.descriptor, engine.manifest):
-                files[relative] = _read(root, relative)
+            for relative in (engine.descriptor, engine.manifest, engine.notice):
+                if relative is not None:
+                    files[relative] = _read(root, relative)
         for relative in ("Cargo.toml", "fixtures/descriptor.json"):
             files[f"crates/{package}/{relative}"] = (staged / relative).read_bytes()
         for relative, data in files.items():
