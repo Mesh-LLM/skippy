@@ -2,6 +2,7 @@
 use std::num::{NonZeroU32, NonZeroUsize};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use super::command_waits::recv_within;
 use super::*;
 use crate::runtime_state::RuntimeVerificationRequest;
 use skippy_scheduler::step_plan::VerifyBatchCapability;
@@ -1094,7 +1095,7 @@ impl SchedulerWorker {
             if remaining.is_zero() {
                 break;
             }
-            match self.commands.recv_timeout(remaining) {
+            match recv_within(&self.commands, remaining) {
                 Ok(SchedulerCommand::Shutdown) | Err(std_mpsc::RecvTimeoutError::Disconnected) => {
                     self.shutdown_and_fail_all();
                     return false;

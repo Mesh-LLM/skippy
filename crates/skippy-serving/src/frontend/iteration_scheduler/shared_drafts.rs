@@ -2,6 +2,7 @@
 use std::collections::HashSet;
 use std::num::NonZeroUsize;
 
+use super::command_waits::recv_within;
 use super::*;
 use crate::runtime_state::draft_batch::RuntimeDraftRequest;
 use skippy_runtime::{DraftKind, DraftProposal};
@@ -188,7 +189,7 @@ impl SchedulerWorker {
                 "stage.scheduler_drafts_coalesce",
                 SpanLevel::Debug,
             );
-            let received = self.commands.recv_timeout(idle_budget);
+            let received = recv_within(&self.commands, idle_budget);
             span.end();
             idle_budget = idle_budget.saturating_sub(started.elapsed());
             match received {
