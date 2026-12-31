@@ -90,7 +90,8 @@ fn translate_request(
                 }) =>
         {
             Some(
-                json!({"type":"json_schema","json_schema":{"name":"anthropic_output","strict":true,"schema":format["schema"]}}),
+                json!({"type":"json_schema","json_schema":{"name":"anthropic_output","strict":true,"schema":format["schema"]}})
+                    .into(),
             )
         }
         Some(_) => {

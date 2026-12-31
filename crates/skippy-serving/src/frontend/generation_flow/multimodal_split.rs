@@ -32,7 +32,7 @@ impl StageOpenAiBackend {
     pub(in crate::frontend) fn generate_split_multimodal_text(
         &self,
         request: SplitMultimodalGeneration<'_>,
-        on_text_chunk: impl FnMut(&str) -> InferenceResult<()>,
+        on_text_chunk: impl FnMut(&str, usize) -> InferenceResult<()>,
     ) -> InferenceResult<GeneratedText> {
         let stop_value_storage =
             generation_stop_values(request.stop, request.prompt.chat_parse_metadata.as_deref());
@@ -260,6 +260,7 @@ impl StageOpenAiBackend {
             prefill.token_count,
             wire_sampling.clone(),
             request.prompt.chat_parse_metadata.as_deref(),
+            false,
         )?;
         write_stage_message_conditioned(&mut *stream, &message, request.downstream_wire_condition)
             .map_err(openai_io_error)?;
@@ -372,7 +373,7 @@ impl StageOpenAiBackend {
         Ok(reply)
     }
 
-    fn decode_split_media<F: FnMut(&str) -> InferenceResult<()>>(
+    fn decode_split_media<F: FnMut(&str, usize) -> InferenceResult<()>>(
         &self,
         execution: SplitMediaDecode<'_>,
         stream: &mut TcpStream,
@@ -521,6 +522,7 @@ impl StageOpenAiBackend {
             request.sampling.enabled.then_some(&request.sampling),
             None,
             true,
+            None,
             None,
         )?;
         if let Some(alignment) = batch_outcome.session_alignment {

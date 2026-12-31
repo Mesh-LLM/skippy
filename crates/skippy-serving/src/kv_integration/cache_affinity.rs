@@ -10,29 +10,26 @@ impl KvStageIntegration {
         config: &StageConfig,
         identities: &[PrefillKvIdentity],
     ) -> CacheAffinity {
+        self.peek_cache_affinity_with_staged(config, identities, None)
+    }
+
+    pub(crate) fn peek_cache_affinity_with_staged(
+        &self,
+        config: &StageConfig,
+        identities: &[PrefillKvIdentity],
+        staged_tokens: Option<usize>,
+    ) -> CacheAffinity {
         if !self.should_lookup() {
             return CacheAffinity::default();
         }
-        let radix = match self.radix.try_lock() {
-            Ok(radix) => radix,
-            Err(std::sync::TryLockError::WouldBlock) => return CacheAffinity::default(),
-            Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+        let (cache_epoch, matched_tokens) = match self.radix.try_lock() {
+            Ok(radix) => self.radix_affinity(&radix, identities),
+            Err(std::sync::TryLockError::WouldBlock) => (0, 0),
+            Err(std::sync::TryLockError::Poisoned(poisoned)) => {
+                self.radix_affinity(&poisoned.into_inner(), identities)
+            }
         };
-        let cache_epoch = radix.epoch();
-        let matched_tokens = identities
-            .iter()
-            .filter_map(|identity| match self.payload {
-                StagePrefixCachePayload::ResidentKv => self
-                    .peek_native_prefix(&radix, &identity.namespace, &identity.token_ids)
-                    .map(|hit| hit.matched_tokens),
-                StagePrefixCachePayload::KvRecurrent | StagePrefixCachePayload::FullState => radix
-                    .peek_recurrent(&identity.namespace, &identity.token_ids)
-                    .map(|hit| hit.matched_tokens),
-                StagePrefixCachePayload::Disabled => None,
-            })
-            .filter(|matched_tokens| self.meets_shared_prefix_min_tokens(*matched_tokens))
-            .max()
-            .unwrap_or(0);
+        let matched_tokens = matched_tokens.max(staged_tokens.unwrap_or_default());
         if matched_tokens == 0 {
             return CacheAffinity::default();
         }
@@ -48,6 +45,29 @@ impl KvStageIntegration {
             restore_cost: 0,
             cache_epoch,
         })
+    }
+
+    fn radix_affinity(
+        &self,
+        radix: &skippy_cache::UnifiedRadixCache<super::RadixResidentEntry, super::RadixExactEntry>,
+        identities: &[PrefillKvIdentity],
+    ) -> (u64, usize) {
+        let cache_epoch = radix.epoch();
+        let matched_tokens = identities
+            .iter()
+            .filter_map(|identity| match self.payload {
+                StagePrefixCachePayload::ResidentKv => self
+                    .peek_native_prefix(radix, &identity.namespace, &identity.token_ids)
+                    .map(|hit| hit.matched_tokens),
+                StagePrefixCachePayload::KvRecurrent | StagePrefixCachePayload::FullState => radix
+                    .peek_recurrent(&identity.namespace, &identity.token_ids)
+                    .map(|hit| hit.matched_tokens),
+                StagePrefixCachePayload::Disabled => None,
+            })
+            .filter(|matched_tokens| self.meets_shared_prefix_min_tokens(*matched_tokens))
+            .max()
+            .unwrap_or(0);
+        (cache_epoch, matched_tokens)
     }
 }
 

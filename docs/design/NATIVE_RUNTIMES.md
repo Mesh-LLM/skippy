@@ -41,6 +41,12 @@ serving does not need repository credentials.
 macOS defaults to Metal and other platforms default to CPU. Use
 `just build cpu` or `just build cuda` for an explicit backend.
 
+x86-64 runtimes for Linux and Windows hold two builds of ggml's CPU library, the
+only one compiled for AVX2: the usual one in `lib/`, and one that needs AVX but
+not AVX2, BMI2, FMA, or F16C in `cpu-avx/`. The manifest names what each needs
+in `platform.cpu_variants`, and the loader takes the second where the first
+can't run. A build with `GGML_NATIVE=ON` holds only its own.
+
 Release CI builds four host binaries and eleven runtime variants from
 [`ci/targets.json`](../../ci/targets.json). It verifies import/dependency
 closure, manifest identity, checksums, runtime discovery, no-driver CLI startup,

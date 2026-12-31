@@ -1,6 +1,10 @@
-use std::{net::SocketAddr, path::PathBuf};
+use std::{
+    net::SocketAddr,
+    path::{Path, PathBuf},
+};
 
 use anyhow::{Context, Result, ensure};
+use skippy_protocol::{StageAdmissionDescriptor, StageConfig, StageTopology, StageTopologyEntry};
 
 /// Parsed `plan-split` inputs, decoupled from clap.
 #[derive(Debug, Clone)]
@@ -12,7 +16,8 @@ pub struct PlanSplitCommand {
     pub ctx_size: u32,
     pub lanes: u32,
     pub n_gpu_layers: i32,
-    /// New directory for stage configs and their admission descriptors; never overwritten.
+    /// New directory for stage configs, their topology and admission descriptors; never
+    /// overwritten.
     pub output_dir: PathBuf,
 }
 
@@ -75,32 +80,63 @@ pub fn run(args: PlanSplitCommand) -> Result<()> {
     let topology = plan.topology();
     let model_id = &topology.model_id;
     let identity = plan.identity();
-    let admissions = plan.admissions();
-    let configs = plan.configs();
-    // All stages must be admitted before any output is published. Exclusive directory
-    // creation prevents accidental replacement of a previous deployment plan.
-    std::fs::create_dir(&args.output_dir).context("create new split plan directory")?;
-    for (index, config) in configs.iter().enumerate() {
-        std::fs::write(
-            args.output_dir.join(format!("stage-{index}.json")),
-            serde_json::to_vec_pretty(config)?,
-        )?;
-    }
-    std::fs::write(
-        args.output_dir.join("admissions.json"),
-        serde_json::to_vec_pretty(&serde_json::json!({
-            "schema_version": 2,
-            "stages": admissions.iter().map(admission_json).collect::<Vec<_>>()
-        }))?,
-    )?;
+    write_plan(&args.output_dir, plan.configs(), plan.admissions())?;
     crate::console::write_json(
         &serde_json::json!({"schema_version":2,"run_id":run_id,"model_id":model_id,"output_dir":args.output_dir,"topology":topology,"source_sha256":identity.source_model_sha256}),
     )
 }
 
+fn write_plan(
+    output_dir: &Path,
+    configs: &[StageConfig],
+    admissions: &[StageAdmissionDescriptor],
+) -> Result<()> {
+    let first = configs.first().context("split plan has no stages")?;
+    let topology = StageTopology {
+        topology_id: first.topology_id.clone(),
+        model_id: first.model_id.clone(),
+        stages: configs.iter().map(topology_entry).collect(),
+    };
+    // All stages must be admitted before any output is published. Exclusive directory
+    // creation prevents accidental replacement of a previous deployment plan.
+    std::fs::create_dir(output_dir).context("create new split plan directory")?;
+    for (index, config) in configs.iter().enumerate() {
+        std::fs::write(
+            output_dir.join(format!("stage-{index}.json")),
+            serde_json::to_vec_pretty(config)?,
+        )?;
+    }
+    // A stage config names only its neighbors. The final stage of a longer split
+    // finds here the address of stage 0, where it returns its predictions.
+    std::fs::write(
+        output_dir.join("topology.json"),
+        serde_json::to_vec_pretty(&topology)?,
+    )?;
+    std::fs::write(
+        output_dir.join("admissions.json"),
+        serde_json::to_vec_pretty(&serde_json::json!({
+            "schema_version": 2,
+            "stages": admissions.iter().map(admission_json).collect::<Vec<_>>()
+        }))?,
+    )?;
+    Ok(())
+}
+
+fn topology_entry(config: &StageConfig) -> StageTopologyEntry {
+    StageTopologyEntry {
+        stage_id: config.stage_id.clone(),
+        stage_index: config.stage_index,
+        host: None,
+        endpoint: config.bind_addr.clone(),
+        layer_start: config.layer_start,
+        layer_end: config.layer_end,
+        load_mode: config.load_mode.clone(),
+    }
+}
+
 // Human-readable evidence only; worker transport continues to use the canonical
 // protobuf admission representation owned by skippy-protocol.
-fn admission_json(a: &skippy_protocol::StageAdmissionDescriptor) -> serde_json::Value {
+fn admission_json(a: &StageAdmissionDescriptor) -> serde_json::Value {
     serde_json::json!({
         "version": a.version, "package_id": a.package_id, "plan_id": a.plan_id,
         "layer_start": a.layer_start, "layer_end": a.layer_end,
@@ -161,5 +197,52 @@ mod tests {
         };
         assert!(run(args).unwrap_err().to_string().contains("distinct"));
         assert!(!root.path().join("plan").exists());
+    }
+
+    #[test]
+    fn plan_directory_records_the_address_and_layers_of_every_stage() {
+        let root = tempfile::tempdir().unwrap();
+        let output_dir = root.path().join("plan");
+        let configs: Vec<_> = (0..3)
+            .map(|index| StageConfig {
+                topology_id: "plan".into(),
+                model_id: "model".into(),
+                stage_id: format!("stage-{index}"),
+                stage_index: index,
+                layer_start: index * 4,
+                layer_end: index * 4 + 4,
+                bind_addr: format!("127.0.0.1:{}", 9400 + index),
+                ..StageConfig::default()
+            })
+            .collect();
+
+        write_plan(&output_dir, &configs, &[]).unwrap();
+
+        let topology: StageTopology =
+            serde_json::from_slice(&std::fs::read(output_dir.join("topology.json")).unwrap())
+                .unwrap();
+        assert_eq!(topology.topology_id, "plan");
+        assert_eq!(topology.model_id, "model");
+        let stages: Vec<_> = topology
+            .stages
+            .iter()
+            .map(|stage| {
+                (
+                    stage.stage_index,
+                    stage.endpoint.as_str(),
+                    (stage.layer_start, stage.layer_end),
+                )
+            })
+            .collect();
+        assert_eq!(
+            stages,
+            [
+                (0, "127.0.0.1:9400", (0, 4)),
+                (1, "127.0.0.1:9401", (4, 8)),
+                (2, "127.0.0.1:9402", (8, 12)),
+            ]
+        );
+        assert!(output_dir.join("stage-2.json").exists());
+        assert!(output_dir.join("admissions.json").exists());
     }
 }

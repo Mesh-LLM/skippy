@@ -1,6 +1,8 @@
 use anyhow::bail;
 use serde_json::json;
 
+use super::super::judge_position;
+use super::super::sampling::{DrawRule, Filter, TokenRule};
 use super::*;
 use crate::turn::TurnBinding;
 use crate::wire::{RECEIPT_VERSION, StageCommitment};
@@ -51,11 +53,17 @@ impl Vocabulary for Toy {
 
 /// The tokens the sampler forces over `sampled`, by index: one entry per
 /// sampled token, `Some` where the sampler forced it.
-fn forced(budget: i32, prefill: &[i32], sampled: &[i32]) -> Vec<Option<i32>> {
+fn forced_with(
+    budget: i32,
+    ends: &[&[i32]],
+    forced_tokens: &[i32],
+    prefill: &[i32],
+    sampled: &[i32],
+) -> Vec<Option<i32>> {
     let mut machine = Machine::new(
         vec![vec![START]],
-        vec![END.to_vec(), vec![OTHER_END]],
-        END.to_vec(),
+        ends.iter().map(|seq| seq.to_vec()).collect(),
+        forced_tokens.to_vec(),
         budget,
     );
     let mut whole = |token: i32| Ok(ends_a_character(&Toy.piece(token)?));
@@ -70,6 +78,10 @@ fn forced(budget: i32, prefill: &[i32], sampled: &[i32]) -> Vec<Option<i32>> {
             forced
         })
         .collect()
+}
+
+fn forced(budget: i32, prefill: &[i32], sampled: &[i32]) -> Vec<Option<i32>> {
+    forced_with(budget, &[&END, &[OTHER_END]], &END, prefill, sampled)
 }
 
 #[test]
@@ -204,6 +216,145 @@ fn a_prefill_that_opens_the_reasoning_starts_the_count() {
     );
 }
 
+#[test]
+fn prompt_tokens_do_not_consume_the_forced_end_sequence() {
+    struct Case<'a> {
+        label: &'a str,
+        budget: i32,
+        ends: &'a [&'a [i32]],
+        forced: &'a [i32],
+        prefill: &'a [i32],
+        sampled: &'a [i32],
+        expected: &'a [Option<i32>],
+    }
+
+    let cases = [
+        Case {
+            label: "single-token forced end after open prompt with trailing token",
+            budget: 0,
+            ends: &[&[OTHER_END]],
+            forced: &[OTHER_END],
+            prefill: &[START, 1],
+            sampled: &[OTHER_END, 2, 3],
+            expected: &[Some(OTHER_END), None, None],
+        },
+        Case {
+            label: "multi-token forced end after open prompt with trailing tokens",
+            budget: 0,
+            ends: &[&[20, 21, 22]],
+            forced: &[20, 21, 22],
+            prefill: &[START, 1, 2],
+            sampled: &[20, 21, 22, 3],
+            expected: &[Some(20), Some(21), Some(22), None],
+        },
+        Case {
+            label: "prompt closes reasoning after trailing token",
+            budget: 0,
+            ends: &[&[OTHER_END]],
+            forced: &[OTHER_END],
+            prefill: &[START, 1, OTHER_END],
+            sampled: &[2, 3],
+            expected: &[None, None],
+        },
+        Case {
+            label: "prompt closes multi-token reasoning after trailing token",
+            budget: 0,
+            ends: &[&END],
+            forced: &END,
+            prefill: &[START, 1, END[0], END[1]],
+            sampled: &[2, 3],
+            expected: &[None, None],
+        },
+        Case {
+            label: "generated forcing preserves trailing suffix after end tag",
+            budget: 0,
+            ends: &[&[OTHER_END]],
+            forced: &[OTHER_END, 20, 21],
+            prefill: &[START, 1],
+            sampled: &[OTHER_END, 20, 21, 2],
+            expected: &[Some(OTHER_END), Some(20), Some(21), None],
+        },
+        Case {
+            label: "budget exhausted mid-prompt keeps forced sequence intact",
+            budget: 1,
+            ends: &[&[OTHER_END]],
+            forced: &[OTHER_END],
+            prefill: &[START, 1, 2],
+            sampled: &[OTHER_END, 3],
+            expected: &[Some(OTHER_END), None],
+        },
+        Case {
+            label: "multi-token end tag spanning budget exhaustion in prompt closes block",
+            budget: 1,
+            ends: &[&END],
+            forced: &END,
+            prefill: &[START, END[0], END[1]],
+            sampled: &[2, 3],
+            expected: &[None, None],
+        },
+        Case {
+            label: "multi-token end tag spanning character wait in prompt closes block",
+            budget: 1,
+            ends: &[&END],
+            forced: &END,
+            prefill: &[START, HALF, END[0], END[1]],
+            sampled: &[2],
+            expected: &[None],
+        },
+        Case {
+            label: "over-budget closed prompt block re-arms on later prompt start tag",
+            budget: 1,
+            ends: &[&END],
+            forced: &END,
+            prefill: &[START, 1, 2, 3, END[0], END[1], 4, START, 5],
+            sampled: &[END[0], END[1], 6],
+            expected: &[Some(END[0]), Some(END[1]), None],
+        },
+        Case {
+            label: "partial end tag at prompt end still forces full end sequence",
+            budget: 1,
+            ends: &[&END],
+            forced: &END,
+            prefill: &[START, END[0]],
+            sampled: &[END[0], END[1], 2],
+            expected: &[Some(END[0]), Some(END[1]), None],
+        },
+    ];
+    for case in cases {
+        assert_eq!(
+            forced_with(
+                case.budget,
+                case.ends,
+                case.forced,
+                case.prefill,
+                case.sampled,
+            ),
+            case.expected,
+            "{}",
+            case.label,
+        );
+    }
+
+    let open_single = json!({ "start": "<think>", "ends": ["<|end|>"], "prefill": "<think> 1" });
+    let turn = receipt(&statement(0, open_single), &[OTHER_END, 2]);
+    let forcing = replay(&turn, Some(&Toy));
+    assert_eq!(
+        (4..6).map(|p| forcing.forced_at(p)).collect::<Vec<_>>(),
+        [Some(OTHER_END), None]
+    );
+
+    let mut empty_forced = Machine::new(vec![vec![START]], vec![END.to_vec()], Vec::new(), 1);
+    let mut whole = |token: i32| Ok(ends_a_character(&Toy.piece(token)?));
+    for token in [START, 1, 2] {
+        empty_forced.accept(token, &mut whole).unwrap();
+    }
+    assert_eq!(empty_forced.state, State::Forcing);
+    assert_eq!(empty_forced.forcing(), None);
+    assert_eq!(empty_forced.state, State::Done);
+    empty_forced.accept(START, &mut whole).unwrap();
+    assert_eq!(empty_forced.state, State::Counting);
+}
+
 fn statement(budget: i64, reasoning: serde_json::Value) -> String {
     turn::sampled(&json!({
         "temperature": 0.7,
@@ -269,6 +420,65 @@ fn a_replay_names_the_positions_the_sampler_forced() {
     assert!(forcing.unjudged().is_none());
     // tokens that are not the turn's own are not the sampler's
     assert_eq!(forcing.forced_at(3), None);
+}
+
+#[test]
+fn a_zero_budget_does_not_let_the_reasoning_open_again() {
+    // the prefill opened the reasoning, so the end tag is forced first
+    let turn = receipt(&statement(0, tags()), &[END[0], END[1], 1, 2]);
+    let forcing = replay(&turn, Some(&Toy));
+    let masked: Vec<&[i32]> = (4..9).map(|p| forcing.masked_at(p)).collect();
+    assert_eq!(masked, [&[][..], &[], &[START], &[START], &[]]);
+
+    // the opener has the best logit, and the sampler left it no chance
+    let mut logits = vec![0.0; 64];
+    logits[START as usize] = 9.0;
+    logits[1] = 5.0;
+    let top_one = TokenRule::Filtered {
+        filters: vec![Filter::TopK(1)],
+        biases: Vec::new(),
+        draw: DrawRule::Single,
+    };
+    let pass = |rule: &TokenRule, forcing: &Forcing, sampled| {
+        judge_position(rule, forcing, 6, &logits, sampled)
+            .unwrap()
+            .pass
+    };
+    for rule in [&TokenRule::Greedy, &top_one] {
+        assert!(pass(rule, &forcing, 1), "{rule:?}");
+        assert!(!pass(rule, &forcing, START), "{rule:?}");
+        assert!(!pass(rule, &forcing, 2), "{rule:?}");
+        assert!(!pass(rule, &Forcing::Free, 1), "{rule:?}");
+    }
+
+    // the verdict says that the budget is why, since the logits do not show it
+    let verdict =
+        |sampled| judge_position(&TokenRule::Greedy, &forcing, 6, &logits, sampled).unwrap();
+    assert!(verdict(START).masked && verdict(START).margin > 0.0);
+    assert!(!verdict(1).masked && !verdict(2).masked);
+
+    // the first block may open, and a budget lets another one open
+    let first = json!({ "start": "<think>", "ends": ["</think>"] });
+    let turn = receipt(&statement(0, first), &[1, START, END[0], END[1], 2]);
+    let forcing = replay(&turn, Some(&Toy));
+    let masked: Vec<usize> = (4..9).map(|p| forcing.masked_at(p).len()).collect();
+    assert_eq!(masked, [0, 0, 0, 0, 1]);
+    let turn = receipt(&statement(1, tags()), &[1, END[0], END[1], 2, 3]);
+    let forcing = replay(&turn, Some(&Toy));
+    assert!((4..9).all(|p| forcing.masked_at(p).is_empty()));
+}
+
+#[test]
+fn an_opener_of_two_tokens_is_masked_once_its_first_is_read() {
+    let mut machine = Machine::new(vec![vec![60, 61]], vec![vec![20]], vec![20], 0);
+    let mut whole = |_| Ok(true);
+    let mut masked = Vec::new();
+    for token in [60, 61, 20, 60, 5] {
+        machine.forcing();
+        masked.push(machine.masked());
+        machine.accept(token, &mut whole).unwrap();
+    }
+    assert_eq!(masked, [vec![], vec![], vec![], vec![], vec![61]]);
 }
 
 #[test]

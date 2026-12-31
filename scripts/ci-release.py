@@ -13,11 +13,16 @@ from lib import ci_artifacts as artifacts
 from lib.ci_process import cancel_on_signal, capture, command
 from lib.ci_targets import targets, validate_native_identity
 from lib.ci_vulkan import DEVICE_TYPES, VENDORS
+from lib import engine_qualification, engine_release
+from lib.engine_registry import load as load_engines
 from lib.release_version import bump, parse_tag, workspace_version
 
 # The host installer downloads this name; keep both in step with
 # NativeRuntimeCatalog in crates/skippy-runtime-install/src/types.rs.
 CATALOG = "native-runtimes.json"
+ENGINE_CATALOG = engine_release.CATALOG
+# The engine_products job uploads exactly the staged roster, archives and sidecars here.
+ENGINE_INPUTS = "release-engines"
 RELEASES_URL = "https://github.com/Mesh-LLM/skippy/releases"
 
 
@@ -158,6 +163,21 @@ def inventory(tag, input_dir, source):
         artifacts.write_json(runtime_catalog, catalog(tag, entries))
         artifacts.write_checksum(runtime_catalog)
         assets[CATALOG] = artifacts.digest(runtime_catalog)
+        root = Path.cwd()
+        registered = load_engines(root)
+        engines = engine_release.read_verified(root, registered, input_dir / ENGINE_INPUTS,
+                                               tag, source, exact=True)
+        for line in engine_status(root, registered, engines):
+            print(line)
+        for name, (_, data) in engines.items():
+            (stage / name).write_bytes(data)
+            artifacts.write_checksum(stage / name)
+            assets[name] = artifacts.digest(stage / name)
+        engine_catalog = stage / ENGINE_CATALOG
+        engine_catalog.write_bytes(engine_release.catalog_bytes(
+            engine_release.catalog(tag, source, engines, RELEASES_URL)))
+        artifacts.write_checksum(engine_catalog)
+        assets[ENGINE_CATALOG] = artifacts.digest(engine_catalog)
         index = stage / "release.json"
         artifacts.write_json(index, {
             "schema_version": 1, "tag": tag, "source": source,
@@ -175,6 +195,33 @@ def inventory(tag, input_dir, source):
     ))
 
 
+def engine_status(root, registered, verified):
+    """The device qualification of every packaged engine, pending included."""
+    return engine_qualification.release_lines(
+        engine_qualification.load(root, registered), [package for package, _ in verified.values()])
+
+
+def engine_notes(directory, body):
+    """State each engine's device qualification below the source line of a release body.
+
+    Regrouping keeps text above the first entry, but drops text below the last
+    entry when the body has no changelog link. Lines already present stay put.
+    """
+    release = verify(directory)
+    text = body.read_text(encoding="utf-8")
+    if not carries_source(text, release["source"]):
+        raise ValueError("release body does not open with its source line")
+    root = Path.cwd()
+    registered = load_engines(root)
+    engines = engine_release.read_verified(
+        root, registered, directory, release["tag"], release["source"], exact=False)
+    present = text.splitlines()
+    missing = [line for line in engine_status(root, registered, engines) if line not in present]
+    if missing:
+        source, rest = present[0], "\n".join(present[1:]).strip("\n")
+        body.write_text("\n\n".join(filter(None, [source, *missing, rest])) + "\n", encoding="utf-8")
+
+
 def verify(directory):
     index = directory / "release.json"
     release = artifacts.read_json(index)
@@ -189,7 +236,9 @@ def verify(directory):
     tag = release["tag"]
     version(tag)
     archives = {f"skippy-{tag}-{variant}.tar.gz" for variant in runtimes}
-    filenames = archives | {CATALOG}
+    root = Path.cwd()
+    engines = load_engines(root)
+    filenames = archives | {CATALOG} | engine_release.asset_names(engines) | {ENGINE_CATALOG}
     if type(release["assets"]) is not dict or set(release["assets"]) != filenames:
         raise ValueError("release archive roster mismatch")
     for name, expected in release["assets"].items():
@@ -200,6 +249,7 @@ def verify(directory):
     artifacts.check_checksum(index)
     verify_catalog(artifacts.read_json(directory / CATALOG), tag,
                    {name: release["assets"][name] for name in archives})
+    engine_release.verify_release(root, engines, directory, tag, release["source"], RELEASES_URL)
     assets = filenames | {index.name}
     if {file.name for file in directory.iterdir()} != assets | {name + ".sha256" for name in assets}:
         raise ValueError("release contains unrecognized assets")
@@ -261,6 +311,7 @@ def main():
         (prepare, (("tag", str), ("input_dir", Path))),
         (prepare_candidate, (("tag", str), ("input_dir", Path))),
         (verify, (("directory", Path),)),
+        (engine_notes, (("directory", Path), ("body", Path))),
         (admit_draft, (("path", Path),)),
         (select, (("tag", str), ("path", Path))),
         (upload_plan, (("directory", Path), ("path", Path))),

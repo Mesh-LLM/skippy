@@ -3,7 +3,8 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use skippy_guardrails::{
-    CompactionConfig, CompactionOverride, CompactionRequest, MESH_COMPACT_FIELD, compact_messages,
+    CompactionConfig, CompactionDecision, CompactionOverride, CompactionRequest,
+    MESH_COMPACT_FIELD, compact_messages,
 };
 
 use crate::{
@@ -34,6 +35,12 @@ impl CompactingInferenceBackend {
         &self,
         mut request: GenerationRequest,
     ) -> InferenceResult<GenerationRequest> {
+        let override_value = CompactionOverride::from_value(request.extra.get(MESH_COMPACT_FIELD));
+        if override_value == CompactionOverride::InvalidType {
+            return Err(InferenceError::invalid_request(format!(
+                "{MESH_COMPACT_FIELD} must be a boolean"
+            )));
+        }
         let messages = request
             .messages
             .iter()
@@ -42,14 +49,26 @@ impl CompactingInferenceBackend {
             .map_err(|error| {
                 InferenceError::internal(format!("serialize chat messages: {error}"))
             })?;
-        let override_value = CompactionOverride::from_value(request.extra.get(MESH_COMPACT_FIELD));
-        let (messages, _report) = compact_messages(
+        let (messages, report) = compact_messages(
             CompactionRequest {
                 messages,
                 override_value,
             },
             self.config,
         );
+        if report.decision == CompactionDecision::Compacted {
+            // The client gets no sign of it, and the answer may miss what the
+            // removed messages said.
+            tracing::info!(
+                forced = override_value == CompactionOverride::Enabled,
+                estimated_tokens_before = report.estimated_tokens_before,
+                estimated_tokens_after = report.estimated_tokens_after,
+                dropped_tool_results = report.dropped_tool_results,
+                dropped_nudges = report.dropped_nudges,
+                dropped_reasoning = report.dropped_reasoning,
+                "compacted a chat request"
+            );
+        }
         request.messages = messages
             .into_iter()
             .map(serde_json::from_value)

@@ -16,6 +16,9 @@ inputs:
   smoke:
     description: Select inference smoke, artifact smoke, or none for a package-only runtime.
     default: inference
+  old-cpu-smoke:
+    description: Then run inference with the CPU library that x86-64 machines without AVX2 load.
+    default: 'false'
   windows-cuda:
     description: Pinned CUDA toolkit version to provision on the hosted Windows builder.
     default: ''
@@ -51,8 +54,6 @@ runs:
         $gitRoot = Split-Path (Split-Path (Get-Command git.exe).Source)
         Join-Path $gitRoot 'bin' | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
         'SKIPPY_PYTHON=python' | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-        # ort-sys rc.12 stages DLLs relative to Cargo's old OUT_DIR layout.
-        '__CARGO_TEMPORARY_BUILD_DIR_NEW_LAYOUT_OPT_OUT=1' | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
     # CMake, Ninja, nvcc, and the HIP compilers need the MSVC tools on PATH;
     # rustc locates Visual Studio itself, the native stage does not.
     - name: Enable the MSVC developer environment
@@ -186,6 +187,20 @@ runs:
         compression-level: 0
         overwrite: true
         retention-days: 7
+    # Keep the uploaded package unchanged. Linux reuses the verified fixture
+    # from its first smoke. Windows has only verified the archive so far.
+    - name: Admit pinned Qwen3 fixture for the Windows CPU fallback
+      if: inputs.old-cpu-smoke == 'true' && runner.os == 'Windows'
+      shell: bash
+      run: just ci-model-fetch
+    - name: Run the packaged CPU library for machines without AVX2
+      if: inputs.old-cpu-smoke == 'true'
+      shell: bash
+      env:
+        RUNTIME_ID: ${{ inputs.runtime-id }}
+        SKIPPY_CI_EMULATOR: ${{ runner.os == 'Linux' && 'qemu-x86_64 -cpu SandyBridge' || '' }}
+        SKIPPY_CI_CPU_FALLBACK: ${{ runner.os == 'Windows' && '1' || '' }}
+      run: just ci-smoke "$RUNTIME_ID" "dist/products/$RUNTIME_ID"
     - uses: ./.github/actions/report-sccache
       if: ${{ !cancelled() && env.SCCACHE != '' }}
       with:

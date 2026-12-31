@@ -140,9 +140,13 @@ def admit():
         sha = run["head_sha"]
     elif name == "pull_request_target":
         sha = event["pull_request"]["head"]["sha"]
+    elif name == "push":
+        if os.environ.get("GITHUB_REF") != "refs/heads/main":
+            raise ValueError("push qualification requires refs/heads/main")
+        sha = os.environ["GITHUB_SHA"]
     else:
         sha = os.environ["GITHUB_SHA"]
-    profile = ("pr" if is_pr else "nightly" if name == "schedule"
+    profile = ("pr" if is_pr or name == "push" else "nightly" if name == "schedule"
                else os.environ.get("QUALIFICATION_PROFILE", "release"))
     plan(profile, sha)
     if is_pr:

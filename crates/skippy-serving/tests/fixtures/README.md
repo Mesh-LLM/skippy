@@ -42,3 +42,15 @@ should differ only where parser behaviour changed. A `THROW` marker in place of 
 deserialize the payload as JSON directly and fail on a `THROW` line rather than
 skipping it, so a new one appearing turns into a failing test — a behaviour
 change worth reading before committing.
+
+# Client response schemas
+
+`client-response-schemas.json` holds the JSON Schemas that openai-node
+(`zodResponseFormat`, Zod v3 and v4) and openai-python (`to_strict_json_schema`,
+Pydantic v1 and v2) put in a request. They come from the snapshots in the test
+files each entry names; both libraries are licensed under Apache-2.0. The zod
+entry puts in one object what the function it names writes for `z.int()`,
+`z.int32()`, `.min(0).max(23)`, `.positive()` and `.nullable()`. The schema check
+in `src/frontend/request/structured_output/schema.rs` has to admit all of them.
+The one Zod v4 snapshot left out refers to its own root (`"$ref": "#"`), which
+the native converter does not support.

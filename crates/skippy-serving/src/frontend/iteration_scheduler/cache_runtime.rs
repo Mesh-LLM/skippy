@@ -1,14 +1,15 @@
 use super::{
     CacheRuntimeContext, GlobalRuntimeMutation, IterationScheduler, RuntimeOperation,
     SchedulerCommand, SchedulerRuntimeOutcome, WhenQueueFull, cache_runtime_operation,
-    wait_for_cache_runtime,
+    wait_for_cache_result,
 };
+use crate::kv_integration::PreparedExactStateRestore;
 use crate::kv_integration::scheduling::CacheSchedulingPolicy;
 use skippy_inference_api::InferenceResult;
 use skippy_scheduler::{
     CacheAffinity, CacheAwareCandidate, PriorityPassovers, order_cache_aware_candidates,
 };
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 pub(super) type CacheAffinityRefresh = Box<dyn Fn() -> CacheAffinity + Send>;
@@ -70,6 +71,20 @@ impl CacheRuntimeQueue {
             aging_cost_per_turn,
             group_waiting_prefixes,
         }
+    }
+
+    /// A saturated wave can defer every restore indefinitely. Drop dead
+    /// operations before testing wave admission, even when no work can run.
+    pub(super) fn prune_inactive(&mut self) {
+        let before = self.operations.len();
+        self.operations.retain(|queued| {
+            queued
+                .operation
+                .control
+                .as_ref()
+                .is_none_or(|control| control.ensure_active().is_ok())
+        });
+        self.order_dirty |= self.operations.len() != before;
     }
 
     pub(super) fn is_empty(&self) -> bool {
@@ -338,6 +353,7 @@ pub(crate) struct CacheAwareRuntimeRequest<'a> {
     pub(crate) priority: u64,
     pub(crate) scheduling: CacheSchedulingPolicy,
     pub(crate) refresh_affinity: CacheAffinityRefresh,
+    pub(crate) prepared: Option<PreparedExactStateRestore>,
 }
 
 impl IterationScheduler {
@@ -350,6 +366,7 @@ impl IterationScheduler {
         operation: impl FnOnce(
             &mut GlobalRuntimeMutation<'_>,
             &CacheRuntimeContext,
+            Option<PreparedExactStateRestore>,
         ) -> InferenceResult<T>
         + Send
         + 'static,
@@ -357,13 +374,29 @@ impl IterationScheduler {
     where
         T: Send + 'static,
     {
+        // The request may stop waiting while the command is still in the
+        // channel. Only the worker can take ownership for an active import.
+        let pending = request
+            .prepared
+            .map(|prepared| Arc::new(Mutex::new(Some(prepared))));
+        let worker_pending = pending.clone();
         let (runtime_operation, result, control) = cache_runtime_operation(
             label,
             request.operation_id,
             request.deadline,
             request.cancellation,
-            operation,
+            move |runtime, control| {
+                let prepared = worker_pending.and_then(|pending| {
+                    pending
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .take()
+                });
+                control.ensure_active()?;
+                operation(runtime, control, prepared)
+            },
         );
+        control.ensure_active()?;
         self.enqueue_command(
             SchedulerCommand::ExecuteCacheAwareRuntime(
                 runtime_operation,
@@ -377,7 +410,14 @@ impl IterationScheduler {
                 cancellation: request.cancellation,
             },
         )?;
-        wait_for_cache_runtime(result, &control)
+        let outcome = wait_for_cache_result(result, &control, "iteration scheduler stopped");
+        if let Some(pending) = pending {
+            let _ = pending
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take();
+        }
+        outcome
     }
 }
 

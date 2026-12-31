@@ -55,7 +55,7 @@ contract; no downstream product's workflow topology applies here.
   Only an explicit successful unrelated route can avoid the seven Spark configurations. Matching PRs automatically run
   qualification on each head without a label. Skipped admission or matrix jobs
   cannot satisfy qualification or `PR checks`; nightly and releases stay automatic. Main pushes
-  do not start the Spark ladder. `PR checks` reads protected trigger paths and the same complete-diff inference
+  start the `pr`-profile Spark ladder only when one of the tracked PR-baseline workload-input paths changes, so PR comparisons rebaseline without waiting for the next nightly. `PR checks` reads protected trigger paths and the same complete-diff inference
   route to determine which runs it expects. Hosted offline
   automation gates Quality canary and package jobs; Quality canary gates package
   jobs whenever source checks apply. Full CI
@@ -65,7 +65,15 @@ contract; no downstream product's workflow topology applies here.
   compiler-image runners.
   Tagged releases add device smoke on those exact archives, including x64 CUDA 13.
   Windows ARM64 CPU is package-only in full CI and releases. Windows x64 CPU
-  retains archive verification. Full CI additionally requires
+  retains archive verification, and runs its CPU library for machines without
+  AVX2 on the fixture, with the usual one made unreadable. The Linux x64 CPU job
+  repeats its smoke on an emulated Sandy Bridge CPU, which first has to refuse
+  the package without the AVX fallback. The workflow verifies and extracts
+  the pinned static emulator before checking out the candidate. Ubuntu
+  24.04's QEMU 8.2 can crash at startup.
+  Only the emulated server uses a 16-token warmup microbatch and the full
+  ten-minute readiness window.
+  Full CI additionally requires
   two native Windows VM smoke jobs: CUDA 12 and 13 share one guest; ROCm has one.
   Nightly, release and llama-upgrade callers reuse them. GPU manifest rows
   require source/archive-bound inference receipts. Short PR CI skips these jobs.
@@ -90,6 +98,9 @@ contract; no downstream product's workflow topology applies here.
   requires its actual admission/CI/inference jobs, not a fork-controlled job name.
   Its run title is the candidate SHA; GitHub records main in `workflow_run` run
   metadata. Keep aggregate wake routing and concurrency bound to that title.
+- `.github/workflows/windows-tests.yml` runs Clippy on hosted Windows, and the
+  Rust tests that need neither a native engine nor the llama.cpp sources. It is
+  outside `ci.yml` and `PR checks`, so it never gates a merge or a release.
 - `.github/workflows/deny.yml` runs `just deny` against the RustSec advisory
   database (policy in `deny.toml`) for both the main and `skippy-api-rs`
   workspaces on pushes to main, on PRs that touch a manifest, a lockfile or

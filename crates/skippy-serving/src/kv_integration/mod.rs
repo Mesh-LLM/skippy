@@ -30,6 +30,8 @@ mod cache_affinity;
 mod cache_payload;
 mod config;
 mod exact_state;
+#[cfg(test)]
+pub(crate) use exact_state::resident_preference::tests as restore_fixture;
 pub(crate) mod scheduling;
 pub use scheduling::{PREFILL_ADMISSION_ENV, prefill_admission_override};
 mod snapshot_validation;

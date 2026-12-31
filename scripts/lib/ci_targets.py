@@ -44,6 +44,10 @@ def validate_native_identity(directory, host, runtime, expected_arches=None):
         != (host["os"], host["arch"], runtime["backend"])
     ):
         raise ValueError("native manifest platform/backend does not match matrix row")
+    if host["arch"] == "x86_64" and all(
+        "avx2" in variant["features"] for variant in platform_value.get("cpu_variants", [])
+    ):
+        raise ValueError("native runtime has no CPU library for x86-64 without AVX2")
     if runtime["backend"] == "cuda":
         major = backend["cuda"]["toolkit_major"]
         if type(major) is not int or major != int(runtime["toolkit"].split(".")[0]):

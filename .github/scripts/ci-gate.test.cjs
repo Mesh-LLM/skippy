@@ -23,6 +23,7 @@ function results({ automation = true, code = true, packages = false, native = fa
   if (automation) required.push('automation');
   if (selected) required.push('plan');
   if (code) required.push('quality');
+  if (code || full) required.push('engine_products');
   if (full) required.push('native_contracts', 'smoke_linux_x86_64_vulkan_nvidia', 'smoke_linux_x86_64_vulkan_amd', ...packageJobs, ...windowsSmokes);
   else if (packages) required.push(...prPackages);
   if (native) required.push('native_contracts', ...nativePackages);
@@ -36,8 +37,8 @@ function results({ automation = true, code = true, packages = false, native = fa
   return needs;
 }
 
-function gate(needs, release = false) {
-  evaluate({ env: { CHECK_RESULTS: JSON.stringify(needs), RELEASE_SMOKE: String(release) } });
+function gate(needs, release = false, candidate = false) {
+  evaluate({ env: { CHECK_RESULTS: JSON.stringify(needs), RELEASE_SMOKE: String(release), UPGRADE_CANDIDATE: String(candidate) } });
 }
 
 test('protected pull_request_target skips CI when trusted admission skips changes', () => {
@@ -77,6 +78,33 @@ test('macOS packaging checks the pinned Rust toolchain before building', () => {
   assert.match(action, /if: runner\.os == 'macOS'\n +shell: bash\n +run: bash scripts\/ci-macos-rust\.sh/);
   assert.ok(action.indexOf('uses: ./.github/actions/source') < action.indexOf('ci-macos-rust.sh'));
   assert.ok(action.indexOf('ci-macos-rust.sh') < action.indexOf('just ci-host'));
+});
+
+test('Linux x64 prepares the pinned emulator before checking out candidate code', () => {
+  const job = workflow.split('\n  package_linux_x86_64_cpu:\n')[1].split(/\n  \w+:\n/)[0];
+  const [setup, checkout] = job.split('uses: actions/checkout@');
+  assert.ok(checkout);
+  assert.match(setup, /QEMU_SHA256: [0-9a-f]{64}\n/);
+  const verify = setup.indexOf('sha256sum --check');
+  const extract = setup.indexOf('dpkg-deb --fsys-tarfile');
+  assert.ok(verify >= 0 && verify < extract && extract < setup.indexOf('>> "$GITHUB_PATH"'));
+  assert.doesNotMatch(setup, /scripts\/|uses: \.\//);
+});
+
+test('only x64 CPU packages run a second smoke without opening another shared cache', () => {
+  for (const row of rows) {
+    const job = `package_${row.id.replaceAll('-', '_')}`;
+    const body = workflow.split(`\n  ${job}:\n`)[1].split(/\n  \w+:\n/)[0];
+    assert.equal(body.includes("old-cpu-smoke: 'true'"), ['linux-x86_64-cpu', 'windows-x86_64-cpu'].includes(row.id), job);
+  }
+  const action = readFileSync(join(__dirname, '../actions/ci-package/action.yml'), 'utf8');
+  const fallback = action.split('    - name: Upload package\n')[1].split('    - uses: ./.github/actions/report-sccache')[0];
+  assert.doesNotMatch(fallback, /uses: (?:actions\/cache|\.\/.github\/actions\/(?:cache|ci-smoke))/);
+  assert.match(fallback, /inputs\.old-cpu-smoke == 'true' && runner\.os == 'Windows'\n +shell: bash\n +run: just ci-model-fetch/);
+  assert.doesNotMatch(fallback, /bash scripts\//);
+  assert.match(fallback, /SKIPPY_CI_EMULATOR: .*runner\.os == 'Linux' && 'qemu-x86_64 -cpu SandyBridge'/);
+  assert.match(fallback, /SKIPPY_CI_CPU_FALLBACK: .*runner\.os == 'Windows' && '1'/);
+  assert.match(fallback, /run: just ci-smoke "\$RUNTIME_ID" "dist\/products\/\$RUNTIME_ID"/);
 });
 
 test('separate device smoke consumes prebuilt artifacts without restoring build caches', () => {
@@ -132,6 +160,8 @@ test('release publication consumes prepared assets and independently verifies th
   assert.doesNotMatch(publish, /release-prepare-candidate|release-product-/);
   assert.match(publish, /ARTIFACT_ONLY: \$\{\{ needs.verify.outputs.artifact_only \}\}/);
   assert.match(publish, /PACKAGE_ONLY: \$\{\{ needs.verify.outputs.package_only \}\}/);
+  const notes = publish.indexOf('just release-engine-notes dist/release "$body_file"');
+  assert.ok(notes > verification && notes < publish.indexOf('--notes-file "$body_file"'));
 });
 
 test('crates.io publishes from the verified stable tag when enabled', () => {
@@ -305,6 +335,101 @@ test('missing, skipped, failed and cancelled required work cannot pass full CI',
   assert.throws(() => gate(invalid), /active runtime matrix/);
 });
 
+test('engine products run on hosted CPU for code and full CI and the gate requires them', () => {
+  const body = workflow.split('\n  engine_products:\n')[1].split(/\n  \w+:\n/)[0];
+  assert.ok(declared.includes('engine_products'));
+  assert.ok(!packageJobs.includes('engine_products'));
+  assert.match(body, /^    needs: \[changes, plan, automation\]$/m);
+  assert.match(body, /runs-on: .*'ubuntu-24.04'/);
+  assert.doesNotMatch(body, /container:|self-hosted|jy-|secrets\.|packages: read|id-token/);
+  assert.match(body, /^    permissions:\n      contents: read\n    env:/m);
+  assert.ok(body.includes('ref: ${{ env.SKIPPY_CI_SOURCE_REF }}\n'));
+  assert.ok(body.includes("allow-unsafe-pr-checkout: ${{ inputs.approved_fork_pr != '' }}\n"));
+  assert.ok(body.includes('persist-credentials: false'));
+  assert.ok(body.indexOf('just engine-toolchains') < body.indexOf('just engine-products'));
+  assert.match(body, /run: just engine-products dist\/release-engines\n/);
+  assert.match(body, /name: \$\{\{ env.SKIPPY_ARTIFACT_SCOPE \}\}-engines\n +path: dist\/release-engines\n +if-no-files-found: error/);
+  assert.doesNotMatch(body, /download-artifact|release-product-|dist\/products/);
+  const condition = body.match(/^    if: >-\n((?:      .+\n)+)/m)[1].replace(/\s+/g, ' ').replace('!cancelled()', 'true');
+  const evaluateCondition = new Function('needs', 'inputs', `return (${condition});`);
+  const selected = needs => evaluateCondition(needs, { candidate_artifact: '' });
+  assert.equal(evaluateCondition(results({ full: true }), { candidate_artifact: 'llama-initial-candidate' }), false);
+  assert.equal(selected(results()), true);
+  assert.equal(selected(results({ full: true })), true);
+  assert.equal(selected(results({ code: false, packages: true })), false);
+  assert.equal(selected(results({ code: false })), false);
+  const failedAutomation = results();
+  failedAutomation.automation.result = 'failure';
+  assert.equal(selected(failedAutomation), false);
+
+  assert.doesNotThrow(() => gate(results()));
+  assert.doesNotThrow(() => gate(results({ code: false, packages: true })));
+  for (const options of [{}, { full: true }, { full: true, release: true }]) {
+    for (const result of ['skipped', 'failure', 'cancelled', undefined]) {
+      const needs = results(options);
+      if (result === undefined) delete needs.engine_products;
+      else needs.engine_products.result = result;
+      assert.throws(() => gate(needs, options.release === true), /engine_products must be success/,
+        `${JSON.stringify(options)}: ${result}`);
+    }
+  }
+  const unexpected = results({ code: false, packages: true });
+  unexpected.engine_products.result = 'success';
+  assert.throws(() => gate(unexpected), /engine_products must be skipped/);
+  const candidate = results({ full: true });
+  assert.throws(() => gate(candidate, false, true), /engine_products must be skipped/);
+  candidate.engine_products.result = 'skipped';
+  assert.doesNotThrow(() => gate(candidate, false, true));
+  assert.throws(() => gate(results({ full: true, release: true }), true, true), /cannot use an upgrade candidate/);
+});
+
+test('only upgrade candidates leave out engine products', () => {
+  const read = name => readFileSync(join(__dirname, '../workflows', name), 'utf8');
+  const passed = name => [...read(name).matchAll(/uses: \S*\/\.github\/workflows\/ci\.yml(?:@\S+)?\n((?: {4,}.*\n)*)/g)]
+    .map(call => /^ +candidate_artifact: \S/m.test(call[1]));
+  assert.deepEqual(passed('release.yml'), [false]);
+  assert.deepEqual(passed('ci-pr.yml'), [false]);
+  assert.deepEqual(passed('fork-native.yml'), [false]);
+  assert.deepEqual(passed('llama-upgrade.yml'), [true, true, true]);
+  const manual = workflow.split('\n  workflow_dispatch:\n')[1].split('\n  workflow_call:\n')[0];
+  assert.doesNotMatch(manual, /candidate/);
+  assert.match(workflow, /^      candidate_artifact:\n        type: string\n        default: ''\n/m);
+  assert.match(section, /^          UPGRADE_CANDIDATE: \$\{\{ inputs\.candidate_artifact != '' \}\}$/m);
+});
+
+test('engine products share no cache with other runs', () => {
+  const body = workflow.split('\n  engine_products:\n')[1].split(/\n  \w+:\n/)[0];
+  assert.match(body, /^    cache-mode: none$/m);
+  assert.match(body, /^      RUSTC_WRAPPER: ''$/m);
+  const setup = readFileSync(join(__dirname, '../actions/setup/action.yml'), 'utf8');
+  const just = /uses: (extractions\/setup-just@\w+).*\n +with:\n +just-version: ('[\d.]+')\n/;
+  assert.match(setup, just);
+  assert.deepEqual(body.match(just)?.slice(1), setup.match(just)?.slice(1));
+  const steps = body.split('\n    steps:\n')[1].split(/^      - /m).slice(1).map(step => {
+    const actions = [...step.matchAll(/^(?: {8})?(uses|run): (.+)$/gm)];
+    assert.equal(actions.length, 1, step);
+    return actions[0][1] === 'uses' ? actions[0][2].split('@')[0] : actions[0][2];
+  });
+  assert.deepEqual(steps, [
+    'actions/checkout',
+    'extractions/setup-just',
+    'just engine-toolchains',
+    'just engine-prepare',
+    'just engine-products dist/release-engines',
+    'actions/upload-artifact',
+  ]);
+});
+
+test('release verification downloads engine inputs once by exact name', () => {
+  const release = readFileSync(join(__dirname, '../workflows/release.yml'), 'utf8');
+  const verify = release.split('\n  verify:\n')[1].split('\n  publish:\n')[0];
+  assert.equal(verify.match(/name: release-engines\n/g)?.length, 1);
+  assert.match(verify, /name: release-engines\n +path: release-artifacts\/release-engines\n/);
+  assert.ok(verify.indexOf('name: release-engines') < verify.indexOf('just release-prepare-candidate'));
+  assert.doesNotMatch(verify, /pattern: release-engine/);
+  assert.match(verify, /pattern: release-product-\*\n/);
+});
+
 test('release validation requires the three other GPU smokes', () => {
   assert.doesNotThrow(() => gate(results({ full: true, release: true }), true));
   assert.throws(() => gate(results({ full: true }), true), /release_smoke_/);
@@ -321,13 +446,31 @@ test('the repository switch routes Windows CUDA 13 and eligible Linux and macOS 
   const workflows = ['ci', 'ci-images', 'ci-image-builds', 'docs', 'inference', 'llama-upgrade', 'pr-checks', 'release'];
   for (const name of workflows) {
     const yaml = readFileSync(join(__dirname, '../workflows', name + '.yml'), 'utf8');
-    const labels = [...yaml.matchAll(/^    runs-on: (.+)\n((?:      .+\n)*)/gm)]
-      .map(([, label, continuation]) => `${label} ${continuation.trim().replaceAll(/\s+/g, ' ')}`.trim());
-    assert.ok(labels.some(label => label.includes('SKIPPY_DEPOT_RUNNERS_ENABLED')), name);
-    for (const label of labels) {
+    const jobs = [];
+    let currentJob = null;
+    const lines = yaml.split('\n');
+    for (let i = 0; i < lines.length; i += 1) {
+      const jobMatch = lines[i].match(/^  ([\w-]+):$/);
+      if (jobMatch) {
+        currentJob = jobMatch[1];
+        continue;
+      }
+      const runMatch = lines[i].match(/^    runs-on: (.+)$/);
+      if (runMatch) {
+        const parts = [runMatch[1]];
+        while (i + 1 < lines.length && /^      \S/.test(lines[i + 1])) {
+          i += 1;
+          parts.push(lines[i].trim());
+        }
+        jobs.push({ job: currentJob, label: parts.join(' ').replaceAll(/\s+/g, ' ').trim() });
+      }
+    }
+    assert.ok(jobs.some(({ label }) => label.includes('SKIPPY_DEPOT_RUNNERS_ENABLED')), name);
+    for (const { job, label } of jobs) {
       if (name.startsWith('llama-upgrade') && label === '${{ matrix.runner }}') continue;
       if (name === 'ci' && ['windows-2022', 'windows-11-arm'].includes(label)) continue;
-      assert.match(label, /vars.SKIPPY_DEPOT_RUNNERS_ENABLED == 'true'.*depot-/, name);
+      if (name === 'release' && job === 'attest' && label === 'ubuntu-24.04') continue;
+      assert.match(label, /vars.SKIPPY_DEPOT_RUNNERS_ENABLED == 'true'.*depot-/, `${name}.${job}`);
     }
   }
   assert.doesNotMatch(workflow, /windows_toolchain_probe/);
@@ -597,7 +740,7 @@ test('main can reuse only a receipt for the exact release dispatch and candidate
 
 test('every candidate checkout opts in to fork code only for the approved-fork controller (real #222 context)', () => {
   const refs = workflow.match(/^ +ref: \$\{\{ env\.SKIPPY_CI_SOURCE_REF \}\}\n.*$/gm);
-  assert.equal(refs.length, 27);
+  assert.equal(refs.length, 28);
   for (const ref of refs) assert.match(ref, /\n +allow-unsafe-pr-checkout: \$\{\{ inputs\.approved_fork_pr != '' \}\}$/);
   assert.equal(workflow.match(/allow-unsafe-pr-checkout:/g).length, refs.length);
 });

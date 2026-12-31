@@ -113,7 +113,8 @@ test('changed-pin preparation requires isolated publisher authentication first',
   assert.match(preflight, /outputs\.validate == 'true' && needs\.resolve\.outputs\.changed == 'true'/);
   assert.match(preflight, /bash scripts\/check-upgrade-publisher\.sh/);
   assert.match(preflight, /SKIPPY_UPGRADE_APP_KEY_CONFIGURED: \$\{\{ secrets\.SKIPPY_UPGRADE_APP_PRIVATE_KEY != '' \}\}/);
-  assert.match(preflight, /actions\/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc/);
+  const tokenAction = /^ +(?:- )?uses: actions\/create-github-app-token@([0-9a-f]{40})(?: +#.*)?$/m;
+  assert.match(preflight, tokenAction);
   assert.match(preflight, /repositories: skippy/);
   assert.match(preflight, /permission-contents: write/);
   assert.match(preflight, /permission-pull-requests: write/);
@@ -122,5 +123,5 @@ test('changed-pin preparation requires isolated publisher authentication first',
   assert.match(candidate, /needs\.publisher_preflight\.result == 'success' \|\| needs\.resolve\.outputs\.changed == 'false'/);
   assert.match(candidate, /UPSTREAM_SHA: \$\{\{ needs\.resolve\.outputs\.upstream_sha \}\}/);
   assert.doesNotMatch(candidate, /APP_PRIVATE_KEY|create-github-app-token|upgrade resolve/);
-  assert.match(job(controller, 'publish'), /actions\/create-github-app-token/);
+  assert.equal(job(controller, 'publish').match(tokenAction)?.[1], preflight.match(tokenAction)[1]);
 });

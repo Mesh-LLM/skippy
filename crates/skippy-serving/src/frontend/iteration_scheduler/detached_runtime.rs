@@ -66,6 +66,6 @@ impl IterationScheduler {
                 cancellation,
             },
         )?;
-        wait_for_cache_runtime(result, &control)
+        wait_for_cache_result(result, &control, "iteration scheduler stopped")
     }
 }
