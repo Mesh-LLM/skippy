@@ -21,6 +21,7 @@ skippy-runtime = { path = "../skippy-runtime", version = "0.80.0", optional = tr
 thiserror = "2"
 
 [dev-dependencies]
+libc = "0.2.183"
 serde = { workspace = true }
 serde_json = { workspace = true }
 skippy-cache = { path = "../skippy-cache", version = "0.80.0" }
