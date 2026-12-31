@@ -1825,6 +1825,20 @@ mod tests {
         );
     }
 
+    fn assert_history_capture_follows_verification(state: &mut DFlashDecodeState) {
+        let mut history = execution(1, false, false);
+        history.capture_after_verify = Some(DFlashCaptureState::SuspendedClearDraftKv);
+        state.sync_history_capture(&history);
+        assert!(state.take_capture_mode_update().is_none());
+
+        history.capture_after_verify = Some(DFlashCaptureState::Active);
+        state.sync_history_capture(&history);
+        assert!(matches!(
+            state.take_capture_mode_update(),
+            Some(CaptureModeUpdate::Suspend(_))
+        ));
+    }
+
     #[test]
     fn paused_capture_gating_and_full_cycle_cost_wiring() {
         let policy = test_policy();
@@ -1900,17 +1914,7 @@ mod tests {
         ));
         assert!(state.take_capture_mode_update().is_none());
 
-        let mut history = execution(1, false, false);
-        history.capture_after_verify = Some(DFlashCaptureState::SuspendedClearDraftKv);
-        state.sync_history_capture(&history);
-        assert!(state.take_capture_mode_update().is_none());
-
-        history.capture_after_verify = Some(DFlashCaptureState::Active);
-        state.sync_history_capture(&history);
-        assert!(matches!(
-            state.take_capture_mode_update(),
-            Some(CaptureModeUpdate::Suspend(_))
-        ));
+        assert_history_capture_follows_verification(&mut state);
 
         let pre_probe_step = ADAPTIVE_PROBE_INTERVAL as usize - 1;
         for _ in 1..pre_probe_step {
