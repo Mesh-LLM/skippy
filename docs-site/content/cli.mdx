@@ -278,7 +278,7 @@ See [Anonymous analytics](/configuration/analytics/) for precedence and the data
 
 This example uses a local `model.gguf` with a release-certified split recipe
 and writes to a new `split-plan` directory. Skippy admits the stages before
-writing `stage-N.json` and `admissions.json`.
+writing `stage-N.json`, `topology.json`, and `admissions.json`.
 
 ```console
 skippy plan-split --model-path model.gguf \
@@ -289,7 +289,7 @@ skippy plan-split --model-path model.gguf \
 | --- | --- |
 | `--model-path PATH` | Required local GGUF file. Use the first shard for a multipart model. |
 | `--worker ADDRESS` | Supply at least two distinct stage endpoints in pipeline order. |
-| `--output-dir DIR` | Required new directory for stage configs and admission diagnostics. |
+| `--output-dir DIR` | Required new directory for stage configs, their topology, and admission diagnostics. |
 | `--model-id ID` | Set the model ID. Defaults to the GGUF filename stem. |
 | `--ctx-size N`, `--lanes N` | Set context capacity and concurrency per stage. Defaults are 512 tokens and one lane. |
 | `--n-gpu-layers N` | Set GPU layer placement. Defaults to `0` for CPU execution. |

@@ -234,11 +234,12 @@ with `--batch-prefill-chunk adaptive`. Compatibility
 guardrails use `--guardrails`.
 
 `plan-split` admits every native stage before writing configs. Its output
-directory must not exist. The generated stage files, not the diagnostic
-`admissions.json`, are the serving inputs. Regenerate the plan when changing
-the topology rather than editing stage files by hand. The direct-GGUF planner
-defaults to one lane, a 512-token context, and CPU execution
-(`--n-gpu-layers 0`).
+directory must not exist. The generated stage files and `topology.json`, not
+the diagnostic `admissions.json`, are the serving inputs. Each stage reads the
+`topology.json` next to its config, unless `--topology` names another file.
+Regenerate the plan when changing the topology rather than editing stage files
+by hand. The direct-GGUF planner defaults to one lane, a 512-token context, and
+CPU execution (`--n-gpu-layers 0`).
 
 Split planning validates the loaded model's native stage graphs, resident tensor
 closures and activation frontiers. The planner writes these descriptors in
@@ -254,10 +255,14 @@ skippy plan-split --model-path /models/model.gguf --model-id local-model \
   --worker 10.0.0.10:9400 --worker 10.0.0.11:9401 --output-dir remote-plan
 ```
 
-Place each generated `stage-N.json` on its worker and make the exact verified
-model files available at the paths recorded in that config. Start the final
-stage first and stage 0 last. To shut down cleanly, stop stage 0 first and
-wait for it to exit before stopping downstream workers.
+Place each generated `stage-N.json` on its worker, with the `topology.json` of
+the plan in the same directory, and make the exact verified model files
+available at the paths recorded in that config. With three or more stages, the
+final stage needs `topology.json` to return predictions to stage 0 and refuses
+to start without it.
+
+Start the final stage first and stage 0 last. To shut down cleanly, stop stage 0
+first and wait for it to exit before stopping downstream workers.
 
 ## Inspect runtime and machine state
 
