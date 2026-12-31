@@ -53,14 +53,18 @@ pub(in crate::binary_transport) fn prepare_binary_prefill(
     activation_width: i32,
 ) -> Option<PreparedBinaryPrefill> {
     let kv = kv?;
-    let start = u64::try_from(message.pos_start).unwrap_or(0);
-    let base = binary_message_base(config, session_id, message);
-    let identities = kv.lookup_identities(config, &base, start, tokens);
     let can_lookup = message.kind.is_prefill()
         && !message.kind.requires_predicted_reply()
         && kv.should_lookup()
         && !tokens.is_empty()
-        && message.pos_start == 0;
+        && message.pos_start <= 0;
+    let start = u64::try_from(message.pos_start).unwrap_or(0);
+    let base = binary_message_base(config, session_id, message);
+    let identities = if can_lookup {
+        kv.lookup_identities(config, &base, start, tokens)
+    } else {
+        Vec::new()
+    };
     let activation = (can_lookup && config.downstream.is_some())
         .then(|| kv.restore_resident_activation(config, &base, start, tokens, activation_width))
         .flatten();

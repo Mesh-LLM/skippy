@@ -27,15 +27,27 @@ impl DecisionSequence<'_> {
         let cache = kv.clone();
         let session = self.session.clone();
         let token_ids = tokens.to_vec();
-        let restored = self.backend.iteration_scheduler.execute_global_mutation(
-            "decision-prefix-restore",
-            move |runtime| {
+        let (restored, recovered_exact_error) = self
+            .backend
+            .iteration_scheduler
+            .execute_global_mutation("decision-prefix-restore", move |runtime| {
                 cache
                     .restore_staged_exact_or_fallback(runtime, &session, prepared, &token_ids, None)
-                    .map(|outcome| outcome.hit.map_or(0, |hit| hit.token_count()))
+                    .map(|outcome| {
+                        (
+                            outcome.hit.map_or(0, |hit| hit.token_count()),
+                            outcome.recovered_exact_error,
+                        )
+                    })
                     .map_err(|error| openai_backend_error(error.into_anyhow()))
-            },
-        )?;
+            })?;
+        if let Some(error) = recovered_exact_error {
+            tracing::warn!(
+                session = %self.session,
+                error = %error,
+                "decision prefix restore recovered from exact-state import error via RAM fallback"
+            );
+        }
         if restored > tokens.len() {
             return Err(InferenceError::backend(
                 "decision cache restored past requested prefix",

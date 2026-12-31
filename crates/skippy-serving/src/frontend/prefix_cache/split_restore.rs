@@ -25,9 +25,9 @@ impl StageOpenAiBackend {
         let scheduler_kv = Arc::clone(kv);
         let scheduler_session_key = session_key.to_string();
         let scheduler_prefill_tokens = prefill_tokens.to_vec();
-        let local_restore = self.iteration_scheduler.execute_global_mutation(
-            "embedded-split-prefix-restore",
-            move |runtime| {
+        let (local_restore, recovered_exact_error) = self
+            .iteration_scheduler
+            .execute_global_mutation("embedded-split-prefix-restore", move |runtime| {
                 scheduler_kv
                     .restore_staged_exact_or_fallback(
                         runtime,
@@ -36,10 +36,22 @@ impl StageOpenAiBackend {
                         &scheduler_prefill_tokens,
                         None,
                     )
-                    .map(|outcome| outcome.hit.map(|hit| hit.token_count()))
+                    .map(|outcome| {
+                        (
+                            outcome.hit.map(|hit| hit.token_count()),
+                            outcome.recovered_exact_error,
+                        )
+                    })
                     .map_err(|error| openai_backend_error(error.into_anyhow()))
-            },
-        )?;
+            })?;
+        if let Some(error) = recovered_exact_error {
+            restore_stats.kv_lookup_errors += 1;
+            tracing::warn!(
+                session_key,
+                error = %error,
+                "embedded split prefix restore recovered from exact-state import error via RAM fallback"
+            );
+        }
         let Some(local_restore) = local_restore else {
             return Ok(None);
         };

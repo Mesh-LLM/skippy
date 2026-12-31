@@ -220,7 +220,10 @@ pub(in crate::binary_transport) fn maybe_prefix_cache_control(
                 .context("missing prepared binary exact-state lookup")
                 .and_then(|exact| restore_binary_prefix(kv, runtime, session_id, exact, token_ids));
             match restore {
-                Ok(Some(restored)) if restored.token_count >= token_ids.len() => {
+                Ok((Some(restored), recovered_error))
+                    if restored.token_count >= token_ids.len() =>
+                {
+                    record_recovered_exact_error(&mut result.stats, &mut attrs, recovered_error);
                     result.hit = true;
                     result.stats.kv_lookup_hits += 1;
                     result.stats.kv_imported_tokens += restored.token_count as i64;
@@ -238,7 +241,11 @@ pub(in crate::binary_transport) fn maybe_prefix_cache_control(
                         json!(restored.token_count),
                     );
                 }
-                Ok(Some(restored)) => {
+                Ok((Some(restored), recovered_error)) => {
+                    // Drop the partially restored session so Hybrid/Recurrent stages do not
+                    // leave dirty state in the lane on a rejected short prefix restore.
+                    let _ = runtime.drop_session_timed(session_id);
+                    record_recovered_exact_error(&mut result.stats, &mut attrs, recovered_error);
                     result.stats.kv_lookup_misses += 1;
                     let decision = match message.kind {
                         WireMessageKind::TryRestorePrefill => "try_restore_short",
@@ -251,7 +258,8 @@ pub(in crate::binary_transport) fn maybe_prefix_cache_control(
                         json!(restored.token_count),
                     );
                 }
-                Ok(None) => {
+                Ok((None, recovered_error)) => {
+                    record_recovered_exact_error(&mut result.stats, &mut attrs, recovered_error);
                     result.stats.kv_lookup_misses += 1;
                     let decision = match message.kind {
                         WireMessageKind::TryRestorePrefill => "try_restore_miss",
@@ -285,17 +293,31 @@ pub(in crate::binary_transport) fn maybe_prefix_cache_control(
     result
 }
 
+fn record_recovered_exact_error(
+    stats: &mut StageReplyStats,
+    attrs: &mut std::collections::BTreeMap<String, serde_json::Value>,
+    recovered_error: Option<anyhow::Error>,
+) {
+    if let Some(error) = recovered_error {
+        stats.kv_lookup_errors += 1;
+        attrs.insert(
+            "skippy.kv.recovered_error_class".to_string(),
+            json!(crate::kv_integration::telemetry_error_class(&error)),
+        );
+    }
+}
+
 fn restore_binary_prefix(
     kv: &KvStageIntegration,
     runtime: &mut crate::frontend::iteration_scheduler::GlobalRuntimeMutation<'_>,
     session_id: &str,
     prepared: crate::kv_integration::PreparedStagedRestore,
     token_ids: &[i32],
-) -> Result<Option<BinaryRestoredPrefix>> {
+) -> Result<(Option<BinaryRestoredPrefix>, Option<anyhow::Error>)> {
     let outcome = kv
         .restore_staged_exact_or_fallback(runtime, session_id, prepared, token_ids, None)
         .map_err(crate::kv_integration::StagedRestoreFallbackError::into_anyhow)?;
-    Ok(outcome.hit.map(|hit| match hit {
+    let hit = outcome.hit.map(|hit| match hit {
         crate::kv_integration::PrefixRestoreHit::Exact(restored) => {
             BinaryRestoredPrefix::exact(restored.page_id, restored.token_count, restored.entries)
         }
@@ -307,7 +329,8 @@ fn restore_binary_prefix(
                 restored.entries,
             )
         }
-    }))
+    });
+    Ok((hit, outcome.recovered_exact_error))
 }
 pub(in crate::binary_transport) fn emit_binary_proactive_eviction(
     telemetry: &Telemetry,
@@ -384,7 +407,8 @@ pub(in crate::binary_transport) fn maybe_lookup_binary_prefill(
         };
         let prefix_restore = restore_binary_prefix(kv, runtime, session_id, exact, token_ids);
         match prefix_restore {
-            Ok(Some(restored)) if restored.token_count >= token_ids.len() => {
+            Ok((Some(restored), recovered_error)) if restored.token_count >= token_ids.len() => {
+                record_recovered_exact_error(&mut result.stats, &mut attrs, recovered_error);
                 result.restored_tokens = restored.token_count;
                 result.activation = Some(activation.frame);
                 result.stats.kv_lookup_hits += 1;
@@ -419,7 +443,11 @@ pub(in crate::binary_transport) fn maybe_lookup_binary_prefill(
                 telemetry.emit("stage.binary_kv_lookup_decision", attrs);
                 return result;
             }
-            Ok(Some(restored)) => {
+            Ok((Some(restored), recovered_error)) => {
+                // Drop the partially restored session before falling back to pos-0
+                // PrefillEmbd so Hybrid/Recurrent state is not corrupted.
+                let _ = runtime.drop_session_timed(session_id);
+                record_recovered_exact_error(&mut result.stats, &mut attrs, recovered_error);
                 result.stats.kv_lookup_misses += 1;
                 attrs.insert(
                     "skippy.kv.lookup_ms".to_string(),
@@ -436,7 +464,8 @@ pub(in crate::binary_transport) fn maybe_lookup_binary_prefill(
                 telemetry.emit("stage.binary_kv_lookup_decision", attrs);
                 return result;
             }
-            Ok(None) => {
+            Ok((None, recovered_error)) => {
+                record_recovered_exact_error(&mut result.stats, &mut attrs, recovered_error);
                 result.stats.kv_lookup_misses += 1;
                 attrs.insert(
                     "skippy.kv.lookup_ms".to_string(),
@@ -474,7 +503,8 @@ pub(in crate::binary_transport) fn maybe_lookup_binary_prefill(
     }
     let prefix_restore = restore_binary_prefix(kv, runtime, session_id, exact, token_ids);
     match prefix_restore {
-        Ok(Some(restored)) => {
+        Ok((Some(restored), recovered_error)) => {
+            record_recovered_exact_error(&mut result.stats, &mut attrs, recovered_error);
             result.restored_tokens = restored.token_count;
             result.stats.kv_lookup_hits += 1;
             result.stats.kv_imported_tokens += restored.token_count as i64;
@@ -497,7 +527,9 @@ pub(in crate::binary_transport) fn maybe_lookup_binary_prefill(
             telemetry.emit("stage.binary_kv_lookup_decision", attrs);
             return result;
         }
-        Ok(None) => {}
+        Ok((None, recovered_error)) => {
+            record_recovered_exact_error(&mut result.stats, &mut attrs, recovered_error);
+        }
         Err(error) => {
             result.stats.kv_lookup_errors += 1;
             attrs.insert(
