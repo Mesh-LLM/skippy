@@ -304,7 +304,7 @@ impl StepPlan {
         imports: Vec<PlannedImport>,
         held_imports: Vec<ImportHeld>,
     ) -> Result<Self, PlanError> {
-        if imports.is_empty() {
+        if imports.is_empty() && held_imports.is_empty() {
             return Err(PlanError::Empty);
         }
         let mut seen = vec![false; view.device_imports().len()];
@@ -477,10 +477,10 @@ pub enum StepClass {
 
 impl StepClass {
     pub fn of(view: &StepView<'_>, plan: &StepPlan) -> Self {
-        if !plan.imports().is_empty() {
+        if !plan.imports().is_empty() || !plan.held_imports().is_empty() {
             return Self::CacheImport;
         }
-        if !plan.captures().is_empty() {
+        if !plan.captures().is_empty() || !plan.held_captures().is_empty() {
             return Self::CacheCapture;
         }
         let generating = !view.generating().is_empty();

@@ -3,6 +3,7 @@
 //! through [`StepCostModel::observe`] on its own thread.
 
 use super::sources::HostSample;
+use super::view::BusTopology;
 use std::num::NonZeroUsize;
 use std::time::Duration;
 
@@ -83,6 +84,7 @@ pub struct CacheRestoreShape {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CacheIoCostTerms {
     fixed_ms: f64,
+    import_fixed_ms: f64,
     capture_per_mib_ms: f64,
     staging_per_mib_ms: f64,
     import_per_mib_ms: f64,
@@ -92,11 +94,41 @@ pub struct CacheIoCostTerms {
 impl CacheIoCostTerms {
     pub const DEFAULT: Self = Self {
         fixed_ms: 1.0,
+        import_fixed_ms: 0.0,
         capture_per_mib_ms: 0.25,
         staging_per_mib_ms: 0.125,
         import_per_mib_ms: 0.125,
         per_chain_hop_ms: 0.5,
     };
+
+    /// Discrete GPU (CUDA/Vulkan over PCIe) seed carrying non-zero H2D launch
+    /// overhead so small imports do not distort `import_per_mib_ms`.
+    pub const DISCRETE_PCIE: Self = Self {
+        fixed_ms: 1.0,
+        import_fixed_ms: 0.25,
+        capture_per_mib_ms: 0.20,
+        staging_per_mib_ms: 0.125,
+        import_per_mib_ms: 0.125,
+        per_chain_hop_ms: 0.5,
+    };
+
+    /// CPU-only host seed with lower host-RAM copy slope and modest dispatch cost.
+    pub const CPU_ONLY: Self = Self {
+        fixed_ms: 1.0,
+        import_fixed_ms: 0.05,
+        capture_per_mib_ms: 0.15,
+        staging_per_mib_ms: 0.125,
+        import_per_mib_ms: 0.08,
+        per_chain_hop_ms: 0.5,
+    };
+
+    pub const fn for_topology(topology: BusTopology) -> Self {
+        match topology {
+            BusTopology::UnifiedMemory => Self::DEFAULT,
+            BusTopology::DiscretePcie => Self::DISCRETE_PCIE,
+            BusTopology::CpuOnly => Self::CPU_ONLY,
+        }
+    }
 
     pub fn new(
         fixed_ms: f64,
@@ -130,11 +162,23 @@ impl CacheIoCostTerms {
             && valid(per_chain_hop_ms))
         .then_some(Self {
             fixed_ms,
+            import_fixed_ms: 0.0,
             capture_per_mib_ms,
             staging_per_mib_ms,
             import_per_mib_ms,
             per_chain_hop_ms,
         })
+    }
+
+    pub fn with_import_fixed_ms(mut self, import_fixed_ms: f64) -> Option<Self> {
+        (import_fixed_ms.is_finite() && import_fixed_ms >= 0.0).then(|| {
+            self.import_fixed_ms = import_fixed_ms;
+            self
+        })
+    }
+
+    pub const fn import_fixed_ms(&self) -> f64 {
+        self.import_fixed_ms
     }
 
     pub const fn fixed_ms(&self) -> f64 {
@@ -178,7 +222,7 @@ impl CacheIoCostTerms {
     /// On-GPU `Host -> Device` import time that stalls the compute lane.
     pub fn predict_import(&self, shape: &CacheRestoreShape) -> Duration {
         let mib = shape.bytes as f64 / BYTES_PER_MIB;
-        duration_from_millis(self.import_per_mib_ms * mib)
+        duration_from_millis(self.import_fixed_ms + self.import_per_mib_ms * mib)
     }
 
     pub fn predict_restore(&self, shape: &CacheRestoreShape) -> Duration {
@@ -404,6 +448,29 @@ impl StepCostTerms {
         per_ubatch: 0.0,
         per_verify_row: 0.0,
     };
+
+    /// Conservative CPU-only cold-start seed so CPU hosts do not underprice
+    /// initial prefill/decode steps by an order of magnitude before online fit.
+    pub const CPU_DEFAULT: Self = Self {
+        fixed: 25.0,
+        per_decode_row: 12.0,
+        per_prompt_token: 2.0,
+        per_prompt: 10.0,
+        mixed: 0.0,
+        mixed_per_decode_row: 4.0,
+        mixed_per_prompt_token: 0.0,
+        depth_per_decode_row: 1.0,
+        depth_per_prompt_token: 0.01,
+        per_ubatch: 0.0,
+        per_verify_row: 0.0,
+    };
+
+    pub const fn seed_for_topology(topology: BusTopology) -> Self {
+        match topology {
+            BusTopology::UnifiedMemory | BusTopology::DiscretePcie => Self::GB10_QWEN35_4B,
+            BusTopology::CpuOnly => Self::CPU_DEFAULT,
+        }
+    }
 
     pub const COUNT: usize = 11;
 
@@ -755,6 +822,16 @@ impl OnlineStepCost {
         }
     }
 
+    pub fn seeded_for_topology(topology: BusTopology, ubatch: Ubatch) -> Self {
+        Self::seeded(StepCostTerms::seed_for_topology(topology), ubatch)
+            .with_cache_io(CacheIoCostTerms::for_topology(topology))
+    }
+
+    pub fn with_cache_io(mut self, cache_io: CacheIoCostTerms) -> Self {
+        self.cache_io = cache_io;
+        self
+    }
+
     pub fn cache_io(&self) -> CacheIoCostTerms {
         self.cache_io
     }
@@ -779,10 +856,16 @@ impl OnlineStepCost {
             CacheIoRateKind::Staging => {
                 self.cache_io.fixed_ms + self.cache_io.per_chain_hop_ms * f64::from(chain_depth)
             }
-            CacheIoRateKind::Import => 0.0,
+            CacheIoRateKind::Import => self.cache_io.import_fixed_ms,
         };
-        let sample =
-            ((actual_ms - overhead_ms).max(0.0) / mib).min(Self::CACHE_IO_MAX_SAMPLE_PER_MIB_MS);
+        let payload_ms = if actual_ms > overhead_ms {
+            actual_ms - overhead_ms
+        } else {
+            // Warm OS page-cache hits or fast host copies can finish below the
+            // nominal fixed overhead; use raw slope instead of collapsing to 0.
+            actual_ms
+        };
+        let sample = (payload_ms / mib).min(Self::CACHE_IO_MAX_SAMPLE_PER_MIB_MS);
         let (rate, count) = match kind {
             CacheIoRateKind::Capture => (
                 &mut self.cache_io.capture_per_mib_ms,
@@ -1072,15 +1155,30 @@ impl StepCostSource {
     }
 
     pub fn model(self, ubatch: Ubatch) -> Box<dyn StepCostModel> {
+        self.model_for_topology(ubatch, BusTopology::UnifiedMemory)
+    }
+
+    pub fn model_for_topology(
+        self,
+        ubatch: Ubatch,
+        topology: BusTopology,
+    ) -> Box<dyn StepCostModel> {
+        let cache_io = CacheIoCostTerms::for_topology(topology);
         match self {
-            Self::Fixed => Box::new(FixedStepCost {
-                ubatch,
-                ..FixedStepCost::GB10_QWEN35_4B
-            }),
-            Self::Online => Box::new(OnlineStepCost::seeded(
-                StepCostTerms::GB10_QWEN35_4B,
-                ubatch,
-            )),
+            Self::Fixed => match topology {
+                BusTopology::UnifiedMemory => Box::new(FixedStepCost {
+                    ubatch,
+                    ..FixedStepCost::GB10_QWEN35_4B
+                }),
+                BusTopology::DiscretePcie | BusTopology::CpuOnly => Box::new(
+                    FixedStepCost::linear(StepCostTerms::seed_for_topology(topology), ubatch)
+                        .with_cache_io(cache_io),
+                ),
+            },
+            Self::Online => Box::new(
+                OnlineStepCost::seeded(StepCostTerms::seed_for_topology(topology), ubatch)
+                    .with_cache_io(cache_io),
+            ),
         }
     }
 }

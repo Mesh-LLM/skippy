@@ -2392,3 +2392,67 @@ fn off_primary_cycling_without_verify_eta_falls_back_to_stall_cap_and_none_prese
     );
     assert!(capture_policy.effective_stall_cap() > initial_cap);
 }
+
+#[test]
+fn bus_topology_separates_full_duplex_pcie_from_unified_memory_contention() {
+    let cost = FixedStepCost::linear(StepCostTerms::GB10_QWEN35_4B, Ubatch::DEFAULT).with_cache_io(
+        CacheIoCostTerms::with_restore_split(1.0, 1.0, 1.0, 1.0, 0.5)
+            .unwrap()
+            .with_import_fixed_ms(0.25)
+            .unwrap(),
+    );
+    let gens = generating(1, 256);
+    let d2h_active = [ActiveBusTransfer {
+        bytes_remaining: NonZeroU64::new(32 * 1_048_576).unwrap(),
+        direction: TransferDirection::DeviceToHost,
+        prefix: None,
+    }];
+    let imports = [import_offer(1, 50, 4, 128)];
+    let mut policy = SetupAwarePartition::new(PartitionParams {
+        stall_cap: StallCap::Fixed(NonZeroU32::new(10).unwrap()),
+        ..PartitionParams::shortest_first()
+    });
+
+    // UnifiedMemory: 32 MiB D2H contends with 4 MiB H2D -> held behind decode.
+    let uma_view =
+        StepView::new_with_transfers(&gens, &[], &[], &[], &imports, &d2h_active, limits())
+            .unwrap()
+            .with_bus_topology(BusTopology::UnifiedMemory);
+    assert_eq!(uma_view.contending_import_bytes(), 32 * 1_048_576);
+    assert_eq!(
+        policy.plan(&uma_view, &cost).unwrap().class,
+        StepClass::DecodeOnly
+    );
+
+    // DiscretePcie: full-duplex D2H does not serialize H2D -> import admitted.
+    let pcie_view = uma_view.with_bus_topology(BusTopology::DiscretePcie);
+    assert_eq!(pcie_view.contending_import_bytes(), 0);
+    assert_eq!(
+        policy.plan(&pcie_view, &cost).unwrap().class,
+        StepClass::CacheImport
+    );
+}
+
+#[test]
+fn idle_view_with_all_held_imports_returns_held_import_plan_instead_of_empty() {
+    let cost = FixedStepCost::GB10_QWEN35_4B;
+    let imports = [import_offer(1, 90, 4, 512)];
+    let tight_limits = StepLimits {
+        pool_room_tokens: Some(64),
+        ..limits()
+    };
+    let view =
+        StepView::new_with_transfers(&[], &[], &[], &[], &imports, &[], tight_limits).unwrap();
+    let mut policy = SetupAwarePartition::new(PartitionParams::shortest_first());
+    let decision = policy.plan(&view, &cost).unwrap();
+    assert_eq!(decision.class, StepClass::CacheImport);
+    assert_eq!(StepClass::of(&view, &decision.plan), StepClass::CacheImport);
+    assert!(decision.plan.imports().is_empty());
+    assert_eq!(
+        decision.plan.held_imports(),
+        &[ImportHeld {
+            import: 0,
+            reason: TransferHoldReason::KvHeadroom,
+        }]
+    );
+}

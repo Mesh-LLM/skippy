@@ -366,7 +366,7 @@ fn plan_import_from_view(
     let direct_generating = !view.generating().is_empty();
     let off_primary_cycling = view.engine().off_primary_cycling;
     let generating_active = direct_generating || off_primary_cycling;
-    let active_bus_bytes = view.active_device_bus_bytes();
+    let active_bus_bytes = view.contending_import_bytes();
     let bus_contention = if active_bus_bytes > 0 {
         cost.predict_import(&CacheRestoreShape {
             bytes: active_bus_bytes,
@@ -481,26 +481,35 @@ fn plan_capture_from_view(
     {
         return Ok(None);
     }
+    let contending_bytes = view.contending_capture_bytes();
+    let bus_contention = if contending_bytes > 0 {
+        cost.predict_capture(&CacheCaptureShape {
+            bytes: contending_bytes,
+        })
+    } else {
+        Duration::ZERO
+    };
     let capture_admitted = |offer: CacheCaptureOffer| -> Option<Duration> {
         let is_shutdown = offer.urgency == CacheCaptureUrgency::Shutdown;
         if !is_shutdown && (!no_prompt_offers || (generating_active && last_step_stalled_decode)) {
             return None;
         }
-        let predicted = cost.predict_capture(&CacheCaptureShape {
+        let base_predicted = cost.predict_capture(&CacheCaptureShape {
             bytes: offer.bytes.get(),
         });
+        let effective_predicted = base_predicted.saturating_add(bus_contention);
         let admit = if is_shutdown {
             true
         } else if direct_generating {
-            predicted <= effective_stall_cap
+            effective_predicted <= effective_stall_cap
         } else if off_primary_cycling {
             view.engine()
                 .next_verify_wave_eta
-                .is_some_and(|eta| predicted <= eta)
+                .is_some_and(|eta| effective_predicted <= eta)
         } else {
             true
         };
-        admit.then_some(predicted)
+        admit.then_some(effective_predicted)
     };
     let Some((selected_idx, predicted)) = captures
         .iter()
@@ -778,17 +787,50 @@ impl StepPolicy for SetupAwarePartition {
         }
         if view.generating().is_empty()
             && view.waiting().iter().all(|prompt| prompt.offer.is_none())
-            && !view.staging_offers().is_empty()
         {
-            let (stagings, held_stagings) = plan_staging_offers(view, self.max_concurrent_stagings);
-            let plan = StepPlan::staging(view, stagings, held_stagings)?;
-            return Ok(StepDecision {
-                class: StepClass::CacheStaging,
-                predicted: Duration::ZERO,
-                predicted_stall: Duration::ZERO,
-                shrunk: false,
-                plan,
-            });
+            if !view.staging_offers().is_empty() {
+                let (stagings, held_stagings) =
+                    plan_staging_offers(view, self.max_concurrent_stagings);
+                let plan = StepPlan::staging(view, stagings, held_stagings)?;
+                return Ok(StepDecision {
+                    class: StepClass::CacheStaging,
+                    predicted: Duration::ZERO,
+                    predicted_stall: Duration::ZERO,
+                    shrunk: false,
+                    plan,
+                });
+            }
+            if !view.device_imports().is_empty() {
+                let mut held_imports: Vec<ImportHeld> = view
+                    .device_imports()
+                    .iter()
+                    .enumerate()
+                    .map(|(idx, offer)| {
+                        let reason = if view
+                            .limits()
+                            .pool_room_tokens
+                            .is_some_and(|room| offer.kv_room_tokens > room)
+                        {
+                            TransferHoldReason::KvHeadroom
+                        } else {
+                            TransferHoldReason::StallCap
+                        };
+                        ImportHeld {
+                            import: idx,
+                            reason,
+                        }
+                    })
+                    .collect();
+                held_imports.sort_by_key(|entry| view.device_imports()[entry.import].order);
+                let plan = StepPlan::import(view, Vec::new(), held_imports)?;
+                return Ok(StepDecision {
+                    class: StepClass::CacheImport,
+                    predicted: Duration::ZERO,
+                    predicted_stall: Duration::ZERO,
+                    shrunk: false,
+                    plan,
+                });
+            }
         }
         let overdue: Vec<usize> = match self.params.max_hold {
             Some(max_hold)

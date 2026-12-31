@@ -416,6 +416,22 @@ pub enum TransferDirection {
     DeviceToHost,
 }
 
+/// Memory and interconnect topology governing how active transfers contend
+/// with step-boundary device imports and captures.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BusTopology {
+    /// Unified memory (Apple Silicon / GB10): host-to-device and device-to-host
+    /// share one memory fabric, while NVMe-bound `L3ToHost` reads stay separate.
+    #[default]
+    UnifiedMemory,
+    /// Discrete GPU over full-duplex PCIe (Linux/Windows CUDA/Vulkan):
+    /// `HostToDevice` contends only with `HostToDevice`, and `DeviceToHost`
+    /// contends only with `DeviceToHost`.
+    DiscretePcie,
+    /// CPU-only host: imports and captures share host DRAM bandwidth.
+    CpuOnly,
+}
+
 /// An in-flight host/device memory transfer occupying shared bus bandwidth.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ActiveBusTransfer {
@@ -457,6 +473,7 @@ pub struct StepView<'a> {
     limits: StepLimits,
     engine: EngineFacts,
     mixing: StepMixing,
+    bus_topology: BusTopology,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -567,6 +584,7 @@ impl<'a> StepView<'a> {
             limits,
             engine: EngineFacts::default(),
             mixing: StepMixing::Mixed,
+            bus_topology: BusTopology::default(),
         })
     }
 
@@ -575,6 +593,17 @@ impl<'a> StepView<'a> {
             active_transfers,
             ..self
         }
+    }
+
+    pub fn with_bus_topology(self, bus_topology: BusTopology) -> Self {
+        Self {
+            bus_topology,
+            ..self
+        }
+    }
+
+    pub fn bus_topology(&self) -> BusTopology {
+        self.bus_topology
     }
 
     pub fn with_engine(self, engine: EngineFacts) -> Self {
@@ -668,6 +697,40 @@ impl<'a> StepView<'a> {
                     transfer.direction,
                     TransferDirection::HostToDevice | TransferDirection::DeviceToHost
                 )
+            })
+            .fold(0u64, |acc, transfer| {
+                acc.saturating_add(transfer.bytes_remaining.get())
+            })
+    }
+
+    /// Remaining transfer bytes that contend with a `HostToDevice` import under
+    /// this view's [`BusTopology`].
+    pub fn contending_import_bytes(&self) -> u64 {
+        self.active_transfers
+            .iter()
+            .filter(|transfer| match self.bus_topology {
+                BusTopology::DiscretePcie => transfer.direction == TransferDirection::HostToDevice,
+                BusTopology::UnifiedMemory | BusTopology::CpuOnly => matches!(
+                    transfer.direction,
+                    TransferDirection::HostToDevice | TransferDirection::DeviceToHost
+                ),
+            })
+            .fold(0u64, |acc, transfer| {
+                acc.saturating_add(transfer.bytes_remaining.get())
+            })
+    }
+
+    /// Remaining transfer bytes that contend with a `DeviceToHost` capture under
+    /// this view's [`BusTopology`].
+    pub fn contending_capture_bytes(&self) -> u64 {
+        self.active_transfers
+            .iter()
+            .filter(|transfer| match self.bus_topology {
+                BusTopology::DiscretePcie => transfer.direction == TransferDirection::DeviceToHost,
+                BusTopology::UnifiedMemory | BusTopology::CpuOnly => matches!(
+                    transfer.direction,
+                    TransferDirection::HostToDevice | TransferDirection::DeviceToHost
+                ),
             })
             .fold(0u64, |acc, transfer| {
                 acc.saturating_add(transfer.bytes_remaining.get())

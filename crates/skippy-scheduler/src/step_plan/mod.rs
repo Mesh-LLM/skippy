@@ -36,11 +36,11 @@ pub use restore::{
 };
 pub use sources::{HostMetrics, HostSample, NoHostMetrics, PublishedTerms, SharedCostTerms};
 pub use view::{
-    ActiveBusTransfer, CacheCaptureKind, CacheCaptureOffer, CacheCaptureUrgency, CaptureMode,
-    ChunkGrid, ChunkOffer, CohortAlignGroup, DeviceImportOffer, EngineFacts, GeneratingRequest,
-    GenerationMode, MinChunk, OfferBelowFloor, PrefixKey, PrefixReuse, Share, StagingOffer,
-    StepLimits, StepMixing, StepTokens, StepView, TransferDirection, VerifyBatchCapability,
-    VerifyWidthCapacity, VerifyWindow, ViewError, WaitingPrompt,
+    ActiveBusTransfer, BusTopology, CacheCaptureKind, CacheCaptureOffer, CacheCaptureUrgency,
+    CaptureMode, ChunkGrid, ChunkOffer, CohortAlignGroup, DeviceImportOffer, EngineFacts,
+    GeneratingRequest, GenerationMode, MinChunk, OfferBelowFloor, PrefixKey, PrefixReuse, Share,
+    StagingOffer, StepLimits, StepMixing, StepTokens, StepView, TransferDirection,
+    VerifyBatchCapability, VerifyWidthCapacity, VerifyWindow, ViewError, WaitingPrompt,
 };
 
 /// Chooses each step's rows. A policy may keep state, but only state that
