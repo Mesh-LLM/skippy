@@ -15,8 +15,8 @@ use skippy_protocol::{
 use tokio::sync::mpsc::Receiver;
 
 use super::super::{
-    PredictionReturnHub, PredictionReturnListener, PredictionReturnReceiver,
-    prediction_return_open_message,
+    HubReactorState, PredictionReturnHub, PredictionReturnListener, PredictionReturnReceiver,
+    prediction_return_open_message, spawn_reactor_thread,
 };
 use crate::{
     stage_frames::{AttemptFrames, ConnectionFrames, StageFrameObserver, StageFrameReport},
@@ -127,12 +127,26 @@ fn reply_bytes() -> Vec<u8> {
     bytes
 }
 
-/// A return connection to a listener that has room for only one.
+/// A listener with room for only one return connection. It keeps the port it
+/// was given, which `PredictionReturnListener` offers no way to ask for.
 fn one_place_listener() -> (PredictionReturnListener, SocketAddr) {
-    let probe = TcpListener::bind("127.0.0.1:0").unwrap();
-    let address = probe.local_addr().unwrap();
-    drop(probe);
-    let listener = PredictionReturnListener::start_with_connection_limit(address, 1).unwrap();
+    let bound = TcpListener::bind("127.0.0.1:0").unwrap();
+    bound.set_nonblocking(true).unwrap();
+    let address = bound.local_addr().unwrap();
+    let hub = Arc::new(PredictionReturnHub::default());
+    let (attach_tx, attach_rx) = tokio::sync::mpsc::unbounded_channel();
+    *hub.reactor.lock().unwrap() = HubReactorState::External(attach_tx);
+    let thread = spawn_reactor_thread(
+        Some((bound, 1)),
+        Arc::downgrade(&hub),
+        hub.subscribe_shutdown(),
+        attach_rx,
+    )
+    .unwrap();
+    let listener = PredictionReturnListener {
+        thread: Some(thread),
+        hub,
+    };
     (listener, address)
 }
 
