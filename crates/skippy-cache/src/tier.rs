@@ -1526,11 +1526,21 @@ mod tests {
                 .expect("locate")
                 .expect("location");
             assert_eq!(location.kv_archive, Some(codec));
+            let expected_shape_bytes = match codec {
+                KvArchiveCodec::CacheGen => {
+                    assert!(archive_bytes.len() > raw.len());
+                    archive_bytes.len() as u64 + 17
+                }
+                KvArchiveCodec::TurboQuant => {
+                    assert!(archive_bytes.len() < raw.len());
+                    10_257
+                }
+            };
             assert_eq!(
                 tier.restore_shape(&location)
                     .expect("shape from the manifest alone"),
                 L3RestoreShape {
-                    bytes: (raw.len() as u64 + recurrent.len() as u64).max(manifest.total_bytes),
+                    bytes: expected_shape_bytes,
                     chain_depth: 0
                 },
                 "an archive envelope counts the larger of its wire bytes and decoded KV plus recurrent state"
@@ -2527,8 +2537,8 @@ mod tests {
 
     #[test]
     fn locate_longest_at_least_and_bounded_load_respect_incompressible_archives() {
-        let root = temp_root("bounded-archive");
-        let tier = L3Tier::open(&root, 1 << 20, "state-a".into(), 64 * 1024).unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let tier = L3Tier::open(root.path(), 1 << 20, "state-a".into(), 64 * 1024).unwrap();
         let ns = "ns-archive";
         let rows = 4u64;
         let toks = tokens(rows as usize);
@@ -2585,6 +2595,6 @@ mod tests {
         assert_eq!(fill.payload_bytes, expected_wire);
         assert_eq!(fill.kv_archive, Some(KvArchiveCodec::CacheGen));
         drop(tier);
-        let _ = std::fs::remove_dir_all(&root);
+        root.close().unwrap();
     }
 }

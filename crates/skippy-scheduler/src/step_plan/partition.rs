@@ -322,7 +322,7 @@ pub fn plan_staging_offers(
     let mut held = Vec::new();
     for idx in indices {
         let offer = offers[idx];
-        if !covered.insert(offer.prefix) {
+        if covered.contains(&offer.prefix) {
             held.push(StagingHeld {
                 staging: idx,
                 reason: TransferHoldReason::Coalesced,
@@ -333,6 +333,7 @@ pub fn plan_staging_offers(
                 reason: TransferHoldReason::BusContention,
             });
         } else {
+            covered.insert(offer.prefix);
             admitted.push(PlannedStaging { staging: idx });
         }
     }
@@ -365,7 +366,7 @@ fn plan_import_from_view(
     let direct_generating = !view.generating().is_empty();
     let off_primary_cycling = view.engine().off_primary_cycling;
     let generating_active = direct_generating || off_primary_cycling;
-    let active_bus_bytes = view.active_bus_bytes();
+    let active_bus_bytes = view.active_device_bus_bytes();
     let bus_contention = if active_bus_bytes > 0 {
         cost.predict_import(&CacheRestoreShape {
             bytes: active_bus_bytes,
@@ -396,17 +397,13 @@ fn plan_import_from_view(
                 Err(TransferHoldReason::StallCap)
             }
         } else if off_primary_cycling {
-            if view
+            let budget = view
                 .engine()
                 .next_verify_wave_eta
-                .is_some_and(|eta| effective_predicted <= eta)
-            {
+                .unwrap_or(effective_stall_cap);
+            if effective_predicted <= budget {
                 Ok(effective_predicted)
-            } else if view
-                .engine()
-                .next_verify_wave_eta
-                .is_some_and(|eta| base_predicted <= eta)
-            {
+            } else if base_predicted <= budget {
                 Err(TransferHoldReason::BusContention)
             } else {
                 Err(TransferHoldReason::StallCap)
@@ -605,11 +602,11 @@ impl CacheCapturePolicy {
         cost: &dyn StepCostModel,
     ) -> Result<Option<StepDecision>, PlanError> {
         let cap = effective_stall_cap(self.stall_cap, view, cost);
-        self.last_effective_stall_cap = cap;
         let Some(decision) = plan_import_from_view(view, cost, cap, self.last_step_stalled_decode)?
         else {
             return Ok(None);
         };
+        self.last_effective_stall_cap = cap;
         self.last_step_stalled_decode =
             !view.generating().is_empty() || view.engine().off_primary_cycling;
         attach_stagings(view, decision, self.max_concurrent_stagings).map(Some)
@@ -778,6 +775,20 @@ impl StepPolicy for SetupAwarePartition {
         }
         if let Some(decision) = self.plan_capture(view, cost)? {
             return Ok(decision);
+        }
+        if view.generating().is_empty()
+            && view.waiting().iter().all(|prompt| prompt.offer.is_none())
+            && !view.staging_offers().is_empty()
+        {
+            let (stagings, held_stagings) = plan_staging_offers(view, self.max_concurrent_stagings);
+            let plan = StepPlan::staging(view, stagings, held_stagings)?;
+            return Ok(StepDecision {
+                class: StepClass::CacheStaging,
+                predicted: Duration::ZERO,
+                predicted_stall: Duration::ZERO,
+                shrunk: false,
+                plan,
+            });
         }
         let overdue: Vec<usize> = match self.params.max_hold {
             Some(max_hold)

@@ -351,6 +351,29 @@ impl StepPlan {
         })
     }
 
+    /// Build a standalone off-GPU staging plan when no compute, capture, or import work runs.
+    pub fn staging(
+        view: &StepView<'_>,
+        stagings: Vec<PlannedStaging>,
+        held_stagings: Vec<StagingHeld>,
+    ) -> Result<Self, PlanError> {
+        if stagings.is_empty() {
+            return Err(PlanError::Empty);
+        }
+        Self {
+            decode: DecodeRows::None,
+            chunks: Vec::new(),
+            held: Vec::new(),
+            captures: Vec::new(),
+            held_captures: Vec::new(),
+            imports: Vec::new(),
+            held_imports: Vec::new(),
+            stagings: Vec::new(),
+            held_stagings: Vec::new(),
+        }
+        .with_stagings(view, stagings, held_stagings)
+    }
+
     /// Attach off-GPU staging admissions/holds to an existing compute, capture, or import plan.
     pub fn with_stagings(
         mut self,
@@ -449,6 +472,7 @@ pub enum StepClass {
     Separate,
     CacheCapture,
     CacheImport,
+    CacheStaging,
 }
 
 impl StepClass {
@@ -464,8 +488,11 @@ impl StepClass {
             (DecodeRows::All, true) => Self::DecodeOnly,
             (DecodeRows::All, false) if generating => Self::Mixed,
             (DecodeRows::All, false) => Self::PromptOnly,
-            (DecodeRows::None, _) if generating => Self::Separate,
-            (DecodeRows::None, _) => Self::PromptOnly,
+            (DecodeRows::None, false) if generating => Self::Separate,
+            (DecodeRows::None, false) => Self::PromptOnly,
+            (DecodeRows::None, true) if !plan.stagings().is_empty() => Self::CacheStaging,
+            (DecodeRows::None, true) if generating => Self::Separate,
+            (DecodeRows::None, true) => Self::PromptOnly,
         }
     }
 
@@ -477,6 +504,7 @@ impl StepClass {
             Self::Separate => "separate",
             Self::CacheCapture => "cache_capture",
             Self::CacheImport => "cache_import",
+            Self::CacheStaging => "cache_staging",
         }
     }
 }

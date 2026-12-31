@@ -658,6 +658,22 @@ impl<'a> StepView<'a> {
         })
     }
 
+    /// Remaining bytes across active host/device bus transfers (`HostToDevice`
+    /// and `DeviceToHost`), excluding off-GPU `L3ToHost` staging reads.
+    pub fn active_device_bus_bytes(&self) -> u64 {
+        self.active_transfers
+            .iter()
+            .filter(|transfer| {
+                matches!(
+                    transfer.direction,
+                    TransferDirection::HostToDevice | TransferDirection::DeviceToHost
+                )
+            })
+            .fold(0u64, |acc, transfer| {
+                acc.saturating_add(transfer.bytes_remaining.get())
+            })
+    }
+
     pub fn limits(&self) -> StepLimits {
         self.limits
     }

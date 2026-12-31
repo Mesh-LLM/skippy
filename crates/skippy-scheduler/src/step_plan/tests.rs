@@ -2233,3 +2233,132 @@ fn cache_capture_policy_admits_imports_and_respects_back_to_back_stall_guard() {
     let second = policy.plan_import(&view, &cost).unwrap().unwrap();
     assert_eq!(second.class, StepClass::CacheImport);
 }
+
+#[test]
+fn held_staging_offer_does_not_coalesce_later_siblings() {
+    let gens = generating(1, 256);
+    let active = [ActiveBusTransfer {
+        bytes_remaining: NonZeroU64::new(8 * 1_048_576).unwrap(),
+        direction: TransferDirection::L3ToHost,
+        prefix: None,
+    }];
+    let stagings = [staging_offer(1, 777, 8), staging_offer(2, 777, 8)];
+    let view =
+        StepView::new_with_transfers(&gens, &[], &[], &stagings, &[], &active, limits()).unwrap();
+    let (admitted, held) = plan_staging_offers(&view, n(1));
+    assert!(admitted.is_empty());
+    assert_eq!(
+        held,
+        vec![
+            StagingHeld {
+                staging: 0,
+                reason: TransferHoldReason::BusContention,
+            },
+            StagingHeld {
+                staging: 1,
+                reason: TransferHoldReason::BusContention,
+            },
+        ]
+    );
+}
+
+#[test]
+fn l3_to_host_transfers_do_not_starve_device_imports() {
+    let cost = FixedStepCost::linear(StepCostTerms::GB10_QWEN35_4B, Ubatch::DEFAULT)
+        .with_cache_io(CacheIoCostTerms::with_restore_split(1.0, 0.25, 10.0, 1.0, 0.5).unwrap());
+    let gens = generating(2, 256);
+    let active = [ActiveBusTransfer {
+        bytes_remaining: NonZeroU64::new(1 << 30).unwrap(),
+        direction: TransferDirection::L3ToHost,
+        prefix: None,
+    }; 4];
+    let offers = [import_offer(1, 42, 1, 200)];
+    let view =
+        StepView::new_with_transfers(&gens, &[], &[], &[], &offers, &active, limits()).unwrap();
+    assert_eq!(view.active_bus_bytes(), 4 << 30);
+    assert_eq!(view.active_device_bus_bytes(), 0);
+
+    let mut policy = SetupAwarePartition::new(PartitionParams {
+        stall_cap: StallCap::Fixed(NonZeroU32::new(25).unwrap()),
+        ..PartitionParams::shortest_first()
+    });
+    let decision = policy.plan(&view, &cost).unwrap();
+    assert_eq!(decision.class, StepClass::CacheImport);
+    assert_eq!(decision.plan.imports(), &[PlannedImport { import: 0 }]);
+}
+
+#[test]
+fn staging_only_idle_view_plans_cache_staging_step() {
+    let cost = FixedStepCost::GB10_QWEN35_4B;
+    let stagings = [staging_offer(1, 500, 8)];
+    let view = StepView::new_with_transfers(&[], &[], &[], &stagings, &[], &[], limits()).unwrap();
+    assert_eq!(
+        StepPlan::staging(&view, Vec::new(), Vec::new()).unwrap_err(),
+        PlanError::Empty
+    );
+
+    let mut policy = SetupAwarePartition::new(PartitionParams::shortest_first());
+    let decision = policy.plan(&view, &cost).unwrap();
+    assert_eq!(decision.class, StepClass::CacheStaging);
+    assert_eq!(decision.class.as_str(), "cache_staging");
+    assert_eq!(
+        StepClass::of(&view, &decision.plan),
+        StepClass::CacheStaging
+    );
+    assert_eq!(decision.predicted, Duration::ZERO);
+    assert_eq!(decision.predicted_stall, Duration::ZERO);
+    assert!(!decision.shrunk);
+    assert_eq!(decision.plan.stagings(), &[PlannedStaging { staging: 0 }]);
+    assert!(decision.plan.held_stagings().is_empty());
+}
+
+#[test]
+fn off_primary_cycling_without_verify_eta_falls_back_to_stall_cap_and_none_preserves_cap() {
+    let cost = FixedStepCost::linear(StepCostTerms::GB10_QWEN35_4B, Ubatch::DEFAULT)
+        .with_cache_io(CacheIoCostTerms::with_restore_split(1.0, 0.25, 10.0, 1.0, 0.5).unwrap());
+    let engine = EngineFacts {
+        off_primary_cycling: true,
+        next_verify_wave_eta: None,
+        ..EngineFacts::default()
+    };
+    let fitting = [import_offer(1, 10, 10, 128)];
+    let fitting_view = StepView::new_with_transfers(&[], &[], &[], &[], &fitting, &[], limits())
+        .unwrap()
+        .with_engine(engine);
+    let mut policy = SetupAwarePartition::new(PartitionParams {
+        stall_cap: StallCap::Fixed(NonZeroU32::new(25).unwrap()),
+        ..PartitionParams::shortest_first()
+    });
+    let decision = policy.plan(&fitting_view, &cost).unwrap();
+    assert_eq!(decision.class, StepClass::CacheImport);
+    assert_eq!(decision.plan.imports(), &[PlannedImport { import: 0 }]);
+
+    let gens = generating(1, 4_096);
+    let oversized = [import_offer(1, 11, 10_000, 128)];
+    let oversized_view =
+        StepView::new_with_transfers(&gens, &[], &[], &[], &oversized, &[], limits()).unwrap();
+    let dynamic_cap = StallCap::Auto(
+        DynamicStallConfig::new(20.0, Duration::from_millis(5), Duration::from_millis(750))
+            .unwrap(),
+    );
+    let mut capture_policy = CacheCapturePolicy::new(dynamic_cap);
+    let initial_cap = capture_policy.effective_stall_cap();
+    assert_eq!(initial_cap, Duration::from_millis(5));
+    assert!(
+        capture_policy
+            .plan_import(&oversized_view, &cost)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(capture_policy.effective_stall_cap(), initial_cap);
+    let small = [import_offer(2, 12, 1, 128)];
+    let small_view =
+        StepView::new_with_transfers(&gens, &[], &[], &[], &small, &[], limits()).unwrap();
+    assert!(
+        capture_policy
+            .plan_import(&small_view, &cost)
+            .unwrap()
+            .is_some()
+    );
+    assert!(capture_policy.effective_stall_cap() > initial_cap);
+}

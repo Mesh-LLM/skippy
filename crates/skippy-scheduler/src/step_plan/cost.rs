@@ -182,13 +182,8 @@ impl CacheIoCostTerms {
     }
 
     pub fn predict_restore(&self, shape: &CacheRestoreShape) -> Duration {
-        let mib = shape.bytes as f64 / BYTES_PER_MIB;
-        let hops = f64::from(shape.chain_depth);
-        duration_from_millis(
-            self.fixed_ms
-                + (self.staging_per_mib_ms + self.import_per_mib_ms) * mib
-                + self.per_chain_hop_ms * hops,
-        )
+        self.predict_staging(shape)
+            .saturating_add(self.predict_import(shape))
     }
 }
 
@@ -266,7 +261,8 @@ pub trait StepCostModel: Send {
     fn observe_import(&mut self, _shape: &CacheRestoreShape, _actual: Duration) {}
     /// Wall time of a full prefix-cache restore (staging plus device import).
     fn predict_restore(&self, shape: &CacheRestoreShape) -> Duration {
-        CacheIoCostTerms::DEFAULT.predict_restore(shape)
+        self.predict_staging(shape)
+            .saturating_add(self.predict_import(shape))
     }
     /// A prefix-cache restore of `shape` took `actual` end-to-end.
     fn observe_restore(&mut self, _shape: &CacheRestoreShape, _actual: Duration) {}
@@ -1148,5 +1144,52 @@ mod tests {
         assert!(!cost.restore_beats_prefill(&big, 512, 512));
         assert!(cost.import_beats_prefill(&big, 512, 512));
         assert!(!cost.import_beats_prefill(&big, 0, 0));
+    }
+
+    #[test]
+    fn predict_restore_equals_staging_plus_import_for_terms_and_custom_models() {
+        let terms = CacheIoCostTerms::with_restore_split(0.0, 0.25, 0.1, 0.1, 0.0).unwrap();
+        for bytes in [1u64, 6] {
+            let shape = CacheRestoreShape {
+                bytes,
+                chain_depth: 0,
+            };
+            assert_eq!(
+                terms.predict_restore(&shape),
+                terms
+                    .predict_staging(&shape)
+                    .saturating_add(terms.predict_import(&shape)),
+                "bytes={bytes}"
+            );
+        }
+
+        struct CustomRestoreParts;
+        impl StepCostModel for CustomRestoreParts {
+            fn predict(&self, _shape: &StepShape) -> Duration {
+                Duration::from_millis(1)
+            }
+            fn observe(&mut self, _shape: &StepShape, _actual: Duration) {}
+            fn terms(&self) -> Option<StepCostTerms> {
+                None
+            }
+            fn set_terms(&mut self, _terms: StepCostTerms) {}
+            fn note_host(&mut self, _host: &HostSample) {}
+            fn predict_staging(&self, _shape: &CacheRestoreShape) -> Duration {
+                Duration::from_micros(3_333)
+            }
+            fn predict_import(&self, _shape: &CacheRestoreShape) -> Duration {
+                Duration::from_micros(1_111)
+            }
+        }
+
+        let custom = CustomRestoreParts;
+        let shape = CacheRestoreShape {
+            bytes: 1,
+            chain_depth: 0,
+        };
+        assert_eq!(
+            custom.predict_restore(&shape),
+            Duration::from_micros(3_333) + Duration::from_micros(1_111)
+        );
     }
 }

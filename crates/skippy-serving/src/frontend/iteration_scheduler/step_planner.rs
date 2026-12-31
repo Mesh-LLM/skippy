@@ -1797,10 +1797,10 @@ mod tests {
             let mut planner = StepPlannerState::for_scheduler(kind, Some(512), NonZeroU32::new(20));
             let tracker = planner.active_transfers();
 
-            // Active L3ToHost transfer consuming the UMA bus holds the import behind StallCap.
+            // Active HostToDevice transfer consuming the device bus holds the import behind BusContention.
             let guard = tracker.register(
                 std::num::NonZeroU64::new(16 << 30).unwrap(),
-                skippy_scheduler::step_plan::TransferDirection::L3ToHost,
+                skippy_scheduler::step_plan::TransferDirection::HostToDevice,
                 Some(PrefixKey(99)),
                 NonZeroUsize::new(128),
             );
@@ -1813,7 +1813,7 @@ mod tests {
             );
             assert_eq!(
                 held, None,
-                "{kind:?}: active L3ToHost bus transfer must hold import behind StallCap"
+                "{kind:?}: active HostToDevice bus transfer must hold import behind BusContention"
             );
 
             // Dropping the guard releases bus contention and admits the import immediately.
@@ -1828,11 +1828,12 @@ mod tests {
             assert_eq!(
                 admitted,
                 Some(42),
-                "{kind:?}: import must be admitted once active L3ToHost guard drops"
+                "{kind:?}: import must be admitted once active HostToDevice guard drops"
             );
         }
 
-        // Active L3ToHost transfer for a matching PrefixKey populates PrefixReuse::awaitable.
+        // Active L3ToHost transfer for a matching PrefixKey populates PrefixReuse::awaitable
+        // without starving HostToDevice imports.
         let mut planner = StepPlannerState::for_scheduler(
             BatchPolicyKind::ShortestFirst,
             Some(512),
@@ -1844,7 +1845,7 @@ mod tests {
         let queue = VecDeque::from([prompt]);
 
         let guard = tracker.register(
-            std::num::NonZeroU64::new(4096).unwrap(),
+            std::num::NonZeroU64::new(16 << 30).unwrap(),
             skippy_scheduler::step_plan::TransferDirection::L3ToHost,
             Some(PrefixKey(55)),
             NonZeroUsize::new(192),
@@ -1857,6 +1858,17 @@ mod tests {
                 restorable_now: 0,
                 awaitable: NonZeroUsize::new(192),
             })
+        );
+        assert_eq!(
+            planner.select_staged_import_order(
+                &mut runtime,
+                &decode_only,
+                limits(4, 2048),
+                EngineFacts::default(),
+                |offers| offers.push(offer),
+            ),
+            Some(42),
+            "active L3ToHost staging transfer must not starve HostToDevice imports"
         );
         drop(guard);
 

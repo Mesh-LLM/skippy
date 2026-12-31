@@ -32,6 +32,9 @@ windows-sys = { version = "0.101", features = [
     "Win32_System_WindowsProgramming",
 ] }
 
+[dev-dependencies]
+tempfile = "3"
+
 [features]
 # Evidence-only CubeCL spike: nothing in the library links CubeCL
 # unless this feature is on. The example is excluded from default builds.

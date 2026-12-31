@@ -116,6 +116,13 @@ pub fn plan_durable_probes(
     candidates: &[RestoreCandidateView],
     policy: RestorePolicy,
 ) -> Vec<DurableProbePlan> {
+    if policy == RestorePolicy::SplitBoundary
+        && candidates
+            .iter()
+            .any(|candidate| candidate.radix_tokens > 0)
+    {
+        return Vec::new();
+    }
     let max_resident = candidates
         .iter()
         .map(|candidate| candidate.resident_tokens)
@@ -129,9 +136,6 @@ pub fn plan_durable_probes(
 
     let mut probes = Vec::new();
     for candidate in candidates {
-        if policy == RestorePolicy::SplitBoundary && candidate.radix_tokens > 0 {
-            break;
-        }
         let min_tokens = match policy {
             RestorePolicy::SplitBoundary => max_resident.saturating_add(1),
             RestorePolicy::LocalExtend { stride_tokens } => {
@@ -487,6 +491,27 @@ mod tests {
                 index: 0,
                 token_count: nz(256),
             }]
+        );
+
+        let mixed_radix = [
+            RestoreCandidateView {
+                index: 0,
+                prompt_tokens: 2_048,
+                radix_tokens: 0,
+                resident_tokens: 0,
+                durable: None,
+            },
+            RestoreCandidateView {
+                index: 1,
+                prompt_tokens: 2_048,
+                radix_tokens: 100,
+                resident_tokens: 0,
+                durable: None,
+            },
+        ];
+        assert!(
+            plan_durable_probes(&mixed_radix, RestorePolicy::SplitBoundary).is_empty(),
+            "SplitBoundary must suppress all durable probes when any candidate has a radix hit"
         );
     }
 }

@@ -70,6 +70,7 @@ impl StepRecord {
             StepClass::Separate => "S".to_string(),
             StepClass::CacheCapture => "C".to_string(),
             StepClass::CacheImport => "I".to_string(),
+            StepClass::CacheStaging => "G".to_string(),
         };
         self.chunks
             .iter()
