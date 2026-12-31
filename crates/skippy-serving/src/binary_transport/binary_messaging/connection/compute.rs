@@ -13,7 +13,7 @@ use crate::binary_transport::binary_kv::maybe_record_binary_full_prefill;
 use crate::binary_transport::binary_kv::prepare_binary_prefill;
 use crate::binary_transport::kv_eviction::evict_binary_resident_prefix_for_decode;
 use crate::binary_transport::kv_eviction::{
-    BinaryProactiveEviction, binary_proactive_eviction_plan,
+    BinaryProactiveEviction, BinaryProactiveEvictionPlan, binary_proactive_eviction_plan,
 };
 use crate::binary_transport::peer_sampling::runtime_sampling_config;
 use crate::binary_transport::prefill_execution::{
@@ -31,6 +31,8 @@ use crate::binary_transport::stage_execution::{
     is_decode_frame_batch_candidate, is_decode_step_frame,
 };
 use crate::binary_transport::stage_output_activation_capacity;
+use crate::frontend::MAX_EXACT_REPLAY_TOKENS;
+use crate::frontend::iteration_scheduler::DirectBeforeExecute;
 use crate::runtime_state::RuntimeSessionStats;
 use crate::stage_session::StageReservation;
 use crate::telemetry::now_unix_nanos;
@@ -369,6 +371,7 @@ fn execute_batched_binary_frame(
             sampling.as_ref(),
             input,
             true,
+            batched_decode_eviction(context, message, session_key),
             reservation,
         )
         .map_err(|error| anyhow::anyhow!(format!("{error:#}")))
@@ -396,6 +399,35 @@ fn execute_batched_binary_frame(
         Vec::new()
     };
     Ok((outcome.predicted, predicted_tokens, outcome.output, None))
+}
+
+/// Make room in the KV pool for a batched decode step, under the runtime lock
+/// that step takes. Every lane may add its own token after this check.
+fn batched_decode_eviction(
+    context: &BinaryMessageContext<'_>,
+    message: &StageWireMessage,
+    session_key: &str,
+) -> Option<DirectBeforeExecute> {
+    let kv = context
+        .kv
+        .filter(|kv| kv.records_resident_prefixes())?
+        .clone();
+    let telemetry = context.telemetry.clone();
+    let session_key = session_key.to_owned();
+    let plan = binary_proactive_eviction_plan(message.kind, message.pos_start, false, 1, 0);
+    Some(Box::new(move |runtime| {
+        let plan = BinaryProactiveEvictionPlan {
+            frame_tokens: u64::from(runtime.lane_count()),
+            ..plan
+        };
+        let eviction =
+            evict_binary_resident_prefix_for_decode(runtime, Some(&kv), &session_key, plan)
+                .map_err(|error| {
+                    skippy_inference_api::InferenceError::backend(format!("{error:#}"))
+                })?;
+        emit_binary_proactive_eviction(&telemetry, &eviction);
+        Ok(())
+    }))
 }
 
 fn execute_scheduler_binary_frame(
@@ -714,13 +746,8 @@ fn record_binary_frame_cache(
         }
     }
 
-    let completed_prompt_tokens = decode_record_tokens_sideband(message).or_else(|| {
-        message
-            .kind
-            .requires_predicted_reply()
-            .then_some(accumulated_prefill_tokens.as_deref())
-            .flatten()
-    });
+    let completed_prompt_tokens =
+        frame_checkpoint_tokens(message, accumulated_prefill_tokens.as_deref());
     // The record helper's own no-record gates are runtime-free; checking
     // them here keeps the recorder's scheduler round-trip (and the
     // message/token clones feeding it) off the per-token path whenever
@@ -734,6 +761,15 @@ fn record_binary_frame_cache(
         let record_session_key = session_key.to_owned();
         let record_message = message.clone();
         let record_tokens = full_prompt_tokens.to_vec();
+        if let Some(cache) = kv.filter(|cache| cache.records_resident_prefixes()) {
+            // The answer may evict this checkpoint while its session still
+            // holds the cells, so the stop has to record it again.
+            cache
+                .split_prefill_tokens
+                .lock()
+                .expect("split prefill token lock poisoned")
+                .insert(session_key.to_owned(), record_tokens.clone());
+        }
         let record = iteration_scheduler
             .execute_runtime("binary-full-prefill-record", move |runtime| {
                 Ok(maybe_record_binary_full_prefill(
@@ -753,4 +789,136 @@ fn record_binary_frame_cache(
         add_binary_record_stats(reply_stats, config, &record);
     }
     Ok(output)
+}
+
+/// The prompt, or the prompt and its first answer tokens, to keep once this
+/// frame is decoded. Stage 0 caches no longer answer and never asks for one,
+/// so a checkpoint for each later token would only fill the cache.
+fn frame_checkpoint_tokens<'a>(
+    message: &'a StageWireMessage,
+    accumulated_prefill_tokens: Option<&'a [i32]>,
+) -> Option<&'a [i32]> {
+    if message.kind == WireMessageKind::DecodeEmbd
+        && usize::try_from(message.state.decode_step)
+            .is_ok_and(|step| step >= MAX_EXACT_REPLAY_TOKENS)
+    {
+        return None;
+    }
+    decode_record_tokens_sideband(message).or_else(|| {
+        message
+            .kind
+            .requires_predicted_reply()
+            .then_some(accumulated_prefill_tokens)
+            .flatten()
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::binary_transport::WireCondition;
+    use crate::binary_transport::binary_kv::take_shared_prefill_tokens;
+    use crate::binary_transport::kv_eviction::full_pool_fixture;
+    use crate::binary_transport::stage_execution::first_decode_message_with_full_prompt_sideband;
+    use crate::frontend::iteration_scheduler::IterationScheduler;
+    use crate::kv_integration::KvStageIntegration;
+    use crate::runtime_state::RuntimeState;
+    use crate::telemetry::{Telemetry, TelemetryLevel};
+    use skippy_protocol::StageConfig;
+    use std::sync::{Arc, Mutex};
+
+    fn scheduler(
+        config: &StageConfig,
+        runtime: RuntimeState,
+        telemetry: &Telemetry,
+    ) -> IterationScheduler {
+        IterationScheduler::new(
+            Arc::new(Mutex::new(runtime)),
+            config,
+            1,
+            true,
+            None,
+            telemetry.clone(),
+        )
+        .unwrap()
+    }
+
+    fn context<'a>(
+        config: &'a StageConfig,
+        iteration_scheduler: &'a IterationScheduler,
+        kv: &'a Arc<KvStageIntegration>,
+        telemetry: &'a Telemetry,
+    ) -> BinaryMessageContext<'a> {
+        BinaryMessageContext {
+            config,
+            topology: None,
+            iteration_scheduler,
+            kv: Some(kv),
+            telemetry,
+            output_activation_width: 1,
+            max_inflight: 1,
+            max_deferred_prefill_replies: 0,
+            async_prefill_forward: false,
+            downstream_wire_condition: WireCondition::new(0.0, None).unwrap(),
+            downstream_connect_timeout_secs: 1,
+            native_mtp_enabled: false,
+            last_stage_batching: false,
+        }
+    }
+
+    #[test]
+    fn a_batched_decode_frame_releases_a_prefix_from_a_full_pool() {
+        let (config, runtime, kv) = full_pool_fixture();
+        let telemetry = Telemetry::new(None, 1, config.clone(), TelemetryLevel::Off);
+        let scheduler = scheduler(&config, runtime, &telemetry);
+        let context = context(&config, &scheduler, &kv, &telemetry);
+
+        // Without a model the step itself fails, after its eviction.
+        let _ = execute_batched_binary_frame(
+            &context,
+            &first_decode_message_with_full_prompt_sideband(),
+            "session",
+            &[104],
+            None,
+            None,
+            &mut BinaryFrameComputeStats::default(),
+        );
+
+        assert_eq!(kv.radix.lock().unwrap().stats().resident_entries, 0);
+    }
+
+    #[test]
+    fn a_stop_keeps_the_longest_answer_that_stage0_replays() {
+        let (config, runtime, kv) = full_pool_fixture();
+        let telemetry = Telemetry::new(None, 1, config.clone(), TelemetryLevel::Off);
+        let scheduler = scheduler(&config, runtime, &telemetry);
+        let context = context(&config, &scheduler, &kv, &telemetry);
+        let mut message = first_decode_message_with_full_prompt_sideband();
+        let mut answer = vec![101, 102, 103, 104];
+
+        for token in 200..212 {
+            record_binary_frame_cache(
+                &context,
+                CacheRecordFrame {
+                    session_key: "session",
+                    token_ids: &[message.state.current_token],
+                    restored_tokens: 0,
+                    restored_prefill: false,
+                },
+                &message,
+                empty_activation_frame(&config, &message),
+                &mut StageReplyStats::default(),
+            )
+            .unwrap();
+            message.state.decode_step += 1;
+            message.state.current_token = token;
+            message.tokens.push(token);
+        }
+
+        answer.extend(200..207);
+        assert_eq!(
+            take_shared_prefill_tokens(&kv.split_prefill_tokens, "session"),
+            Some(answer)
+        );
+    }
 }
