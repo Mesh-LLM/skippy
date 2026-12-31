@@ -435,9 +435,160 @@ impl KvStageIntegration {
         Ok(None)
     }
 
-    fn import_radix_payload(
+    fn restore_radix_candidate_in_transaction<R: restore::StagedRestoreRuntime + ?Sized>(
         &self,
-        runtime: &mut RuntimeState,
+        runtime: &mut R,
+        session_id: &str,
+        identity: &PrefillKvIdentity,
+        cold_prefill_cost: Option<f64>,
+    ) -> Result<Option<ExactStateRestore>> {
+        runtime.restore_transaction(session_id, |runtime| {
+            self.restore_radix_candidate_inner(runtime, session_id, identity, cold_prefill_cost)
+        })
+    }
+
+    fn restore_radix_candidate_inner<R: restore::StagedRestoreRuntime + ?Sized>(
+        &self,
+        runtime: &mut R,
+        session_id: &str,
+        identity: &PrefillKvIdentity,
+        cold_prefill_cost: Option<f64>,
+    ) -> Result<Option<ExactStateRestore>> {
+        let lookup_started = Instant::now();
+        let (lookup, entries) = {
+            let mut radix = self
+                .radix
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let lookup = radix.acquire_recurrent(&identity.namespace, &identity.token_ids);
+            let entries = radix.stats().recurrent_entries;
+            (lookup, entries)
+        };
+        #[cfg(test)]
+        crate::frontend::capture_trace::log_lookup_candidate(
+            &identity.namespace,
+            &identity.token_ids,
+            lookup.is_some(),
+            lookup.as_ref().map(|matched| matched.stored_tokens.len()),
+        );
+        let Some(lookup) = lookup else {
+            return Ok(None);
+        };
+        let lease = ExactStateLease {
+            radix: std::sync::Arc::clone(&self.radix),
+            namespace: identity.namespace.clone(),
+            stored_tokens: lookup.stored_tokens.clone(),
+        };
+        let token_count = lookup.stored_tokens.len() as u64;
+        let lookup_ms = lookup_started.elapsed().as_secs_f64() * 1000.0;
+        let mut stats = RadixImportStats::default();
+        let restore_result =
+            self.import_radix_payload(runtime, session_id, token_count, &lookup.value, &mut stats);
+        let restored_payload = match restore_result {
+            Ok(restored_payload) => restored_payload,
+            Err(error) => {
+                drop(lease);
+                if (stats.deterministic_failure || is_deterministic_native_import_error(&error))
+                    && let Err(quarantine_error) = self.quarantine_exact_state_entry(
+                        &identity.namespace,
+                        &lookup.stored_tokens,
+                        &lookup.value.page_id,
+                    )
+                {
+                    let _ = skippy_events::diagnostics::emit(
+                        skippy_events::diagnostics::ServingDiagnostic::Warning {
+                            message: "Skippy exact-state quarantine failed".to_string(),
+                            context: Some(format!(
+                                "page_id={} error={quarantine_error:#}",
+                                lookup.value.page_id
+                            )),
+                        },
+                    );
+                    return Err(error.context(format!(
+                        "failed to fully quarantine corrupt exact-state entry: {quarantine_error:#}"
+                    )));
+                }
+                return Err(error);
+            }
+        };
+        if !restored_payload {
+            drop(lease);
+            return Ok(None);
+        }
+        let page_id = lookup.value.page_id.clone();
+        let l3_promotion_eligible = lookup.value.l3_promotion_eligible;
+        let promotion_payload = l3_promotion_eligible.then(|| lookup.value.payload.clone());
+        let promotion_extra = l3_promotion_eligible.then(|| lookup.value.extra.clone());
+        let payload_kind = lookup.value.payload.kind();
+        let logical_bytes = lookup.logical_bytes;
+        let stored_tokens = lookup.stored_tokens.clone();
+        drop(lease);
+
+        let restored = ExactStateRestore {
+            page_id: page_id.clone(),
+            token_count: token_count as usize,
+            payload_kind,
+            logical_bytes,
+            entries,
+            reconstruct_ms: stats.reconstruct_ms,
+            reconstruct_bytes: stats.reconstruct_bytes,
+            reconstruct_blocks: stats.reconstruct_blocks,
+            lookup_ms,
+            kv_import_ms: stats.kv_import_ms,
+            recurrent_import_ms: stats.recurrent_import_ms,
+            source: "radix",
+            fill_ms: 0.0,
+            rewarm_enqueued: false,
+        };
+        // Commit sampler history before any irreversible observation or L3 promotion.
+        let Some(mut restored) = restore::finish_restore(runtime, session_id, identity, restored)?
+        else {
+            return Ok(None);
+        };
+        let promote_to_l3 = l3_promotion_eligible
+            && self.l3.as_ref().is_some_and(|l3| {
+                l3.benefit_observe_memory_hit(
+                    &identity.namespace,
+                    &stored_tokens,
+                    cold_prefill_cost,
+                )
+            });
+        restored.rewarm_enqueued = if promote_to_l3
+            && let (Some(payload), Some(extra)) = (promotion_payload, promotion_extra)
+            && let Some(admission_credit) = ExactStateAdmissionCredit::acquire(
+                self.exact_state_admission_budget,
+                &self.admission_outstanding,
+                &self.admission_best_effort_outstanding,
+                CaptureAdmission::BestEffort,
+            )
+            && self.try_begin_record(&page_id)
+        {
+            matches!(
+                self.enqueue_exact_state_record(PendingExactStateRecord {
+                    page_id,
+                    payload,
+                    extra,
+                    namespace: identity.namespace.clone(),
+                    retention_priority: identity
+                        .exact_state_retention_priority(CaptureAdmission::BestEffort),
+                    token_ids: stored_tokens,
+                    l3_fill_claim: None,
+                    write_through_l3: true,
+                    l2_promotion_digest: None,
+                    l3_cost: None,
+                    admission_credit,
+                }),
+                ExactStateRecordAdmission::Queued
+            )
+        } else {
+            false
+        };
+        Ok(Some(restored))
+    }
+
+    fn import_radix_payload<R: restore::StagedRestoreRuntime + ?Sized>(
+        &self,
+        runtime: &mut R,
         session_id: &str,
         token_count: u64,
         entry: &super::RadixExactEntry,
@@ -1452,6 +1603,39 @@ fn mark_deterministic_failure(
 ) -> anyhow::Error {
     *deterministic_failure = true;
     error
+}
+
+/// Classifies native/decode import errors as deterministic payload corruption
+/// (`true` -> evict/quarantine) vs transient lane/runtime failures (`false` ->
+/// preserve healthy L2/L3 entries).
+fn is_deterministic_native_import_error(error: &anyhow::Error) -> bool {
+    if let Some(native) = skippy_runtime::NativeError::find(error) {
+        return matches!(
+            native.status,
+            skippy_runtime::Status::InvalidArgument | skippy_runtime::Status::ModelError
+        );
+    }
+    let is_session_or_lane = error.chain().any(|cause| {
+        let msg = cause.to_string().to_ascii_lowercase();
+        msg.contains("fresh session")
+            || msg.contains("is not active")
+            || msg.contains("no free")
+            || msg.contains("lane")
+    });
+    if is_session_or_lane {
+        return false;
+    }
+    error.chain().any(|cause| {
+        let msg = cause.to_string().to_ascii_lowercase();
+        msg.contains("corrupt")
+            || msg.contains("checksum")
+            || msg.contains("invalid")
+            || msg.contains("mismatch")
+            || msg.contains("truncated")
+            || msg.contains("malformed")
+            || msg.contains("turboquant")
+            || msg.contains("cachegen")
+    })
 }
 
 impl StagePrefixCachePayload {

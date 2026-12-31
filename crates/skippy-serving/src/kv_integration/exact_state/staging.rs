@@ -12,23 +12,28 @@ use std::{
     time::{Duration, Instant},
 };
 
+use anyhow::Result;
 use skippy_cache::{
-    CacheBytesReconstructStats, ExactStatePayload, KvArchiveCodec, L3LifecycleBusy,
-    L3LoadBoundExceeded, L3Location, L3RestoreShape,
+    CacheBytesReconstructStats, ExactStatePayload, ExactStatePayloadKind, KvArchiveCodec,
+    L3LifecycleBusy, L3LoadBoundExceeded, L3Location, L3RestoreShape,
 };
 use skippy_runtime::RuntimeKvPageDesc;
 use skippy_scheduler::step_plan::{
     CacheRestoreShape, DeviceImportOffer, DurableCandidate, HostSample, OnlineStepCost, PrefixKey,
-    RestoreCandidateView, RestoreChoice, RestorePolicy, RestorePricingPhase, StagingOutcome,
-    StepCostModel, StepCostTerms, StepShape, plan_durable_probes, plan_restore_candidates,
+    RestoreCandidatePlan, RestoreCandidateView, RestoreChoice, RestorePolicy, RestorePricingPhase,
+    StagingOutcome, StepCostModel, StepCostTerms, StepShape, plan_durable_probes,
+    plan_restore_candidates,
 };
 
 use crate::frontend::iteration_scheduler::iteration_work::prefix_key_of;
 use crate::telemetry::log_events::KvTier;
 
+use super::restore::{self, StagedRestoreRuntime};
 use super::snapshot_headroom::{self, SnapshotReservation};
 use super::{
-    KvStageIntegration, MAX_PREFIX_PROBES, PrefillKvIdentity, RestoreProbe, archive_valid,
+    CaptureAdmission, ExactStateAdmissionCredit, ExactStateExtra, ExactStateRecordAdmission,
+    ExactStateRestore, KvStageIntegration, MAX_PREFIX_PROBES, PendingExactStateRecord,
+    PrefillKvIdentity, RestoreProbe, archive_valid, is_deterministic_native_import_error,
     l3_fill_claim_key, preflight_l3_kv_location,
 };
 
@@ -66,7 +71,10 @@ impl FillClaim {
         })
     }
 
-    #[allow(dead_code)]
+    pub(crate) fn key(&self) -> Option<&str> {
+        self.key.as_deref()
+    }
+
     pub(crate) fn take_key(&mut self) -> Option<String> {
         self.key.take()
     }
@@ -93,7 +101,6 @@ pub(crate) enum StagedSource {
 }
 
 impl StagedSource {
-    #[allow(dead_code)]
     pub(crate) const fn as_str(&self) -> &'static str {
         match self {
             Self::L2 => "l2",
@@ -105,7 +112,6 @@ impl StagedSource {
 }
 
 /// Validated KV page ready for device import on the runtime lock.
-#[allow(dead_code)]
 #[derive(Debug)]
 pub(crate) struct ValidatedPage {
     pub(crate) desc: RuntimeKvPageDesc,
@@ -114,7 +120,6 @@ pub(crate) struct ValidatedPage {
 }
 
 /// Payload bytes validated once off the runtime lock.
-#[allow(dead_code)]
 #[derive(Debug)]
 pub(crate) enum ValidatedPayload {
     FullState(Arc<Vec<u8>>),
@@ -134,15 +139,18 @@ impl ValidatedPayload {
 }
 
 /// Destructured parts of a [`StagingLease`] for callers taking explicit ownership.
-#[allow(dead_code)]
 #[derive(Debug)]
 pub(crate) struct StagingLeaseParts {
+    #[allow(dead_code)]
     pub(crate) index: usize,
+    #[allow(dead_code)]
     pub(crate) prefix_key: PrefixKey,
     pub(crate) token_count: NonZeroUsize,
+    #[allow(dead_code)]
     pub(crate) kv_room_tokens: usize,
     pub(crate) shape: CacheRestoreShape,
     pub(crate) source: StagedSource,
+    #[allow(dead_code)]
     pub(crate) lookup: Duration,
     pub(crate) fill: Duration,
     pub(crate) payload: ValidatedPayload,
@@ -150,6 +158,7 @@ pub(crate) struct StagingLeaseParts {
     pub(crate) l2_key: Option<L2Key>,
     pub(crate) manifest_key: String,
     pub(crate) chained: bool,
+    #[allow(dead_code)]
     pub(crate) reconstruct: CacheBytesReconstructStats,
     pub(crate) claim: Option<FillClaim>,
     pub(in crate::kv_integration) reservation: SnapshotReservation,
@@ -158,19 +167,21 @@ pub(crate) struct StagingLeaseParts {
 /// Post-commit handoff returned by [`StagingLease::resolve`] on [`StagingOutcome::Commit`].
 /// The host-RAM [`SnapshotReservation`] has already been released; `claim` remains
 /// RAII-guarded until transferred to the rewarm worker or dropped.
-#[allow(dead_code)]
 #[derive(Debug)]
 pub(crate) struct CommittedStaging {
+    #[allow(dead_code)]
     pub(crate) index: usize,
     pub(crate) token_count: NonZeroUsize,
     pub(crate) shape: CacheRestoreShape,
     pub(crate) source: StagedSource,
+    #[allow(dead_code)]
     pub(crate) lookup: Duration,
     pub(crate) fill: Duration,
     pub(crate) record: ExactStatePayload,
     pub(crate) kv_desc: Option<RuntimeKvPageDesc>,
     pub(crate) manifest_key: String,
     pub(crate) chained: bool,
+    #[allow(dead_code)]
     pub(crate) reconstruct: CacheBytesReconstructStats,
     pub(crate) claim: Option<FillClaim>,
 }
@@ -200,12 +211,12 @@ pub(crate) struct StagingLease {
     reservation: SnapshotReservation,
 }
 
-#[allow(dead_code)]
 impl StagingLease {
     pub(crate) fn index(&self) -> usize {
         self.index
     }
 
+    #[allow(dead_code)] // Wired in Card 2.4 transfer scheduling.
     pub(crate) fn prefix_key(&self) -> PrefixKey {
         self.prefix_key
     }
@@ -214,6 +225,7 @@ impl StagingLease {
         self.token_count
     }
 
+    #[allow(dead_code)] // Wired in Card 2.4 transfer scheduling.
     pub(crate) fn kv_room_tokens(&self) -> usize {
         self.kv_room_tokens
     }
@@ -238,10 +250,20 @@ impl StagingLease {
         &self.payload
     }
 
+    pub(crate) fn record_kind(&self) -> ExactStatePayloadKind {
+        self.record.kind()
+    }
+
+    pub(crate) fn reconstruct(&self) -> CacheBytesReconstructStats {
+        self.reconstruct
+    }
+
+    #[allow(dead_code)] // Wired in Card 2.4 transfer scheduling.
     pub(crate) fn manifest_key(&self) -> &str {
         &self.manifest_key
     }
 
+    #[allow(dead_code)] // Wired in Card 2.4 transfer scheduling.
     pub(crate) fn import_offer(&self, order: u64) -> DeviceImportOffer {
         DeviceImportOffer {
             order,
@@ -250,6 +272,11 @@ impl StagingLease {
             kv_room_tokens: self.kv_room_tokens,
             shape: self.shape,
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn reservation_bytes(&self) -> u64 {
+        self.reservation.bytes()
     }
 
     pub(crate) fn into_parts(self) -> StagingLeaseParts {
@@ -353,13 +380,13 @@ const _: fn() = || {
     assert_send_sync::<CommittedStaging>();
 };
 
-struct PreStageCostAdapter<'a> {
+struct RestoreCostAdapter<'a> {
     cost: Option<&'a OnlineStepCost>,
     probe: &'a RestoreProbe,
     now: Instant,
 }
 
-impl StepCostModel for PreStageCostAdapter<'_> {
+impl StepCostModel for RestoreCostAdapter<'_> {
     fn predict(&self, shape: &StepShape) -> Duration {
         self.cost.map_or(Duration::ZERO, |cost| cost.predict(shape))
     }
@@ -499,25 +526,12 @@ impl KvStageIntegration {
             .map(|view| view.prompt_tokens)
             .max()
             .unwrap_or(0);
-        let plan = {
-            let cost_guard = self.step_cost.get().map(|published| {
-                published
-                    .read()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-            });
-            let adapter = PreStageCostAdapter {
-                cost: cost_guard.as_deref(),
-                probe: &self.restore_probe,
-                now: Instant::now(),
-            };
-            plan_restore_candidates(
-                &views,
-                policy,
-                RestorePricingPhase::PreStage,
-                deepest_context,
-                &adapter,
-            )
-        };
+        let plan = self.plan_restore_with_cost(
+            &views,
+            policy,
+            RestorePricingPhase::PreStage,
+            deepest_context,
+        );
 
         let lease = match plan.primary {
             Some(RestoreChoice::Durable {
@@ -550,6 +564,440 @@ impl KvStageIntegration {
             lookup_time,
             preparation_time: prep_started.elapsed(),
         }
+    }
+
+    fn plan_restore_with_cost(
+        &self,
+        views: &[RestoreCandidateView],
+        policy: RestorePolicy,
+        phase: RestorePricingPhase,
+        deepest_context: usize,
+    ) -> RestoreCandidatePlan {
+        let cost_guard = self.step_cost.get().map(|published| {
+            published
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        });
+        let adapter = RestoreCostAdapter {
+            cost: cost_guard.as_deref(),
+            probe: &self.restore_probe,
+            now: Instant::now(),
+        };
+        plan_restore_candidates(views, policy, phase, deepest_context, &adapter)
+    }
+
+    pub(super) fn restore_staged_exact_state_with<R: StagedRestoreRuntime + ?Sized>(
+        &self,
+        runtime: &mut R,
+        session_id: &str,
+        prepared: PreparedStagedRestore,
+        cold_prefill_cost: Option<f64>,
+    ) -> Result<Option<ExactStateRestore>> {
+        let PreparedStagedRestore {
+            policy,
+            identities,
+            locations,
+            shapes: _,
+            mut lease,
+            lookup_time: _,
+            preparation_time: _,
+        } = prepared;
+
+        if !self.should_lookup() || self.exact_state_payload().is_none() {
+            if let Some(staged) = lease.take() {
+                staged.resolve(StagingOutcome::TransientAbort, self);
+            }
+            return Ok(None);
+        }
+
+        let mut views = self.snapshot_ram_candidates(&identities, false);
+        if let Some(ref staged) = lease
+            && let Some(view) = views.get_mut(staged.index())
+        {
+            view.durable = Some(DurableCandidate {
+                token_count: staged.staged_tokens(),
+                shape: staged.shape(),
+            });
+        }
+        let deepest_context = views
+            .iter()
+            .map(|view| view.prompt_tokens)
+            .max()
+            .unwrap_or(0)
+            .max(lease.as_ref().map_or(0, |l| l.staged_tokens().get()));
+
+        let plan = self.plan_restore_with_cost(
+            &views,
+            policy,
+            RestorePricingPhase::PreImport,
+            deepest_context,
+        );
+
+        match plan.primary {
+            Some(RestoreChoice::Durable { index, .. })
+                if lease.as_ref().is_some_and(|staged| staged.index() == index) =>
+            {
+                let staged = lease.take().expect("lease matched primary index");
+                let identity = &identities[index];
+                let location = locations.get(index).and_then(Option::as_ref);
+                let result = runtime.restore_transaction(session_id, |runtime| {
+                    self.import_and_commit_staged(
+                        runtime,
+                        session_id,
+                        identity,
+                        location,
+                        staged,
+                        cold_prefill_cost,
+                    )
+                });
+                match result {
+                    Ok(restored) => Ok(restored),
+                    Err(error) => {
+                        if !matches!(runtime.canonical_session_position(session_id), Ok(0)) {
+                            return Err(error);
+                        }
+                        self.try_ram_fallbacks_after_durable_error(
+                            runtime,
+                            session_id,
+                            &identities,
+                            &views,
+                            &plan.fallbacks,
+                            cold_prefill_cost,
+                            error,
+                        )
+                    }
+                }
+            }
+            Some(RestoreChoice::Ram { index, .. }) => {
+                if let Some(staged) = lease.take() {
+                    staged.resolve(StagingOutcome::TransientAbort, self);
+                }
+                self.try_ram_candidates(
+                    runtime,
+                    session_id,
+                    &identities,
+                    &views,
+                    std::iter::once(index).chain(plan.fallbacks.iter().map(|fb| fb.index)),
+                    cold_prefill_cost,
+                )
+            }
+            _ => {
+                if let Some(staged) = lease.take() {
+                    staged.resolve(StagingOutcome::TransientAbort, self);
+                }
+                Ok(None)
+            }
+        }
+    }
+
+    fn import_and_commit_staged<R: StagedRestoreRuntime + ?Sized>(
+        &self,
+        runtime: &mut R,
+        session_id: &str,
+        identity: &PrefillKvIdentity,
+        location: Option<&L3Location>,
+        staged: StagingLease,
+        cold_prefill_cost: Option<f64>,
+    ) -> Result<Option<ExactStateRestore>> {
+        let token_count = staged.staged_tokens().get() as u64;
+        let import_started = Instant::now();
+        let (kv_import_ms, recurrent_import_ms) =
+            match self.import_validated_payload(runtime, session_id, token_count, staged.payload())
+            {
+                Ok(timings) => timings,
+                Err(error) => {
+                    let outcome = if is_deterministic_native_import_error(&error) {
+                        StagingOutcome::CorruptPayload
+                    } else {
+                        StagingOutcome::TransientAbort
+                    };
+                    staged.resolve(outcome, self);
+                    return Err(error);
+                }
+            };
+        let import_took = import_started.elapsed();
+
+        let reconstruct = staged.reconstruct();
+        let restored = ExactStateRestore {
+            page_id: identity.page_id.clone(),
+            token_count: staged.staged_tokens().get(),
+            payload_kind: staged.record_kind(),
+            logical_bytes: staged.shape().bytes,
+            entries: 0,
+            reconstruct_ms: reconstruct.reconstruct_ms,
+            reconstruct_bytes: reconstruct.reconstruct_bytes,
+            reconstruct_blocks: reconstruct.reconstruct_blocks,
+            lookup_ms: staged.lookup().as_secs_f64() * 1000.0,
+            kv_import_ms,
+            recurrent_import_ms,
+            source: staged.source().as_str(),
+            fill_ms: staged.fill().as_secs_f64() * 1000.0,
+            rewarm_enqueued: false,
+        };
+        // Commit sampler history before any irreversible observation, cost
+        // sample, or rewarm side effect.
+        let Some(mut restored) =
+            (match restore::finish_restore(runtime, session_id, identity, restored) {
+                Ok(restored) => restored,
+                Err(error) => {
+                    staged.resolve(StagingOutcome::TransientAbort, self);
+                    return Err(error);
+                }
+            })
+        else {
+            staged.resolve(StagingOutcome::TransientAbort, self);
+            return Ok(None);
+        };
+
+        let committed = staged
+            .resolve(StagingOutcome::Commit, self)
+            .expect("StagingOutcome::Commit always yields CommittedStaging");
+        runtime.note_restore(committed.shape, committed.fill, import_took);
+
+        if committed.source != StagedSource::L2
+            && let (Some(l3), Some(location)) = (&self.l3, location)
+            && let Some(tokens) = identity.token_ids.get(..committed.token_count.get())
+        {
+            let restore_took = committed.fill + import_took;
+            l3.benefit_observe_l3_restore(
+                &identity.namespace,
+                tokens,
+                location,
+                cold_prefill_cost,
+                restore_took.as_secs_f64() * 1_000.0,
+            );
+        }
+
+        restored.rewarm_enqueued = self.rewarm_staged(runtime, session_id, identity, committed);
+        Ok(Some(restored))
+    }
+
+    fn import_validated_payload<R: StagedRestoreRuntime + ?Sized>(
+        &self,
+        runtime: &mut R,
+        session_id: &str,
+        token_count: u64,
+        payload: &ValidatedPayload,
+    ) -> Result<(f64, f64)> {
+        match payload {
+            ValidatedPayload::FullState(bytes) => {
+                let started = Instant::now();
+                runtime.import_full_state_for_token_count(
+                    session_id,
+                    bytes.as_ref(),
+                    token_count,
+                )?;
+                Ok((started.elapsed().as_secs_f64() * 1000.0, 0.0))
+            }
+            ValidatedPayload::KvRecurrent { page, recurrent } => {
+                let kv_import_ms = if let Some(page) = page {
+                    let started = Instant::now();
+                    match page.archive {
+                        Some(KvArchiveCodec::CacheGen) => {
+                            runtime.import_cachegen_kv_page(
+                                session_id,
+                                &page.desc,
+                                page.bytes.as_ref(),
+                            )?;
+                        }
+                        Some(KvArchiveCodec::TurboQuant) => {
+                            runtime.import_turboquant_kv_page(
+                                session_id,
+                                &page.desc,
+                                page.bytes.as_ref(),
+                            )?;
+                        }
+                        None => {
+                            runtime.import_kv_page(session_id, &page.desc, page.bytes.as_ref())?;
+                        }
+                    }
+                    started.elapsed().as_secs_f64() * 1000.0
+                } else {
+                    0.0
+                };
+                let started = Instant::now();
+                if recurrent.is_empty() {
+                    runtime.set_session_position(session_id, token_count)?;
+                } else {
+                    runtime.import_recurrent_state_for_token_count(
+                        session_id,
+                        recurrent.as_ref(),
+                        token_count,
+                    )?;
+                }
+                let recurrent_import_ms = started.elapsed().as_secs_f64() * 1000.0;
+                Ok((kv_import_ms, recurrent_import_ms))
+            }
+        }
+    }
+
+    fn rewarm_staged<R: StagedRestoreRuntime + ?Sized>(
+        &self,
+        runtime: &mut R,
+        session_id: &str,
+        identity: &PrefillKvIdentity,
+        mut committed: CommittedStaging,
+    ) -> bool {
+        let Some(tokens) = identity.token_ids.get(..committed.token_count.get()) else {
+            return false;
+        };
+        let resident = self.records_resident_prefixes();
+        if resident {
+            let _ = runtime.rewarm_resident_prefix(self, session_id, identity, tokens);
+        }
+        let is_archive = matches!(
+            committed.source,
+            StagedSource::L3CacheGen | StagedSource::L3TurboQuant
+        );
+        let l2_promotion_digest =
+            if committed.source == StagedSource::L2 || is_archive || committed.chained {
+                None
+            } else {
+                self.l2.as_ref().and_then(|l2| {
+                    l2.consider_l3_fill(
+                        &committed.manifest_key,
+                        committed.token_count.get() as u64,
+                        committed.record.byte_len(),
+                    )
+                    .then(|| committed.manifest_key.clone())
+                })
+            };
+        if is_archive || (resident && l2_promotion_digest.is_none()) {
+            return false;
+        }
+        let Some(admission_credit) = ExactStateAdmissionCredit::acquire(
+            self.exact_state_admission_budget,
+            &self.admission_outstanding,
+            &self.admission_best_effort_outstanding,
+            CaptureAdmission::BestEffort,
+        ) else {
+            return false;
+        };
+        if !self.try_begin_record(&identity.page_id) {
+            return false;
+        }
+        let claim_key = committed
+            .claim
+            .as_ref()
+            .and_then(FillClaim::key)
+            .map(str::to_owned);
+        let queued = matches!(
+            self.enqueue_exact_state_record(PendingExactStateRecord {
+                page_id: identity.page_id.clone(),
+                payload: committed.record,
+                extra: ExactStateExtra {
+                    kv_desc: committed.kv_desc,
+                },
+                namespace: identity.namespace.clone(),
+                retention_priority: identity
+                    .exact_state_retention_priority(CaptureAdmission::BestEffort),
+                token_ids: tokens.to_vec(),
+                l3_fill_claim: claim_key,
+                write_through_l3: false,
+                l2_promotion_digest,
+                l3_cost: None,
+                admission_credit,
+            }),
+            ExactStateRecordAdmission::Queued
+        );
+        if queued && let Some(claim) = committed.claim.as_mut() {
+            let _ = claim.take_key();
+        }
+        queued
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn try_ram_fallbacks_after_durable_error<R: StagedRestoreRuntime + ?Sized>(
+        &self,
+        runtime: &mut R,
+        session_id: &str,
+        identities: &[PrefillKvIdentity],
+        views: &[RestoreCandidateView],
+        fallbacks: &[skippy_scheduler::step_plan::FallbackCandidate],
+        cold_prefill_cost: Option<f64>,
+        primary_error: anyhow::Error,
+    ) -> Result<Option<ExactStateRestore>> {
+        let mut last_error = primary_error;
+        for fallback in fallbacks {
+            let Some(view) = views.get(fallback.index) else {
+                continue;
+            };
+            if view.radix_tokens == 0 {
+                if view.resident_tokens > 0 && self.records_resident_prefixes() {
+                    return Ok(None);
+                }
+                continue;
+            }
+            let Some(identity) = identities.get(fallback.index) else {
+                continue;
+            };
+            match self.restore_radix_candidate_in_transaction(
+                runtime,
+                session_id,
+                identity,
+                cold_prefill_cost,
+            ) {
+                Ok(Some(restored)) => return Ok(Some(restored)),
+                Ok(None) => {}
+                Err(fallback_error) => {
+                    if !matches!(runtime.canonical_session_position(session_id), Ok(0)) {
+                        return Err(fallback_error);
+                    }
+                    last_error = fallback_error;
+                }
+            }
+        }
+        if self.records_resident_prefixes() {
+            return Ok(None);
+        }
+        Err(last_error)
+    }
+
+    fn try_ram_candidates<R: StagedRestoreRuntime + ?Sized>(
+        &self,
+        runtime: &mut R,
+        session_id: &str,
+        identities: &[PrefillKvIdentity],
+        views: &[RestoreCandidateView],
+        candidate_indices: impl IntoIterator<Item = usize>,
+        cold_prefill_cost: Option<f64>,
+    ) -> Result<Option<ExactStateRestore>> {
+        let mut last_error = None;
+        for index in candidate_indices {
+            let Some(view) = views.get(index) else {
+                continue;
+            };
+            if view.radix_tokens == 0 {
+                if view.resident_tokens > 0 && self.records_resident_prefixes() {
+                    return Ok(None);
+                }
+                continue;
+            }
+            let Some(identity) = identities.get(index) else {
+                continue;
+            };
+            match self.restore_radix_candidate_in_transaction(
+                runtime,
+                session_id,
+                identity,
+                cold_prefill_cost,
+            ) {
+                Ok(Some(restored)) => return Ok(Some(restored)),
+                Ok(None) => {}
+                Err(error) => {
+                    if !matches!(runtime.canonical_session_position(session_id), Ok(0)) {
+                        return Err(error);
+                    }
+                    last_error = Some(error);
+                }
+            }
+        }
+        if let Some(error) = last_error
+            && !self.records_resident_prefixes()
+        {
+            return Err(error);
+        }
+        Ok(None)
     }
 
     fn snapshot_ram_candidates(
@@ -1150,6 +1598,310 @@ mod tests {
         assert_eq!(lease.staged_tokens().get(), 8);
         assert_eq!(lease.source(), StagedSource::L3);
         drop(lease);
+        root.close().unwrap();
+    }
+
+    #[derive(Default)]
+    struct TestRestoreRuntime {
+        position: u64,
+        rollback_position: u64,
+        rollbacks: usize,
+        fail_kv_imports: std::collections::VecDeque<Result<()>>,
+        fail_token_history: bool,
+        restore_samples: Vec<(CacheRestoreShape, Duration, Duration)>,
+        rewarm_resident_calls: usize,
+    }
+
+    impl StagedRestoreRuntime for TestRestoreRuntime {
+        fn restore_transaction<T>(
+            &mut self,
+            _session_id: &str,
+            restore: impl FnOnce(&mut Self) -> Result<T>,
+        ) -> Result<T> {
+            match restore(self) {
+                Ok(value) => Ok(value),
+                Err(error) => {
+                    self.rollbacks += 1;
+                    self.position = self.rollback_position;
+                    Err(error)
+                }
+            }
+        }
+
+        fn canonical_session_position(&self, _session_id: &str) -> Result<u64> {
+            Ok(self.position)
+        }
+
+        fn import_full_state_for_token_count(
+            &mut self,
+            _session_id: &str,
+            _bytes: &[u8],
+            token_count: u64,
+        ) -> Result<()> {
+            self.position = token_count;
+            Ok(())
+        }
+
+        fn import_kv_page(
+            &mut self,
+            _session_id: &str,
+            desc: &RuntimeKvPageDesc,
+            _bytes: &[u8],
+        ) -> Result<()> {
+            if let Some(outcome) = self.fail_kv_imports.pop_front() {
+                outcome?;
+            }
+            self.position = self.position.max(desc.token_start + desc.token_count);
+            Ok(())
+        }
+
+        fn import_cachegen_kv_page(
+            &mut self,
+            _session_id: &str,
+            desc: &RuntimeKvPageDesc,
+            _archive: &[u8],
+        ) -> Result<()> {
+            self.position = self.position.max(desc.token_start + desc.token_count);
+            Ok(())
+        }
+
+        fn import_turboquant_kv_page(
+            &mut self,
+            _session_id: &str,
+            desc: &RuntimeKvPageDesc,
+            _archive: &[u8],
+        ) -> Result<()> {
+            self.position = self.position.max(desc.token_start + desc.token_count);
+            Ok(())
+        }
+
+        fn import_recurrent_state_for_token_count(
+            &mut self,
+            _session_id: &str,
+            _bytes: &[u8],
+            token_count: u64,
+        ) -> Result<()> {
+            self.position = token_count;
+            Ok(())
+        }
+
+        fn set_session_position(&mut self, _session_id: &str, token_count: u64) -> Result<()> {
+            self.position = token_count;
+            Ok(())
+        }
+
+        fn restore_token_history(&mut self, _session_id: &str, _tokens: &[i32]) -> Result<()> {
+            if self.fail_token_history {
+                anyhow::bail!("injected token history failure");
+            }
+            Ok(())
+        }
+
+        fn note_restore(&mut self, shape: CacheRestoreShape, staging: Duration, import: Duration) {
+            self.restore_samples.push((shape, staging, import));
+        }
+
+        fn rewarm_resident_prefix(
+            &mut self,
+            _kv: &KvStageIntegration,
+            _session_id: &str,
+            _identity: &PrefillKvIdentity,
+            _tokens: &[i32],
+        ) -> Result<()> {
+            self.rewarm_resident_calls += 1;
+            Ok(())
+        }
+    }
+
+    static TEST_HEADROOM_LOCK: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn pre_import_recheck_supersedes_staged_lease_and_releases_claim_and_reservation() {
+        let _guard = TEST_HEADROOM_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let root = tempfile::tempdir().unwrap();
+        let (kv, config, base) = fixture(root.path());
+        let tokens = [1, 2, 3, 4, 5, 6, 7, 8];
+        let identity = kv.prefill_identity(&config, &base, 0, &tokens);
+        spill_kv(&kv, &identity, &tokens);
+
+        let policy = RestorePolicy::LocalExtend {
+            stride_tokens: NonZeroUsize::new(4).unwrap(),
+        };
+        let reserved_before = snapshot_headroom::reserved_bytes();
+        let prepared = kv.stage_exact_state_restore(std::slice::from_ref(&identity), false, policy);
+        let held_bytes = prepared
+            .lease()
+            .expect("8-token L3 staged before RAM growth")
+            .reservation_bytes();
+        assert!(held_bytes > 0);
+        assert_eq!(kv.inflight_fills.lock().unwrap().len(), 1);
+        assert!(snapshot_headroom::reserved_bytes() >= reserved_before + held_bytes);
+
+        // Live radix grows to 6 tokens after staging (saving only 2 < stride 4).
+        insert_radix(&kv, &identity, 6);
+        let mut runtime = TestRestoreRuntime::default();
+        let restored = kv
+            .restore_staged_exact_state_with(&mut runtime, "sess", prepared, None)
+            .unwrap()
+            .expect("live radix should supersede staged L3");
+        assert_eq!(restored.source, "radix");
+        assert_eq!(restored.token_count, 6);
+        assert!(kv.inflight_fills.lock().unwrap().is_empty());
+        assert_eq!(snapshot_headroom::reserved_bytes(), reserved_before);
+        assert!(runtime.restore_samples.is_empty());
+        root.close().unwrap();
+    }
+
+    #[test]
+    fn finish_restore_failure_rolls_back_without_side_effects() {
+        let _guard = TEST_HEADROOM_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let root = tempfile::tempdir().unwrap();
+        let (kv, config, base) = fixture(root.path());
+        let tokens = [1, 2, 3, 4, 5, 6, 7, 8];
+        let identity = kv.prefill_identity(&config, &base, 0, &tokens);
+        let manifest_key = spill_kv(&kv, &identity, &tokens);
+        let l3 = kv.l3.as_ref().unwrap();
+        let loc = l3
+            .locate_longest(&identity.namespace, &tokens, 8)
+            .unwrap()
+            .unwrap();
+        let fill = l3.load(&loc).unwrap();
+        let desc: RuntimeKvPageDesc =
+            serde_json::from_str(fill.kv_desc_json.as_deref().unwrap()).unwrap();
+        assert!(kv.l2.as_ref().unwrap().promote(
+            &identity.namespace,
+            &tokens,
+            &manifest_key,
+            &fill.payload,
+            &ExactStateExtra {
+                kv_desc: Some(desc)
+            },
+        ));
+
+        let reserved_before = snapshot_headroom::reserved_bytes();
+        let prepared = kv.stage_exact_state_restore(
+            std::slice::from_ref(&identity),
+            false,
+            RestorePolicy::SplitBoundary,
+        );
+        assert_eq!(
+            prepared.lease().expect("staged from L2").source(),
+            StagedSource::L2
+        );
+
+        let mut runtime = TestRestoreRuntime {
+            fail_token_history: true,
+            ..TestRestoreRuntime::default()
+        };
+        let err = kv
+            .restore_staged_exact_state_with(&mut runtime, "sess", prepared, Some(50.0))
+            .expect_err("finish_restore error must propagate and roll back");
+        assert!(format!("{err:#}").contains("injected token history failure"));
+        assert_eq!(runtime.rollbacks, 1);
+        assert_eq!(runtime.position, 0);
+        assert_eq!(kv.radix.lock().unwrap().stats().recurrent_entries, 0);
+        assert!(runtime.restore_samples.is_empty());
+        assert_eq!(runtime.rewarm_resident_calls, 0);
+        assert_eq!(
+            kv.exact_state_records_queued
+                .load(std::sync::atomic::Ordering::Acquire),
+            0
+        );
+        assert!(kv.inflight_fills.lock().unwrap().is_empty());
+        assert_eq!(snapshot_headroom::reserved_bytes(), reserved_before);
+        // TransientAbort preserves healthy L2 mirror.
+        assert!(kv.l2.as_ref().unwrap().get(&identity, &loc).is_some());
+        root.close().unwrap();
+    }
+
+    #[test]
+    fn deterministic_import_error_evicts_l2_and_falls_through_cross_identity_fallback() {
+        let root = tempfile::tempdir().unwrap();
+        let (kv, config, base) = fixture(root.path());
+        let tokens = [1, 2, 3, 4, 5, 6, 7, 8];
+        let id0 = kv.prefill_identity(&config, &base, 0, &tokens);
+        let mut id1 = kv.prefill_identity(&config, &base, 0, &tokens);
+        id1.namespace = format!("{}-shared", id0.namespace);
+        id1.page_id = format!("{}-shared", id0.page_id);
+
+        let manifest_key = spill_kv(&kv, &id0, &tokens);
+        let l3 = kv.l3.as_ref().unwrap();
+        let loc0 = l3
+            .locate_longest(&id0.namespace, &tokens, 8)
+            .unwrap()
+            .unwrap();
+        let fill = l3.load(&loc0).unwrap();
+        let desc: RuntimeKvPageDesc =
+            serde_json::from_str(fill.kv_desc_json.as_deref().unwrap()).unwrap();
+        assert!(kv.l2.as_ref().unwrap().promote(
+            &id0.namespace,
+            &tokens,
+            &manifest_key,
+            &fill.payload,
+            &ExactStateExtra {
+                kv_desc: Some(desc)
+            },
+        ));
+        // Put a 6-token radix fallback on a DIFFERENT identity (id1).
+        insert_radix(&kv, &id1, 6);
+
+        let policy = RestorePolicy::LocalExtend {
+            stride_tokens: NonZeroUsize::new(2).unwrap(),
+        };
+        let prepared = kv.stage_exact_state_restore(&[id0.clone(), id1.clone()], false, policy);
+        assert_eq!(
+            prepared.lease().expect("id0 staged from L2").source(),
+            StagedSource::L2
+        );
+
+        let mut runtime = TestRestoreRuntime::default();
+        runtime
+            .fail_kv_imports
+            .push_back(Err(anyhow::Error::new(skippy_runtime::NativeError {
+                status: skippy_runtime::Status::InvalidArgument,
+                message: "corrupt kv page header".to_string(),
+            })));
+        let restored = kv
+            .restore_staged_exact_state_with(&mut runtime, "sess", prepared, None)
+            .unwrap()
+            .expect("must fall through to id1 radix fallback after clean rollback");
+        assert_eq!(runtime.rollbacks, 1);
+        assert_eq!(restored.source, "radix");
+        assert_eq!(restored.token_count, 6);
+        assert_eq!(restored.page_id, "radix-6");
+        // CorruptPayload evicted L2 and invalidated the digest.
+        assert!(kv.l2.as_ref().unwrap().get(&id0, &loc0).is_none());
+
+        // Dirty rollback (position != 0) must NOT attempt fallbacks.
+        let prepared_dirty =
+            kv.stage_exact_state_restore(&[id0.clone(), id1.clone()], false, policy);
+        assert_eq!(
+            prepared_dirty
+                .lease()
+                .expect("id0 re-staged from L3 after L2 eviction")
+                .source(),
+            StagedSource::L3
+        );
+        let mut dirty_runtime = TestRestoreRuntime {
+            rollback_position: 3,
+            ..TestRestoreRuntime::default()
+        };
+        dirty_runtime
+            .fail_kv_imports
+            .push_back(Err(anyhow::Error::new(skippy_runtime::NativeError {
+                status: skippy_runtime::Status::RuntimeError,
+                message: "transient backend error".to_string(),
+            })));
+        let err = kv
+            .restore_staged_exact_state_with(&mut dirty_runtime, "sess", prepared_dirty, None)
+            .expect_err("dirty rollback must return error without trying fallbacks");
+        assert!(format!("{err:#}").contains("transient backend error"));
+        assert_eq!(dirty_runtime.rollbacks, 1);
+        assert!(kv.inflight_fills.lock().unwrap().is_empty());
         root.close().unwrap();
     }
 }

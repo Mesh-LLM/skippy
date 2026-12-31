@@ -27,6 +27,20 @@ pub(in crate::kv_integration) struct SnapshotReservation {
     counter: &'static Mutex<u64>,
 }
 
+#[cfg(test)]
+impl SnapshotReservation {
+    pub(super) fn bytes(&self) -> u64 {
+        self.bytes
+    }
+}
+
+#[cfg(test)]
+pub(super) fn reserved_bytes() -> u64 {
+    *RESERVED_BYTES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 impl Drop for SnapshotReservation {
     fn drop(&mut self) {
         let mut reserved = self
