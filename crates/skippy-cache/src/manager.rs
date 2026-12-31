@@ -147,6 +147,7 @@ struct L3ManagerInner {
     store: Arc<HandoffSegmentStore>,
     activity: Arc<L3Activity>,
     fill_claims: Arc<Mutex<std::collections::BTreeSet<String>>>,
+    inflight_fills: Arc<crate::InflightFillTable>,
     record_claims: Mutex<BTreeMap<String, Arc<Mutex<std::collections::BTreeSet<String>>>>>,
     effective: Mutex<L3EffectiveStatus>,
     transitions: Mutex<VecDeque<L3StateTransition>>,
@@ -602,6 +603,11 @@ impl L3CacheManager {
     /// reads when placement-equivalent stages miss at the same time.
     pub fn fill_claims(&self) -> Arc<Mutex<std::collections::BTreeSet<String>>> {
         self.inner.fill_claims.clone()
+    }
+
+    /// Reactive single-flight registry shared across stages on this L3 root.
+    pub fn inflight_fills(&self) -> Arc<crate::InflightFillTable> {
+        self.inner.inflight_fills.clone()
     }
 
     /// Record claims are shared only by stages with the same full numerical
