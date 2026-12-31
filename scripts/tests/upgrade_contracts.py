@@ -4,6 +4,7 @@ import os
 import importlib.util
 import json
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -323,6 +324,51 @@ class PatchPreimages(unittest.TestCase):
             with patch("lib.upgrade_preimages.command") as command:
                 seed_patch_preimages(checkout, SHA, checkout / "llama_cpp/patches")
             command.assert_not_called()
+
+
+class PatchQueueApplication(unittest.TestCase):
+    def test_long_queue_stays_under_the_command_line_limit(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sandbox = Path(tmp)
+            upstream = sandbox / "upstream"
+            upstream.mkdir()
+            git(upstream, "init", "--initial-branch=main")
+            lines = [f"line {index}\n" for index in range(80)]
+            (upstream / "native.cpp").write_text("".join(lines))
+            base = PatchPreimages.commit(self, upstream, "upstream base")
+            patches = sandbox / "patches"
+            patches.mkdir()
+            for index in range(70):
+                lines[index] = f"patch {index}\n"
+                (upstream / "native.cpp").write_text("".join(lines))
+                patched = PatchPreimages.commit(self, upstream, f"patch {index}")
+                (patches / f"{index + 1:04d}-fixture.patch").write_text(
+                    git(upstream, "format-patch", "-1", patched, "--stdout") + "\n")
+            pin = sandbox / "upstream.txt"
+            pin.write_text(base + "\n")
+            # Stand-in for Windows, which refuses a command line longer than
+            # 32,767 characters: refuse an `am` with more than 40 mails, above
+            # the script's batch of 32 and below this 70-patch queue.
+            fake = sandbox / "bin"
+            fake.mkdir()
+            (fake / "git").write_text(
+                "#!/usr/bin/env bash\n"
+                "mails=0\n"
+                "for arg; do [[ $arg == *.patch ]] && mails=$((mails + 1)); done\n"
+                "if (( mails > 40 )); then echo 'git: Argument list too long' >&2; exit 126; fi\n"
+                f"exec {shlex.quote(shutil.which('git'))} \"$@\"\n")
+            (fake / "git").chmod(0o755)
+            native = sandbox / "native"
+            environment = {
+                **os.environ, "PATH": f"{fake}{os.pathsep}{os.environ['PATH']}",
+                "LLAMA_UPSTREAM_URL": str(upstream), "LLAMA_WORKDIR": str(native),
+                "LLAMA_PIN_FILE": str(pin), "LLAMA_PATCH_DIR": str(patches),
+                "LLAMA_GIT_MAX_ATTEMPTS": "1",
+            }
+            subprocess.run(["bash", str(ROOT / "scripts/prepare-llama.sh"), "pinned"],
+                           env=environment, check=True, capture_output=True, text=True)
+            self.assertEqual((native / "native.cpp").read_text(), "".join(lines))
+            self.assertEqual(git(native, "rev-list", "--count", f"{base}..HEAD"), "70")
 
 
 if __name__ == "__main__":
