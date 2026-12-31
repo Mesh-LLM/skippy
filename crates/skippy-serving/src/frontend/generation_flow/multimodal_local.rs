@@ -45,7 +45,7 @@ impl StageOpenAiBackend {
         hook_runtime: Option<tokio::runtime::Handle>,
         cancellation: Option<&skippy_inference_api::CancellationToken>,
         ids: InferenceGenerationIds,
-        on_text_chunk: impl FnMut(&str) -> InferenceResult<()>,
+        on_text_chunk: impl FnMut(&str, usize) -> InferenceResult<()>,
     ) -> InferenceResult<GeneratedText> {
         match self.mode.clone() {
             InferenceBackendMode::EmbeddedStageZero {
@@ -386,7 +386,7 @@ impl StageOpenAiBackend {
         Ok(())
     }
 
-    fn decode_local_media<F: FnMut(&str) -> InferenceResult<()>>(
+    fn decode_local_media<F: FnMut(&str, usize) -> InferenceResult<()>>(
         &self,
         mut execution: LocalMediaDecode<'_>,
         sample: LocalMediaSample,
