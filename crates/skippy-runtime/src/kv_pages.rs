@@ -132,6 +132,22 @@ fn prepare_turboquant_import_plan(desc: &RuntimeKvPageDesc) -> Result<TurboQuant
     if desc.component_count != 0 {
         return Ok(TurboQuantImportPlan::Composite { raw_len });
     }
+    if desc.token_count == 0 {
+        return Err(kv_archive_decode_err(
+            KvArchiveCodecKind::TurboQuant,
+            anyhow::anyhow!("turboquant kv page descriptor has zero token_count"),
+        ));
+    }
+    desc.token_start
+        .checked_add(desc.token_count)
+        .ok_or_else(|| {
+            kv_archive_decode_err(
+                KvArchiveCodecKind::TurboQuant,
+                anyhow::anyhow!(
+                    "turboquant kv page descriptor token_start + token_count overflows u64"
+                ),
+            )
+        })?;
     let token_count = usize::try_from(desc.token_count)
         .map_err(|err| kv_archive_decode_err(KvArchiveCodecKind::TurboQuant, err))?;
     let range = token_count
@@ -160,8 +176,14 @@ fn decode_turboquant_import_window(
 ) -> Result<(RuntimeKvPageDesc, Vec<u8>)> {
     let count = range.min(token_count - start);
     let mut window = desc.clone();
-    window.token_start += u64::try_from(start)
+    let start_u64 = u64::try_from(start)
         .map_err(|err| kv_archive_decode_err(KvArchiveCodecKind::TurboQuant, err))?;
+    window.token_start = window.token_start.checked_add(start_u64).ok_or_else(|| {
+        kv_archive_decode_err(
+            KvArchiveCodecKind::TurboQuant,
+            anyhow::anyhow!("turboquant import window token_start overflows u64"),
+        )
+    })?;
     window.token_count = count as u64;
     let page = skippy_cache::turboquant::decode_page_tokens(archive, raw_len, start, count)
         .map_err(|err| kv_archive_decode_err(KvArchiveCodecKind::TurboQuant, err))?;
@@ -1368,6 +1390,31 @@ mod tests {
                 &prepare_turboquant_import_plan(&bad_desc)
                     .err()
                     .expect("invalid TurboQuant descriptor must fail")
+            )
+            .map(|err| err.codec),
+            Some(KvArchiveCodecKind::TurboQuant)
+        );
+
+        let mut overflow_desc = desc.clone();
+        overflow_desc.token_start = u64::MAX - 2;
+        overflow_desc.token_count = 8;
+        assert_eq!(
+            KvArchiveDecodeError::find(
+                &prepare_turboquant_import_plan(&overflow_desc)
+                    .err()
+                    .expect("overflowing TurboQuant token range must fail")
+            )
+            .map(|err| err.codec),
+            Some(KvArchiveCodecKind::TurboQuant)
+        );
+
+        let mut zero_desc = desc;
+        zero_desc.token_count = 0;
+        assert_eq!(
+            KvArchiveDecodeError::find(
+                &prepare_turboquant_import_plan(&zero_desc)
+                    .err()
+                    .expect("zero-token TurboQuant descriptor must fail")
             )
             .map(|err| err.codec),
             Some(KvArchiveCodecKind::TurboQuant)
