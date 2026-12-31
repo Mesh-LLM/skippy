@@ -1831,6 +1831,7 @@ impl IterationScheduler {
         sampling: Option<&SamplingConfig>,
         input: Option<ActivationFrame>,
         sample_last: bool,
+        before_execute: Option<DirectBeforeExecute>,
         reservation: Option<StageReservation>,
     ) -> InferenceResult<SchedulerIterationOutcome> {
         let channel = self.direct_iteration_channel();
@@ -1847,7 +1848,7 @@ impl IterationScheduler {
             StepRequestMeta::default(),
             None,
             None,
-            None,
+            before_execute,
             reservation,
         )
     }
