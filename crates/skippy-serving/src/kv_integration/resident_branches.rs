@@ -1,10 +1,14 @@
 //! Single-owner, token-only continuations for an embedded one-lane runtime.
-//! The owner is the only route to the model. A snapshot cannot be resolved in
-//! another owner, even after native sequence numbers have been recycled.
+//! Local handles belong to one owner. Only an explicitly exported image
+//! can be attached on a compatible runtime.
 use std::sync::{Arc, Weak};
 
 use anyhow::{Context, Result, ensure};
+use skippy_cache::{ExactStatePayload, L2Tier, L3CacheManager};
 use skippy_protocol::StageConfig;
+mod storage;
+pub use storage::BranchImage;
+use storage::Staged;
 
 use super::{KvStageIntegration, StagePrefixCachePayload, lock_resident_sequences};
 use crate::runtime_state::{RuntimeState, load_runtime};
@@ -12,20 +16,35 @@ use crate::runtime_state::{RuntimeState, load_runtime};
 const SESSION: &str = "resident-branch";
 const PARKED: usize = 2;
 
-/// A private immutable target boundary. Clones share one native sequence.
+/// A private immutable target boundary. Clones share the same backing at every tier.
 /// Request state (including a sampled but unevaluated token) stays with the caller.
 #[derive(Clone)]
 pub struct FrozenBranch(Arc<Boundary>);
 
 struct Boundary {
-    sequence: i32,
     tokens: Arc<[i32]>,
 }
 
 struct Slot {
-    sequence: i32,
     owner: Weak<Boundary>,
-    bytes: u64,
+    state: Backing,
+}
+
+enum Backing {
+    Resident { sequence: i32, bytes: u64 },
+    Stored(BranchImage),
+}
+
+enum Restore {
+    Resident(i32),
+    Stored(Box<Staged>, super::exact_state::SnapshotReservation),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BranchTier {
+    Resident,
+    Host,
+    Disk,
 }
 
 /// A dedicated execution lane for serialized, independent token continuations.
@@ -34,6 +53,7 @@ pub struct ResidentLane {
     cache: KvStageIntegration,
     runtime: RuntimeState,
     slots: Vec<Slot>,
+    host: L2Tier,
     history: Vec<i32>,
     current: Weak<Boundary>,
     failed: bool,
@@ -42,6 +62,15 @@ pub struct ResidentLane {
 impl ResidentLane {
     /// Opens one private stage. Pinned branches never enter the public radix.
     pub fn open(config: &StageConfig) -> Result<Self> {
+        Self::open_with_store(config, None)
+    }
+
+    /// Enable write-through offload with the configured host mirror budget.
+    pub fn open_tiered(config: &StageConfig, manager: L3CacheManager) -> Result<Self> {
+        Self::open_with_store(config, Some(manager))
+    }
+
+    fn open_with_store(config: &StageConfig, manager: Option<L3CacheManager>) -> Result<Self> {
         ensure!(
             config.lane_count == 1
                 && config.stage_index == 0
@@ -55,12 +84,23 @@ impl ResidentLane {
             "resident branches require one local text lane, unified KV, full SWA and no native MTP"
         );
         let runtime = load_runtime(config)?.context("missing resident branch model")?;
-        let cache = KvStageIntegration::from_runtime_with_l3_manager(config, &runtime, None, None)?
-            .context("resident caching is disabled")?;
+        let tiered = manager.is_some();
+        let cache =
+            KvStageIntegration::from_runtime_with_l3_manager(config, &runtime, manager, None)?
+                .context("resident caching is disabled")?;
         ensure!(
             cache.records_resident_prefixes(),
             "loaded graph lacks resident state coverage"
         );
+        ensure!(
+            !tiered
+                || (cache.l3.is_some()
+                    && cache.native_payload_is_complete(
+                        skippy_cache::ExactStatePayloadKind::KvRecurrent
+                    )),
+            "branch offload requires a verified model identity and durable state coverage"
+        );
+        let host = L2Tier::new(config.kv_cache.as_ref().map_or(0, |c| c.l2_max_bytes));
         let mut runtime = Arc::try_unwrap(runtime)
             .map_err(|_| anyhow::anyhow!("shared branch runtime"))?
             .into_inner()
@@ -77,6 +117,7 @@ impl ResidentLane {
             cache,
             runtime,
             slots: Vec::new(),
+            host,
             history: Vec::new(),
             current: Weak::new(),
             failed: false,
@@ -141,11 +182,18 @@ impl ResidentLane {
             return Ok(FrozenBranch(current));
         }
         ensure!(
-            self.slots.len() < limit.min(self.cache.resident_config.max_entries),
+            self.resident_count() < limit.min(self.cache.resident_config.max_entries),
             "no free branch slot"
         );
         let count = self.history.len() as u64;
-        let retained = self.slots.iter().map(|s| s.bytes).sum::<u64>();
+        let retained = self
+            .slots
+            .iter()
+            .map(|s| match s.state {
+                Backing::Resident { bytes, .. } => bytes,
+                Backing::Stored(_) => 0,
+            })
+            .sum::<u64>();
         let recurrent = if self.cache.resident_requires_checkpoint() {
             self.runtime.recurrent_state_size(SESSION)?
         } else {
@@ -190,42 +238,168 @@ impl ResidentLane {
             }
         };
         let boundary = Arc::new(Boundary {
-            sequence,
             tokens: Arc::from(self.history.as_slice()),
         });
         self.current = Arc::downgrade(&boundary);
         self.slots.push(Slot {
-            sequence,
             owner: self.current.clone(),
-            bytes,
+            state: Backing::Resident { sequence, bytes },
         });
         Ok(FrozenBranch(boundary))
     }
 
-    /// Exchange a parked branch with the live one. A temporary third slot
-    /// protects the source until native restore has committed.
+    fn resident_count(&self) -> usize {
+        self.slots
+            .iter()
+            .filter(|s| matches!(s.state, Backing::Resident { .. }))
+            .count()
+    }
+
+    fn index(&self, branch: &FrozenBranch) -> Result<usize> {
+        let owner = Arc::downgrade(&branch.0);
+        self.slots
+            .iter()
+            .position(|slot| slot.owner.ptr_eq(&owner))
+            .context("foreign branch")
+    }
+
+    pub fn tier(&self, branch: &FrozenBranch) -> Result<BranchTier> {
+        Ok(match &self.slots[self.index(branch)?].state {
+            Backing::Resident { .. } => BranchTier::Resident,
+            Backing::Stored(image) if self.host.peek(image.key()).is_some() => BranchTier::Host,
+            Backing::Stored(_) => BranchTier::Disk,
+        })
+    }
+
+    /// Commit one immutable image before releasing any native ownership.
+    /// Repeated offloads return another reference without recapturing bytes.
+    pub fn offload(&mut self, branch: &FrozenBranch) -> Result<BranchImage> {
+        self.collect()?;
+        let index = self.index(branch)?;
+        let sequence = match &self.slots[index].state {
+            Backing::Stored(image) => return Ok(image.clone()),
+            Backing::Resident { sequence, .. } => *sequence,
+        };
+        let disk = self.cache.l3.clone().context("no branch store")?;
+        let tokens = &branch.0.tokens;
+        let count = tokens.len() as u64;
+        let desc = self.runtime.branch_page_desc(SESSION, sequence, count)?;
+        let size = if self.cache.resident_requires_checkpoint() {
+            self.runtime
+                .resident_recurrent_state_bytes(SESSION, sequence)?
+        } else {
+            0
+        };
+        let bytes = usize::try_from(desc.payload_bytes)?;
+        ensure!(
+            self.cache
+                .native_components_are_complete(desc.payload_bytes, size as u64, true),
+            "incomplete branch export"
+        );
+        let _reservation = self
+            .cache
+            .reserve_branch_bytes(desc.payload_bytes.saturating_add(size as u64), count)?;
+        let page = self
+            .runtime
+            .export_branch_page(SESSION, sequence, count, bytes)?;
+        ensure!(page.desc == desc, "branch page changed during capture");
+        let mut recurrent = vec![0; size];
+        if size > 0 {
+            self.runtime
+                .copy_resident_recurrent_range(SESSION, sequence, 0, &mut recurrent)?;
+        }
+        let staged = Staged {
+            desc: page.desc,
+            payload: ExactStatePayload::kv_recurrent(page.payload, recurrent),
+        };
+        let image = BranchImage::save(disk, tokens.clone(), &staged)?;
+        let _ = image.mirror(&self.host, &staged.payload);
+        self.release_sequence(sequence)?;
+        self.slots[index].state = Backing::Stored(image.clone());
+        Ok(image)
+    }
+
+    /// Evict disposable RAM copies without affecting logical handles.
+    pub fn trim_host(&mut self, bytes: u64) {
+        self.host.shrink_to(bytes);
+    }
+
+    /// Attach a pinned checkpoint without reading its data or allocating KV.
+    pub fn attach(&mut self, image: &BranchImage) -> Result<FrozenBranch> {
+        self.collect()?;
+        ensure!(
+            image.compatible(self.cache.l3.as_deref().context("no branch store")?),
+            "incompatible branch store or model"
+        );
+        let tokens = image.tokens();
+        ensure!(
+            tokens.len() <= self.runtime.context_tokens_per_lane() as usize,
+            "branch exceeds context"
+        );
+        let handle = Arc::new(Boundary { tokens });
+        self.slots.push(Slot {
+            owner: Arc::downgrade(&handle),
+            state: Backing::Stored(image.clone()),
+        });
+        Ok(FrozenBranch(handle))
+    }
+
+    fn stage(&mut self, branch: &FrozenBranch) -> Result<Restore> {
+        match &self.slots[self.index(branch)?].state {
+            Backing::Resident { sequence, .. } => Ok(Restore::Resident(*sequence)),
+            Backing::Stored(image) => {
+                // The outgoing lease may retain every live cell until commit.
+                let used = self.runtime.memory_used_cells(SESSION)?;
+                ensure!(
+                    used.saturating_add(branch.0.tokens.len() as u64)
+                        <= u64::from(self.runtime.kv_pool_tokens()),
+                    "insufficient space for branch import and rollback"
+                );
+                let reservation = self
+                    .cache
+                    .reserve_branch_bytes(image.size(), branch.0.tokens.len() as u64)?;
+                Ok(Restore::Stored(
+                    Box::new(image.stage(&self.host)?),
+                    reservation,
+                ))
+            }
+        }
+    }
+
+    /// Activate a checkpoint on a fresh lane without manufacturing an empty branch.
+    pub fn start(&mut self, branch: &FrozenBranch) -> Result<()> {
+        self.collect()?;
+        ensure!(self.history.is_empty(), "lane already started");
+        let staged = self.stage(branch)?;
+        self.failed = true;
+        self.restore(branch, staged)?;
+        self.failed = false;
+        Ok(())
+    }
+
+    /// Exchange the live branch with a parked one. Stage cold bytes before
+    /// mutation and keep the outgoing checkpoint until the import commits.
     pub fn switch(&mut self, parked: &mut FrozenBranch) -> Result<()> {
         self.collect()?;
-        let destination = Arc::downgrade(&parked.0);
-        ensure!(
-            self.slots
-                .iter()
-                .any(|slot| slot.owner.ptr_eq(&destination)),
-            "foreign branch"
-        );
-        if self.current.ptr_eq(&destination) {
+        let index = self.index(parked)?;
+        if self.current.ptr_eq(&self.slots[index].owner) {
             return Ok(());
         }
-        if self.slots.len() == PARKED
+        if self.resident_count() == PARKED
             && self.current.strong_count() == 0
-            && Arc::strong_count(&parked.0) > 1
+            && (Arc::strong_count(&parked.0) > 1
+                || matches!(self.slots[index].state, Backing::Stored(_)))
         {
-            anyhow::bail!("switch would retain too many branches");
+            anyhow::bail!("switch would retain too many resident branches");
         }
+        let staged = self.stage(parked)?;
         let outgoing = self.freeze(PARKED + 1)?;
+        // A still-current branch may itself have been offloaded. Validate
+        // both images before mutation so rollback never depends on disk I/O.
+        let rollback = self.stage(&outgoing)?;
         self.failed = true;
-        if let Err(error) = self.restore(parked) {
-            self.restore(&outgoing)
+        if let Err(error) = self.restore(parked, staged) {
+            self.restore(&outgoing, rollback)
                 .context("branch rollback failed, discard lane")?;
             self.failed = false;
             return Err(error);
@@ -235,11 +409,22 @@ impl ResidentLane {
         self.collect()
     }
 
-    fn restore(&mut self, snapshot: &FrozenBranch) -> Result<()> {
-        self.runtime
-            .restore_resident_prefix(SESSION, snapshot.0.sequence, &snapshot.0.tokens)?;
+    fn restore(&mut self, snapshot: &FrozenBranch, staged: Restore) -> Result<()> {
+        let tokens = &snapshot.0.tokens;
+        match staged {
+            Restore::Resident(sequence) => self
+                .runtime
+                .restore_resident_prefix(SESSION, sequence, tokens)?,
+            Restore::Stored(image, _reservation) => self.cache.import_branch(
+                &mut self.runtime,
+                SESSION,
+                tokens,
+                &image.payload,
+                image.desc,
+            )?,
+        }
         self.history.clear();
-        self.history.extend_from_slice(&snapshot.0.tokens);
+        self.history.extend_from_slice(tokens);
         self.check_position()?;
         self.current = Arc::downgrade(&snapshot.0);
         Ok(())
@@ -265,7 +450,14 @@ impl ResidentLane {
             .position(|slot| slot.owner.strong_count() == 0)
         {
             let slot = self.slots.swap_remove(index);
-            self.release_sequence(slot.sequence)?;
+            match slot.state {
+                Backing::Resident { sequence, .. } => self.release_sequence(sequence)?,
+                Backing::Stored(image) => {
+                    if !self.slots.iter().any(|s| matches!(&s.state, Backing::Stored(other) if other.key() == image.key())) {
+                        self.host.remove(image.key());
+                    }
+                }
+            }
         }
         Ok(())
     }
@@ -309,28 +501,7 @@ mod tests {
     #[ignore = "requires SKIPPY_BRANCH_MODEL pointing at Inkling 2 Mini"]
     fn one_lane_diverges_restores_and_reclaims() -> Result<()> {
         skippy_runtime::test_support::require_native_runtime();
-        let config = StageConfig {
-            model_path: Some(std::env::var("SKIPPY_BRANCH_MODEL")?),
-            model_id: "resident-test".into(),
-            layer_end: 24,
-            ctx_size: 65536,
-            lane_count: 1,
-            n_batch: Some(2048),
-            n_ubatch: Some(2048),
-            n_gpu_layers: 99,
-            kv_offload: Some(true),
-            kv_unified: Some(true),
-            cache_type_k: "q8_0".into(),
-            cache_type_v: "q8_0".into(),
-            flash_attn_type: FlashAttentionType::Enabled,
-            swa_full: Some(true),
-            native_mtp_enabled: false,
-            load_mode: LoadMode::RuntimeSlice,
-            kv_cache: Some(serde_json::from_str(
-                r#"{"mode":"lookup-record","max_entries":8}"#,
-            )?),
-            ..StageConfig::default()
-        };
+        let config = model_config()?;
         let mut lane = ResidentLane::open(&config)?;
         assert!(lane.fork().is_err());
         assert!(lane.append(&[-1]).is_err());
@@ -381,18 +552,47 @@ mod tests {
         Ok(())
     }
 
+    fn model_config() -> Result<StageConfig> {
+        Ok(StageConfig {
+            model_path: Some(std::env::var("SKIPPY_BRANCH_MODEL")?),
+            model_id: "resident-test".into(),
+            layer_end: 24,
+            ctx_size: 65536,
+            lane_count: 1,
+            n_batch: Some(2048),
+            n_ubatch: Some(2048),
+            n_gpu_layers: 99,
+            kv_offload: Some(true),
+            kv_unified: Some(true),
+            cache_type_k: "q8_0".into(),
+            cache_type_v: "q8_0".into(),
+            flash_attn_type: FlashAttentionType::Enabled,
+            swa_full: Some(true),
+            native_mtp_enabled: false,
+            load_mode: LoadMode::RuntimeSlice,
+            kv_cache: Some(serde_json::from_str(
+                r#"{"mode":"lookup-record","max_entries":8}"#,
+            )?),
+            ..StageConfig::default()
+        })
+    }
+
+    mod tiered;
+
     fn check_failed_switch(lane: &mut ResidentLane) -> Result<()> {
         let mut missing = lane.fork()?;
         let mut impostor = FrozenBranch(Arc::new(Boundary {
-            sequence: missing.0.sequence,
             tokens: missing.0.tokens.clone(),
         }));
         lane.append(&[42])?;
         let expected = lane.tokens().to_owned();
         assert!(lane.switch(&mut impostor).is_err());
         // Remove just the destination behind the handle to force native rejection.
+        let Restore::Resident(sequence) = lane.stage(&missing)? else {
+            unreachable!()
+        };
         lane.runtime
-            .drop_resident_prefix_sequence(SESSION, missing.0.sequence)?;
+            .drop_resident_prefix_sequence(SESSION, sequence)?;
         assert!(lane.switch(&mut missing).is_err());
         assert_eq!(lane.tokens(), expected);
         lane.release(missing)?;

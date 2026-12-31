@@ -240,6 +240,7 @@ pub struct KvArchivePayload {
 struct SpillOptions<'a> {
     kv_desc_json: Option<String>,
     geometry: Option<&'a PayloadGeometry>,
+    components: Option<&'a [PayloadGeometry; 2]>,
     cost: Option<CostSample>,
     archive: Option<KvArchivePayload>,
     /// The record a ranged payload extends.
@@ -307,6 +308,12 @@ impl L3Tier {
 
     pub fn store(&self) -> &HandoffSegmentStore {
         self.manager.store()
+    }
+
+    /// Pin before publishing or resolving the manifest. A pin alone does
+    /// not imply that the object exists or has passed validation.
+    pub fn pin_manifest(&self, digest: String) -> crate::ManifestPin<'static> {
+        HandoffSegmentStore::pin_managed(self.manager.clone(), digest)
     }
 
     pub fn manager(&self) -> &L3CacheManager {
@@ -433,6 +440,36 @@ impl L3Tier {
             .context("LRU fallback unexpectedly declined an L3 spill")
     }
 
+    /// Cut the base and sliding-window components in their own row spaces.
+    /// The recurrent tail follows both components in the existing wire format.
+    pub fn spill_composite(
+        &self,
+        namespace: &str,
+        tokens: &[i32],
+        payload: &ExactStatePayload,
+        descriptor: String,
+        components: &[PayloadGeometry; 2],
+    ) -> Result<String> {
+        let _operation = self.manager.operation_guard();
+        let result = self.spill_inner(
+            namespace,
+            tokens,
+            payload,
+            SpillOptions {
+                kv_desc_json: Some(descriptor),
+                geometry: None,
+                components: Some(components),
+                cost: None,
+                archive: None,
+                chain: None,
+            },
+        );
+        if let Err(error) = &result {
+            self.manager.activity_counters().record_error(error);
+        }
+        result?.context("composite branch spill declined")
+    }
+
     /// Offer a serving-path spill to benefit admission. A measured cost keeps
     /// a first-seen entry in RAM probation and returns `None`; recurrence can
     /// promote it. Missing measurements preserve the established LRU
@@ -452,6 +489,7 @@ impl L3Tier {
             token_ids,
             payload,
             SpillOptions {
+                components: None,
                 kv_desc_json,
                 geometry,
                 cost,
@@ -484,6 +522,7 @@ impl L3Tier {
             token_ids,
             payload,
             SpillOptions {
+                components: None,
                 kv_desc_json: Some(kv_desc_json),
                 geometry: Some(chained.delta),
                 cost,
@@ -514,6 +553,7 @@ impl L3Tier {
             token_ids,
             payload,
             SpillOptions {
+                components: None,
                 kv_desc_json: Some(kv_desc_json),
                 geometry: None,
                 cost,
@@ -535,6 +575,7 @@ impl L3Tier {
         options: SpillOptions<'_>,
     ) -> Result<Option<String>> {
         let SpillOptions {
+            components,
             kv_desc_json,
             geometry,
             cost,
@@ -610,17 +651,20 @@ impl L3Tier {
                 )?;
                 (plan.new_cuts().to_vec(), Some(plan))
             }
-            None => (
-                spill_segments::SpillSegmentPlan {
+            None => {
+                let plan = spill_segments::SpillSegmentPlan {
                     segment_bytes: self.segment_bytes as u64,
                     kv_bytes,
                     recurrent_bytes,
                     native_kv: native_kv_passthrough,
                     archive: archive.as_ref(),
-                }
-                .cuts(geometry),
-                None,
-            ),
+                };
+                let cuts = match components {
+                    Some(parts) => plan.composite_cuts(parts)?,
+                    None => plan.cuts(geometry),
+                };
+                (cuts, None)
+            }
         };
         let segment_views = cuts
             .iter()

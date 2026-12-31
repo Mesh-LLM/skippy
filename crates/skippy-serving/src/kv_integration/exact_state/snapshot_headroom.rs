@@ -181,6 +181,19 @@ fn warn(message: &str, context: String) {
 }
 
 impl KvStageIntegration {
+    pub(in crate::kv_integration) fn reserve_branch_bytes(
+        &self,
+        bytes: u64,
+        tokens: u64,
+    ) -> anyhow::Result<SnapshotReservation> {
+        // Export, contiguous admission wire and newly interned L2 segments
+        // can all be live until the write-through transaction completes.
+        reserve_copies(&RESERVED_BYTES, bytes, 3, None, current_host_memory).map_err(|skip| {
+            self.skip_for_headroom(skip, bytes, tokens);
+            anyhow::anyhow!("insufficient host memory for branch transfer")
+        })
+    }
+
     /// Sizes the snapshot through the native size-only queries, then checks it
     /// against host memory read now, before any state is copied. A size probe
     /// that fails declines resident checkpoint copies. Legacy exported-state

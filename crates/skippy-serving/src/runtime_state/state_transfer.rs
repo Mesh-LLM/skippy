@@ -39,6 +39,60 @@ impl RuntimeState {
         self.session(session_id)?.restore_token_history(tokens)
     }
 
+    #[cfg(test)]
+    pub(crate) fn live_branch_page(
+        &mut self,
+        session: &str,
+        count: u64,
+    ) -> Result<skippy_runtime::RuntimeKvPage> {
+        let (start, end) = self.branch_layers()?;
+        self.session(session)?.export_kv_page(start, end, 0, count)
+    }
+
+    // Looped models have one KV layer per visit, even though their stage
+    // metadata and whole-state API count the physical weights only.
+    fn branch_layers(&self) -> Result<(i32, i32)> {
+        let end = self.model.executed_layer_visits().unwrap_or(self.layer_end);
+        Ok((0, i32::try_from(end)?))
+    }
+
+    pub(crate) fn branch_page_desc(
+        &mut self,
+        session: &str,
+        sequence: i32,
+        count: u64,
+    ) -> Result<skippy_runtime::RuntimeKvPageDesc> {
+        let layers = self.branch_layers()?;
+        self.session(session)?
+            .resident_kv_range_desc(sequence, layers, 0..count)
+    }
+
+    pub(crate) fn export_branch_page(
+        &mut self,
+        session: &str,
+        sequence: i32,
+        count: u64,
+        bytes: usize,
+    ) -> Result<skippy_runtime::RuntimeKvPage> {
+        let layers = self.branch_layers()?;
+        self.session(session)?.export_resident_attention_range(
+            sequence,
+            layers,
+            0..count,
+            bytes,
+            None,
+        )
+    }
+
+    /// A composite page must import into an empty live sequence. Other
+    /// sequences, including the rollback checkpoint, remain owned by the lane.
+    pub(crate) fn reset_for_branch(&mut self, session_id: &str) -> Result<()> {
+        self.abandon_session_end_kv_exports(session_id);
+        self.session(session_id)?.reset()?;
+        self.session_token_counts.insert(session_id.to_owned(), 0);
+        Ok(())
+    }
+
     pub fn export_state(&mut self, session_id: &str) -> Result<Vec<u8>> {
         let layer_start = i32::try_from(self.model_layer_start())?;
         let layer_end = i32::try_from(self.model_layer_end())?;

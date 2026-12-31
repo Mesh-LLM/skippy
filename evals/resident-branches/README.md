@@ -29,12 +29,13 @@ lane.release(foreground)?; // cancel the summary
 A fork retains the evaluated target and leaves the child live. Calling
 `fork` twice without writing reuses the boundary. The token returned by
 `append` is a prediction. Feed it exactly once if continuing greedily.
-A switch exchanges the handle with the outgoing path. Each live handle
-pins its rows until its last clone is released. Dropped handles are collected
-on the next operation. All handles expire with the lane. A failed forward or
+A switch exchanges the handle with the outgoing path. Each resident handle
+pins its rows until explicit offload or release of its last clone. Dropped handles are collected
+on the next operation. Local handles expire with the lane. A failed forward or
 failed rollback requires a new lane and replay from the caller's inputs.
-There is no durable recovery, transcript merge, speculative decode or server
-request scheduling in this API.
+The [tiered API and results](TIERED.md) cover RAM and disk backing, including
+attachment on another runtime in the same process. There is no process restart
+protocol, transcript merge, speculative decode or server scheduling in this API.
 
 The attention cache already supports sharing through sequence ownership.
 The native patch identifies rotation matrices initialized by the KV allocator.

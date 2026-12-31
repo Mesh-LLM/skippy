@@ -30,6 +30,7 @@ pub(crate) use resident_preference::PreparedExactStateRestore;
 mod restore;
 use restore::ImportedExactState;
 mod snapshot_headroom;
+pub(super) use snapshot_headroom::SnapshotReservation;
 
 /// A cold sample can close the restore gate to the requests that would
 /// teach it about the warm tier. Allow one new sample per stage per interval.

@@ -569,7 +569,7 @@ impl KvStageIntegration {
 /// in weights, cache dtypes, layout or platform refuses stale state.
 const DEFAULT_L3_BUDGET_BYTES: u64 = 32 * 1024 * 1024 * 1024;
 const DEFAULT_L3_MINIMUM_FREE_BYTES: u64 = 16 * 1024 * 1024 * 1024;
-const L3_SEGMENT_BYTES: usize = 8 * 1024 * 1024;
+pub(super) const L3_SEGMENT_BYTES: usize = 8 * 1024 * 1024;
 
 fn warn_cache_without_disk_tier(
     config: &StageConfig,

@@ -17,7 +17,7 @@ state. A parked task holds a lease, consumes memory, and occupies no execution
 lane. Export a portable image only for a separately admitted offload or handoff.
 
 Start with one local stage, unified KV, full-size sliding-window allocation,
-and one executing branch plus at most two parked branches. The motivating case
+and one executing branch plus at most two resident parked branches. The motivating case
 is a conversation, a partial summary and a partially ingested tool result.
 The caller decides which work is independent and which transcript wins. Skippy
 owns exact inference state and scheduling. Keep wire formats, persisted cache
@@ -77,7 +77,48 @@ The embedded API serializes operations through one mutable lane owner.
 
 The owner checks allocation identity through weak references. A recycled
 sequence number alone cannot identify a branch. Dropping the owner invalidates
-every handle. The caller owns request state and must supply the next input.
+its local handles. The caller owns request state and must supply the next input.
+
+## Implemented tiered checkpoints
+
+A frozen boundary owns an immutable token path. Its slot holds either a native
+sequence lease or a reference to an exact stored image. Cloning the handle
+shares the slot. All aliases see the same placement. An append detaches the
+writer and leaves the saved path unchanged.
+
+| Operation | Result |
+|---|---|
+| `open_tiered(config, manager)` | Open a dedicated lane with a verified model identity and a managed disk store. The configured L2 budget bounds its private RAM mirror. |
+| `offload(&branch)` | Export the exact parked sequence and commit a pinned L3 manifest. Try to mirror it in L2, then free its native sequence. Return a shareable `BranchImage`. Repeated calls reuse that image. |
+| `tier(&branch)` | Report the fastest backing available to the parked branch. The executing lane can still hold the same tokens. |
+| `trim_host(bytes)` | Shrink the disposable L2 mirror. The last image reference keeps L3 protected against eviction. |
+| `attach(&image)` | Bind the image to a compatible lane on the same managed store without importing KV. |
+| `start(&branch)` | Load an attached checkpoint onto an empty lane. Use `switch` on a running lane. |
+
+The disk lease can outlive the exporting runtime. It is a process-local
+capability, with no serialized handle for crash recovery. An unrelated lane
+cannot use a local handle. Attachment checks store root, model and state
+identities. A random private namespace separates branch records from ordinary
+prompt lookup. This separation provides no encryption or isolation from other
+code with filesystem access.
+
+L1 shares native sequence membership. L2 and L3 share immutable segments by
+digest, including between independently captured parent and child images.
+Composite pages use independent layer runs for base and sliding attention.
+Window cuts align to absolute positions so an advancing window can still reuse
+complete interior segments. Looped models export all executed layer visits.
+The recurrent tail follows KV. Unsupported geometries use ordinary fixed-size
+cuts. A divergent offload still exports and hashes the entire exact image.
+No background worker or scheduler policy is installed by this API.
+
+The owner reserves transfer headroom and checks physical KV occupancy before
+a cold exchange. It stages the exact destination before changing the live lane,
+validates the layout and components, resets only the executing sequence, then
+imports KV, recurrent state and token history. A failed restore attempts to
+recover the outgoing boundary. A failed rollback poisons the lane. The first
+offload can block, as can an L3 read. Use explicit offload at a suitable pause.
+See the [paired controls](../../evals/resident-branches/TIERED.md) for the
+difference between exact state and identical greedy decoding after relocation.
 
 ## Proposed scheduler integration
 
