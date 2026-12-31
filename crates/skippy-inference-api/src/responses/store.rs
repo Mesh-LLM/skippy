@@ -126,9 +126,10 @@ pub struct StoredResponse {
     pub instructions: Option<String>,
     /// Effective model-generation configuration inherited by a continuation.
     /// Per-response controls such as `store`, `stream`, metadata and
-    /// instructions are deliberately excluded.
+    /// instructions are deliberately excluded. The schema of the reply is
+    /// `null` here when `reply_schema` has it.
     pub configuration: Map<String, Value>,
-    /// The schema of the reply in client order; `configuration` sorts it.
+    /// The schema of the reply in client order, which `configuration` loses.
     pub(super) reply_schema: Option<OrderedJson>,
     /// Input items this response added after its parent's history.
     pub input: Vec<Value>,
@@ -176,14 +177,28 @@ impl StoredResponse {
         }
     }
 
+    /// Keep `schema`, the one in `configuration` in client order, in its place.
+    /// Both have the same length, so `transcript_bytes` stays right.
     pub(super) fn with_reply_schema(mut self, schema: Option<OrderedJson>) -> Self {
-        let bytes = schema
-            .as_ref()
-            .and_then(|schema| serde_json::to_vec(schema).ok())
-            .map_or(0, |schema| schema.len());
-        self.transcript_bytes = self.transcript_bytes.saturating_add(bytes);
-        self.reply_schema = schema;
+        if let Some(schema) = schema
+            && let Some(sorted) = reply_schema_mut(&mut self.configuration)
+            && *sorted == Value::from(schema.clone())
+        {
+            *sorted = Value::Null;
+            self.reply_schema = Some(schema);
+        }
         self
+    }
+
+    /// `configuration` with the schema of the reply back in its place.
+    pub(super) fn inherited_configuration(&self) -> Map<String, Value> {
+        let mut configuration = self.configuration.clone();
+        if let Some(schema) = &self.reply_schema
+            && let Some(place) = reply_schema_mut(&mut configuration)
+        {
+            *place = schema.clone().into();
+        }
+        configuration
     }
 
     /// The conversation this response ended: every ancestor's input and
@@ -211,6 +226,20 @@ impl StoredResponse {
         }
         &cursor.id
     }
+}
+
+/// The schema that the translation to Chat takes from `configuration`:
+/// `text.format` without a type selects nothing.
+fn reply_schema_mut(configuration: &mut Map<String, Value>) -> Option<&mut Value> {
+    let text = configuration.get("text");
+    let format = if text.is_some_and(|text| text["format"].get("type").is_some()) {
+        configuration.get_mut("text")?.get_mut("format")
+    } else {
+        configuration
+            .get_mut("response_format")?
+            .get_mut("json_schema")
+    };
+    format?.get_mut("schema")
 }
 
 /// The one error every failed lookup returns, so a caller cannot tell an
