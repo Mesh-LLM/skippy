@@ -711,7 +711,7 @@ and Responses) or the legacy `reasoning_budget_tokens`, `thinking_budget_tokens`
 | `--activation-codec` | `activation_codec` | Stage activation codec: raw-f32-v1, f16-rne-v1, bf16-rne-v1, s8-row-f32-rne-v1, fp8-e4m3-row-f32-rne-v1, fp8-e4m3-block32-e8m0-rne-v1, fp8-e5m2-row-f32-rne-v1, turbo4-group128-v1 |
 | `--activation-codec-policy` | `activation_codec_policy` | Stage activation policy: fixed or auto-lossless-v1 |
 | `--config` | `config` | See `skippy serve --help` for values and defaults. |
-| `--topology` | `topology` | See `skippy serve --help` for values and defaults. |
+| `--topology` | `topology` | Topology JSON of the split plan. A binary stage defaults to the `topology.json` next to its `--config` file when both have the same topology ID. With three or more stages, the final stage needs it to reach stage 0 and refuses to start without it |
 | `--stage-transport` | `stage_transport` | See `skippy serve --help` for values and defaults. |
 | `--worker-only` | `worker_only` | See `skippy serve --help` for values and defaults. |
 | `--max-inflight` | `max_inflight` | See `skippy serve --help` for values and defaults. |
