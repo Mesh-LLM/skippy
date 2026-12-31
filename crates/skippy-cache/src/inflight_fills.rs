@@ -1,5 +1,5 @@
 use std::sync::{
-    Arc,
+    Arc, Condvar, Mutex,
     atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering, fence},
 };
 use std::thread;
@@ -13,8 +13,7 @@ const SLOT_INFLIGHT: u8 = 2;
 const SLOT_COMMITTED: u8 = 3;
 const SLOT_ABORTED: u8 = 4;
 
-const WAIT_INITIAL_BACKOFF: Duration = Duration::from_micros(100);
-const WAIT_MAX_BACKOFF: Duration = Duration::from_millis(1);
+const WAIT_POLL_CAP: Duration = Duration::from_millis(10);
 const CLAIMING_SPIN_LIMIT: u32 = 64;
 
 fn spin_or_yield(spins: &mut u32) {
@@ -48,6 +47,7 @@ pub enum FillWaitOutcome {
     Aborted,
 }
 
+#[repr(align(128))]
 #[derive(Debug)]
 struct InflightFillSlot {
     key_lo: AtomicU64,
@@ -55,6 +55,8 @@ struct InflightFillSlot {
     generation: AtomicU64,
     state: AtomicU8,
     waiters: AtomicU32,
+    wait_lock: Mutex<()>,
+    wait_cv: Condvar,
 }
 
 impl InflightFillSlot {
@@ -65,6 +67,8 @@ impl InflightFillSlot {
             generation: AtomicU64::new(0),
             state: AtomicU8::new(SLOT_FREE),
             waiters: AtomicU32::new(0),
+            wait_lock: Mutex::new(()),
+            wait_cv: Condvar::new(),
         }
     }
 
@@ -85,6 +89,26 @@ impl InflightFillSlot {
             std::hint::spin_loop();
         }
         None
+    }
+
+    fn read_snapshot_consistent(&self) -> (u8, u64, u64, u64) {
+        let mut spins = 0u32;
+        loop {
+            if let Some(snapshot) = self.read_snapshot() {
+                return snapshot;
+            }
+            spin_or_yield(&mut spins);
+        }
+    }
+
+    fn notify_waiters(&self) {
+        if self.waiters.load(Ordering::SeqCst) > 0 {
+            let _guard = self
+                .wait_lock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            self.wait_cv.notify_all();
+        }
     }
 
     fn try_claim(&self, expected: u8) -> bool {
@@ -114,11 +138,13 @@ fn key_hash(key: &str) -> (u64, u64) {
     (lo, hi)
 }
 
-/// Lock-free fixed-slot single-flight registry for in-flight L3 fills and
-/// sibling waiters.
+/// Lock-free-fast-path fixed-slot single-flight registry for in-flight L3 fills
+/// and sibling waiters. Uncontended acquire/release touches only atomics;
+/// contended waiters park on a per-slot condvar woken directly by `release()`.
 #[derive(Debug)]
 pub struct InflightFillTable {
     slots: [InflightFillSlot; INFLIGHT_FILL_SLOTS],
+    next_generation: AtomicU64,
     saturated_count: AtomicU64,
 }
 
@@ -126,6 +152,7 @@ impl Default for InflightFillTable {
     fn default() -> Self {
         Self {
             slots: std::array::from_fn(|_| InflightFillSlot::new()),
+            next_generation: AtomicU64::new(0),
             saturated_count: AtomicU64::new(0),
         }
     }
@@ -186,10 +213,11 @@ impl InflightFillTable {
             }
 
             let slot = &self.slots[my_slot];
-            let generation = slot
-                .generation
-                .fetch_add(1, Ordering::AcqRel)
+            let generation = self
+                .next_generation
+                .fetch_add(1, Ordering::Relaxed)
                 .wrapping_add(1);
+            slot.generation.store(generation, Ordering::Release);
             fence(Ordering::Release);
             slot.key_lo.store(lo, Ordering::Relaxed);
             slot.key_hi.store(hi, Ordering::Relaxed);
@@ -236,25 +264,30 @@ impl InflightFillTable {
         }
     }
 
-    /// Wait for the active leader of `key` to finish, polling `poll_active`
-    /// between short bounded sleeps (`100µs -> 1ms`).
+    /// Wait for the active leader of `key` to finish, waking immediately on
+    /// leader release while still polling `poll_active` on bounded intervals.
     pub fn wait_for_release<E>(
         &self,
         key: &str,
         mut poll_active: impl FnMut() -> Result<Duration, E>,
     ) -> Result<FillWaitOutcome, E> {
         let (lo, hi) = key_hash(key);
-        let mut backoff = WAIT_INITIAL_BACKOFF;
+        let mut locate_claiming_spins = 0u32;
 
         'locate: loop {
             let _ = poll_active()?;
             let mut active = None;
             let mut terminal: Option<(u64, FillWaitOutcome)> = None;
+            let mut saw_claiming = false;
 
             for (idx, slot) in self.slots.iter().enumerate() {
                 let Some((state, generation, klo, khi)) = slot.read_snapshot() else {
                     continue 'locate;
                 };
+                if state == SLOT_CLAIMING {
+                    saw_claiming = true;
+                    continue;
+                }
                 if klo != lo || khi != hi {
                     continue;
                 }
@@ -276,8 +309,14 @@ impl InflightFillTable {
             }
 
             let Some((idx, generation)) = active else {
+                if saw_claiming {
+                    let _ = poll_active()?;
+                    spin_or_yield(&mut locate_claiming_spins);
+                    continue 'locate;
+                }
                 return Ok(terminal.map_or(FillWaitOutcome::Completed, |(_, outcome)| outcome));
             };
+            locate_claiming_spins = 0;
 
             let slot = &self.slots[idx];
             slot.waiters.fetch_add(1, Ordering::SeqCst);
@@ -317,8 +356,19 @@ impl InflightFillTable {
                     continue;
                 }
                 zero_remaining_spins = 0;
-                thread::sleep(backoff.min(remaining));
-                backoff = backoff.saturating_mul(2).min(WAIT_MAX_BACKOFF);
+                let wait_for = remaining.min(WAIT_POLL_CAP);
+                let guard = slot
+                    .wait_lock
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if slot.state.load(Ordering::SeqCst) == SLOT_INFLIGHT
+                    && slot.generation.load(Ordering::SeqCst) == generation
+                {
+                    let _ = slot
+                        .wait_cv
+                        .wait_timeout(guard, wait_for)
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                }
             }
         }
     }
@@ -330,7 +380,8 @@ impl InflightFillTable {
             FillWaitOutcome::Completed => SLOT_COMMITTED,
             FillWaitOutcome::Aborted => SLOT_ABORTED,
         };
-        slot.state.store(terminal, Ordering::Release);
+        slot.state.store(terminal, Ordering::SeqCst);
+        slot.notify_waiters();
     }
 
     pub fn len(&self) -> usize {
@@ -347,9 +398,8 @@ impl InflightFillTable {
     pub fn contains(&self, key: &str) -> bool {
         let (lo, hi) = key_hash(key);
         self.slots.iter().any(|slot| {
-            slot.read_snapshot().is_some_and(|(state, _, klo, khi)| {
-                state == SLOT_INFLIGHT && klo == lo && khi == hi
-            })
+            let (state, _, klo, khi) = slot.read_snapshot_consistent();
+            state == SLOT_INFLIGHT && klo == lo && khi == hi
         })
     }
 
@@ -362,7 +412,7 @@ impl InflightFillTable {
         self.slots
             .iter()
             .find_map(|slot| {
-                let (state, _, klo, khi) = slot.read_snapshot()?;
+                let (state, _, klo, khi) = slot.read_snapshot_consistent();
                 (state == SLOT_INFLIGHT && klo == lo && khi == hi)
                     .then(|| slot.waiters.load(Ordering::Acquire) as usize)
             })
@@ -694,5 +744,45 @@ mod tests {
             .store(SLOT_INFLIGHT, Ordering::SeqCst);
         drop(claim);
         assert!(table.is_empty());
+    }
+
+    #[test]
+    fn cross_slot_generation_prefers_newer_commit_over_older_high_churn_abort() {
+        let table = Arc::new(InflightFillTable::default());
+
+        // Churn slot 0 many times so a per-slot generation counter would grow large.
+        for i in 0..8 {
+            let key = format!("churn-{i}");
+            let FillAcquireOutcome::Claimed(claim) = table.try_acquire(&key) else {
+                panic!("expected claim");
+            };
+            claim.finish(FillWaitOutcome::Completed);
+        }
+
+        // Abort "target" in a high-churn slot, then pin its waiter count so the next
+        // acquire of "target" lands in a fresh slot and commits there.
+        let FillAcquireOutcome::Claimed(first) = table.try_acquire("target") else {
+            panic!("expected first target claim");
+        };
+        let slot0 = first.slot;
+        first.finish(FillWaitOutcome::Aborted);
+
+        // Pin slot 0 briefly so a new "target" fill must claim a different slot.
+        table.slots[slot0].waiters.fetch_add(1, Ordering::SeqCst);
+        let FillAcquireOutcome::Claimed(second) = table.try_acquire("target") else {
+            panic!("expected second target claim");
+        };
+        assert_ne!(second.slot, slot0, "second claim must land in another slot");
+        second.finish(FillWaitOutcome::Completed);
+        table.slots[slot0].waiters.fetch_sub(1, Ordering::SeqCst);
+
+        let outcome = table
+            .wait_for_release("target", || Ok::<Duration, ()>(Duration::from_secs(1)))
+            .expect("wait_for_release");
+        assert_eq!(
+            outcome,
+            FillWaitOutcome::Completed,
+            "newer commit on fresh slot must beat older abort on churned slot"
+        );
     }
 }

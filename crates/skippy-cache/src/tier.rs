@@ -900,6 +900,7 @@ impl L3Tier {
                     .misses
                     .fetch_add(1, Ordering::Relaxed);
             }
+            Err(error) if error.is::<L3LoadBoundExceeded>() || error.is::<L3LifecycleBusy>() => {}
             Err(error) => self.manager.activity_counters().record_error(error),
         }
     }
@@ -1013,6 +1014,7 @@ impl L3Tier {
                     .bytes_read
                     .fetch_add(fill.payload_bytes, Ordering::Relaxed);
             }
+            Err(error) if error.is::<L3LoadBoundExceeded>() || error.is::<L3LifecycleBusy>() => {}
             Err(error) => self.manager.activity_counters().record_error(error),
         }
         result
