@@ -1,5 +1,5 @@
 mod batch_policy;
-pub(super) mod cache_runtime;
+pub(crate) mod cache_runtime;
 mod cache_wave;
 mod command_queue;
 mod command_waits;
@@ -1373,6 +1373,10 @@ impl IterationScheduler {
         self.shared.adaptive_block_mode
     }
 
+    pub(crate) fn restores_prefixes_alone(&self) -> bool {
+        self.shared.direct_sessions.restores_prefixes_alone()
+    }
+
     pub(crate) fn new(
         runtime: Arc<Mutex<RuntimeState>>,
         config: &StageConfig,
@@ -1381,12 +1385,13 @@ impl IterationScheduler {
         planned_pipeline_decode_groups: Option<usize>,
         telemetry: Telemetry,
     ) -> InferenceResult<Self> {
-        let (lane_count, kv_pool_tokens, compute_meter) = {
+        let (lane_count, kv_pool_tokens, compute_meter, restores_prefixes_alone) = {
             let runtime = lock_runtime(&runtime);
             (
                 runtime.lane_count() as usize,
                 runtime.kv_pool_tokens() as usize,
                 runtime.compute_meter(),
+                runtime.restores_prefixes_alone_flag(),
             )
         };
         let (safe_mode, shared_verify, shared_draft, adaptive_block_mode) =
@@ -1542,6 +1547,7 @@ impl IterationScheduler {
             .map_err(|error| {
                 InferenceError::backend(format!("spawn iteration scheduler worker: {error}"))
             })?;
+        direct_sessions.set_restores_prefixes_alone_flag(restores_prefixes_alone);
         Ok(Self {
             shared: Arc::new(IterationSchedulerShared {
                 commands,

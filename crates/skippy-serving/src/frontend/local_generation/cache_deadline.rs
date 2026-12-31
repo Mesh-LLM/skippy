@@ -20,7 +20,7 @@ const ESTIMATED_PREFILL_HEADROOM: f64 = 4.0;
 /// Bounded prefill work budget for one request across KV restore, cooperative
 /// suffix chunks, and final KV record.
 #[derive(Debug, Clone, Copy)]
-pub(super) struct PrefillDeadline {
+pub(in crate::frontend) struct PrefillDeadline {
     admission_timeout: Duration,
     concurrency: usize,
     estimated_ms_per_token: Option<f64>,
@@ -70,7 +70,7 @@ impl PrefillDeadline {
         }
     }
 
-    pub(super) fn overall(self) -> Instant {
+    pub(in crate::frontend) fn overall(self) -> Instant {
         self.overall
     }
 

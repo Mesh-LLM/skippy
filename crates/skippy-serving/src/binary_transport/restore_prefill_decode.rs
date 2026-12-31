@@ -21,8 +21,8 @@ use super::{
 };
 use super::{
     binary_kv::{
-        add_binary_record_stats, emit_binary_proactive_eviction, maybe_prefix_cache_control,
-        maybe_record_binary_full_prefill, prepare_prefix_cache_control,
+        add_binary_record_stats, emit_binary_proactive_eviction, maybe_record_binary_full_prefill,
+        run_prefix_cache_control,
     },
     binary_messaging::reply::configure_prediction_return_stream,
     direct_return::{PredictionReturnKey, SessionReturnChannels},
@@ -89,25 +89,17 @@ pub(super) fn handle_binary_restore_prefill_decode_control(
     }
 
     let (prefix_tokens, current_token) = restore_decode_sideband(&message)?;
-    let lookup_config = config.clone();
-    let prepared = prepare_prefix_cache_control(config, kv, session_id, &message, prefix_tokens);
-    let lookup_telemetry = telemetry.clone();
-    let lookup_session_id = session_id.to_string();
-    let lookup_message = message.clone();
-    let lookup_tokens = prefix_tokens.to_vec();
-    let local = iteration_scheduler
-        .execute_global_mutation("binary-restore-prefix", move |runtime| {
-            Ok(maybe_prefix_cache_control(
-                &lookup_config,
-                runtime,
-                prepared,
-                &lookup_telemetry,
-                &lookup_session_id,
-                &lookup_message,
-                &lookup_tokens,
-            ))
-        })
-        .map_err(|error| anyhow::anyhow!(format!("{error:#}")))?;
+    let local = run_prefix_cache_control(
+        "binary-restore-prefix",
+        "binary-restore",
+        iteration_scheduler,
+        config,
+        kv,
+        telemetry,
+        session_id,
+        &message,
+        prefix_tokens,
+    )?;
     control_stats.merge(local.stats);
     let route = restore_prefill_decode_route(local.hit, has_downstream);
     if route == RestorePrefillDecodeRoute::DirectMiss {

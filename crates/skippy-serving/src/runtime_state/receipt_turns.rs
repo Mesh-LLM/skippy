@@ -121,11 +121,17 @@ impl RuntimeState {
     /// Turns receipts on: later session bindings start turns the recorder
     /// knows.
     pub fn set_receipts(&mut self, receipts: Arc<crate::receipts::StageReceipts>) {
+        self.restores_prefixes_alone
+            .store(false, std::sync::atomic::Ordering::Release);
         self.receipts = Some(receipts);
     }
 
     pub fn receipts(&self) -> Option<&Arc<crate::receipts::StageReceipts>> {
         self.receipts.as_ref()
+    }
+
+    pub(crate) fn restores_prefixes_alone_flag(&self) -> Arc<std::sync::atomic::AtomicBool> {
+        Arc::clone(&self.restores_prefixes_alone)
     }
 
     /// Whether a stage of a split may take a cached prefix of a prompt on

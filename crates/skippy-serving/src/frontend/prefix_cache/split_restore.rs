@@ -16,25 +16,59 @@ impl StageOpenAiBackend {
         }
         let base = self.local_kv_message_base(session_key, request.ids);
         let identities = kv.lookup_identities(request.config, &base, 0, prefill_tokens);
-        let prepared = kv.stage_exact_state_restore(
+        let prefill_deadline = self.prefill_deadline(prefill_tokens.len()).overall();
+        let staging_control = crate::frontend::iteration_scheduler::CacheRuntimeContext::new(
+            request.ids.request_id_string(),
+            prefill_deadline,
+            request.cancellation,
+        );
+        staging_control.ensure_active()?;
+        let prepared = kv.stage_exact_state_restore_for_request(
             &identities,
             true,
             skippy_scheduler::step_plan::RestorePolicy::SplitBoundary,
-        );
+            &staging_control,
+        )?;
+        staging_control.ensure_active()?;
         let mut restore_stats = StageReplyStats::default();
         let scheduler_kv = Arc::clone(kv);
         let scheduler_session_key = session_key.to_string();
-        let scheduler_prefill_tokens = prefill_tokens.to_vec();
-        let (local_restore, recovered_exact_error) = self
-            .iteration_scheduler
-            .execute_global_mutation("embedded-split-prefix-restore", move |runtime| {
+        let scheduler_prefill_tokens: Arc<[i32]> = Arc::from(prefill_tokens);
+        let cold_prefill_cost = self
+            .generation_service_estimator
+            .estimated_prefill_ms(prefill_tokens.len());
+        let staged_tokens = prepared.staged_tokens().map(std::num::NonZeroUsize::get);
+        let refresh_kv = Arc::clone(kv);
+        let refresh_config = request.config.clone();
+        let refresh_identities = identities;
+        let outcome = self.iteration_scheduler.execute_cache_aware_runtime_timed(
+            "embedded-split-prefix-restore",
+            crate::frontend::iteration_scheduler::cache_runtime::CacheAwareRuntimeRequest {
+                operation_id: request.ids.request_id_string(),
+                deadline: prefill_deadline,
+                cancellation: request.cancellation,
+                prompt_tokens: Arc::clone(&scheduler_prefill_tokens),
+                priority: request.ids.request_tier().priority(),
+                scheduling: kv.prefill_admission,
+                refresh_affinity: Box::new(move || {
+                    refresh_kv.peek_cache_affinity_with_staged(
+                        &refresh_config,
+                        &refresh_identities,
+                        staged_tokens,
+                    )
+                }),
+                prepared: Some(prepared),
+            },
+            move |runtime, _control, prepared| {
+                let prepared = prepared
+                    .ok_or_else(|| InferenceError::backend("missing prepared split restore"))?;
                 scheduler_kv
                     .restore_staged_exact_or_fallback(
                         runtime,
                         &scheduler_session_key,
                         prepared,
                         &scheduler_prefill_tokens,
-                        None,
+                        cold_prefill_cost,
                     )
                     .map(|outcome| {
                         (
@@ -43,7 +77,9 @@ impl StageOpenAiBackend {
                         )
                     })
                     .map_err(|error| openai_backend_error(error.into_anyhow()))
-            })?;
+            },
+        )?;
+        let (local_restore, recovered_exact_error) = outcome.value;
         if let Some(error) = recovered_exact_error {
             restore_stats.kv_lookup_errors += 1;
             tracing::warn!(
@@ -58,7 +94,12 @@ impl StageOpenAiBackend {
         if local_restore == 0 {
             return Ok(None);
         }
-        let restored_tokens = local_restore.min(prefill_tokens.len());
+        if local_restore > prefill_tokens.len() {
+            return Err(InferenceError::backend(
+                "embedded split cache restored past requested prefix",
+            ));
+        }
+        let restored_tokens = local_restore;
         restore_stats.kv_lookup_hits += 1;
         restore_stats.kv_imported_pages += 1;
         restore_stats.kv_imported_tokens += restored_tokens as i64;

@@ -747,7 +747,7 @@ impl StageOpenAiBackend {
         })
     }
 
-    pub(super) fn prefill_deadline(&self, prompt_tokens: usize) -> PrefillDeadline {
+    pub(in crate::frontend) fn prefill_deadline(&self, prompt_tokens: usize) -> PrefillDeadline {
         PrefillDeadline::start(
             self.generation_admission_timeout,
             prompt_tokens,

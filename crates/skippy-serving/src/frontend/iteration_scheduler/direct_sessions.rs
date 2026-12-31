@@ -119,6 +119,7 @@ pub(crate) struct DirectSessions {
     off_primary_telemetry: CacheAligned<TelemetrySlot>,
     off_primary_batcher: OnceLock<Weak<OffPrimaryWaveBatcher>>,
     command_room: super::command_queue::CommandRoomSignal,
+    restores_prefixes_alone: OnceLock<Arc<AtomicBool>>,
 }
 
 impl fmt::Debug for DirectSessions {
@@ -188,6 +189,16 @@ impl DirectSessions {
 
     pub(super) fn notify_command_room(&self) {
         self.command_room.notify_one();
+    }
+
+    pub(super) fn set_restores_prefixes_alone_flag(&self, flag: Arc<AtomicBool>) {
+        let _ = self.restores_prefixes_alone.set(flag);
+    }
+
+    pub(super) fn restores_prefixes_alone(&self) -> bool {
+        self.restores_prefixes_alone
+            .get()
+            .is_none_or(|flag| flag.load(Ordering::Acquire))
     }
 
     pub(super) fn wait_for_command_room(&self, observed_pops: u64, timeout: std::time::Duration) {
