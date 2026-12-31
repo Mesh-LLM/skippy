@@ -56,11 +56,8 @@ impl RuntimeState {
         config: &SpeechSynthesisConfig,
         cancellation_requested: impl Fn() -> bool,
     ) -> Result<SpeechAudio> {
-        let model = &self.model as *const StageModel;
-        let session = self.session(session_id)?;
-        // The outer RuntimeState mutex serializes both projector and session
-        // access; this splits borrows across those independently owned fields.
-        unsafe { (&*model).synthesize_speech(session, config, cancellation_requested) }
+        let (model, session) = self.model_and_session(session_id)?;
+        model.synthesize_speech(session, config, cancellation_requested)
     }
 
     pub fn prefill_media(
@@ -70,12 +67,8 @@ impl RuntimeState {
         media: &[MediaInput],
         sampling: Option<&SamplingConfig>,
     ) -> Result<MediaPrefill> {
-        let model = &self.model as *const StageModel;
-        let session = self.session(session_id)?;
-        // `session()` mutably borrows the session map, while the projector lives
-        // on the same RuntimeState. RuntimeState serializes access behind one
-        // outer mutex, so this split borrow only aliases immutable model state.
-        let prefill = unsafe { (&*model).prefill_media(session, prompt, media, sampling) }?;
+        let (model, session) = self.model_and_session(session_id)?;
+        let prefill = model.prefill_media(session, prompt, media, sampling)?;
         self.session_token_counts
             .insert(session_id.to_string(), prefill.position);
         Ok(prefill)
@@ -87,12 +80,8 @@ impl RuntimeState {
         prompt: &str,
         media: &[MediaInput],
     ) -> Result<MediaPrefillFrame> {
-        let model = &self.model as *const StageModel;
-        let session = self.session(session_id)?;
-        // `session()` mutably borrows the session map, while the projector lives
-        // on the same RuntimeState. RuntimeState serializes access behind one
-        // outer mutex, so this split borrow only aliases immutable model state.
-        let prefill = unsafe { (&*model).prefill_media_frame(session, prompt, media) }?;
+        let (model, session) = self.model_and_session(session_id)?;
+        let prefill = model.prefill_media_frame(session, prompt, media)?;
         self.session_token_counts
             .insert(session_id.to_string(), prefill.position);
         Ok(prefill)
@@ -990,6 +979,18 @@ impl RuntimeState {
             .get_mut(session_id)
             .expect("session inserted above")
             .session)
+    }
+
+    fn model_and_session(&mut self, session_id: &str) -> Result<(&StageModel, &mut StageSession)> {
+        self.ensure_session_active(session_id)?;
+        let Self {
+            model, sessions, ..
+        } = self;
+        let session = &mut sessions
+            .get_mut(session_id)
+            .expect("session activated above")
+            .session;
+        Ok((model, session))
     }
 
     fn ensure_unique_batch_sessions(requests: &[RuntimeDecodeBatchRequest<'_>]) -> Result<()> {
