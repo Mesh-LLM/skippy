@@ -200,6 +200,20 @@ fn estimate_value_chars(value: &Value) -> usize {
     }
 }
 
+/// How a guardrail retry instruction starts and ends, and the sentence before
+/// its end. Compaction recognizes an old instruction by them.
+const RETRY_NUDGE_START: &str = "Your previous reply";
+pub const RETRY_NUDGE_END: &str = "Do not add extra text.";
+pub const RETRY_TEXT_CONTRACT: &str =
+    "Reply with normal assistant text and do not make a tool call.";
+pub const RETRY_TOOL_CONTRACT: &str = "Reply with exactly one valid tool call using only the provided tools and valid JSON arguments.";
+pub const RETRY_STRUCTURED_CONTRACT: &str = "Reply with exactly one valid structured-output tool call whose JSON arguments satisfy the requested schema.";
+const RETRY_CONTRACTS: [&str; 3] = [
+    RETRY_TEXT_CONTRACT,
+    RETRY_TOOL_CONTRACT,
+    RETRY_STRUCTURED_CONTRACT,
+];
+
 /// Drops the retry messages before the last user message, and returns how many.
 /// The model still has to answer the last one, and a retry of the guardrails
 /// starts it with the same text, in front of what the user asked.
@@ -228,8 +242,15 @@ fn is_retry_nudge_message(message: &Value) -> bool {
             .and_then(Value::as_str)
             .map(str::trim)
             .is_some_and(|content| {
-                content.starts_with("Your previous reply")
-                    && content.ends_with("Do not add extra text.")
+                content.starts_with(RETRY_NUDGE_START)
+                    && content
+                        .strip_suffix(RETRY_NUDGE_END)
+                        .map(str::trim_end)
+                        .is_some_and(|content| {
+                            RETRY_CONTRACTS
+                                .iter()
+                                .any(|contract| content.ends_with(contract))
+                        })
             })
 }
 
@@ -471,25 +492,34 @@ mod tests {
 
     #[test]
     fn only_old_retry_messages_are_dropped() {
-        const NUDGE: &str = "Your previous reply used invalid JSON tool arguments. Reply with exactly one valid tool call using only the provided tools and valid JSON arguments. Do not add extra text.";
+        let nudge = |contract| {
+            format!(
+                "Your previous reply used invalid JSON tool arguments. {contract} {RETRY_NUDGE_END}\n\n"
+            )
+        };
+        let text = nudge(RETRY_TOOL_CONTRACT);
         let user = |content: &str| serde_json::json!({"role":"user","content":content});
         let mut messages = tool_turn("old", 8_000).to_vec();
-        messages.push(user(NUDGE));
-        messages.push(user(&format!("What does this mean? {NUDGE}")));
+        messages.extend(RETRY_CONTRACTS.map(|contract| user(&nudge(contract))));
+        messages.push(user(&format!("What does this mean? {text}")));
+        messages.push(user(
+            "Your previous reply omitted the meeting date. What date is it? Do not add extra text.",
+        ));
         let mut pending = tool_turn("pending", 10);
-        pending[1]["content"] = serde_json::json!(NUDGE);
+        pending[1]["content"] = serde_json::json!(text);
         messages.extend(pending);
 
-        // The question and the file that quote the text stay.
+        // The question and the file that quote the text stay, and so does a
+        // correction in the user's own words.
         let (actual, report) = compact(&messages);
-        assert_eq!(report.dropped_nudges, 1);
+        assert_eq!(report.dropped_nudges, 3);
         assert_eq!(tool_result_ids(&actual), ["pending"]);
-        assert_eq!(actual[actual.len() - 3..], messages[3..]);
+        assert_eq!(actual[actual.len() - 4..], messages[5..]);
 
         // So does a retry that the model has not answered yet.
-        messages.push(user(NUDGE));
+        messages.push(user(&text));
         let (actual, report) = compact(&messages);
-        assert_eq!(report.dropped_nudges, 1);
+        assert_eq!(report.dropped_nudges, 3);
         assert_eq!(actual.last(), messages.last());
     }
 
