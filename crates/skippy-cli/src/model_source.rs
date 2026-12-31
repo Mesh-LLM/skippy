@@ -86,9 +86,17 @@ pub(crate) fn record_use(args: &ServeOpenAiArgs) {
         skippy_model_hf::store::local::find_mmproj_path("", &model)
     };
     let projector = args.mmproj.clone().or_else(beside_weights);
-    for path in args.model_path.iter().chain(&projector) {
+    let weights = args.model_path.as_deref().map(recorded_weights);
+    for path in weights.iter().chain(&projector) {
         record_file_use(path);
     }
+}
+
+/// An ONNX bundle can be served by its directory, but a download records it
+/// under its primary graph.
+fn recorded_weights(path: &Path) -> PathBuf {
+    skippy_onnx::model::ModelBundle::from_path(path)
+        .map_or_else(|| path.to_path_buf(), |bundle| bundle.primary_file())
 }
 
 /// `models cleanup --unused-since` compares this date. A record that cannot
@@ -125,5 +133,16 @@ mod tests {
         let model = temp.path().join("model.gguf");
         std::fs::write(&model, b"GGUF").unwrap();
         assert_eq!(installed_model_path(model.to_str().unwrap()), Some(model));
+    }
+
+    #[test]
+    fn an_onnx_directory_is_recorded_under_its_primary_graph() {
+        let temp = tempfile::tempdir().unwrap();
+        let graph = temp.path().join("mobilenetv2-12.onnx");
+        std::fs::write(&graph, b"fixture").unwrap();
+        assert_eq!(recorded_weights(temp.path()), graph);
+        assert_eq!(recorded_weights(&graph), graph);
+        let gguf = temp.path().join("model.gguf");
+        assert_eq!(recorded_weights(&gguf), gguf);
     }
 }
