@@ -314,7 +314,10 @@ impl StepPlannerState {
     pub(super) fn observe_restores(&mut self, runtime: &mut RuntimeState) {
         let mut observed = false;
         for sample in runtime.take_restore_samples() {
-            self.cost.observe_restore(&sample.shape, sample.took);
+            // This rate prices an entire durable restore against prefill.
+            // Only lock-held work enters the scheduler's compute meter.
+            self.cost
+                .observe_restore(&sample.shape, sample.staging + sample.import);
             observed = true;
         }
         if observed {
@@ -1016,7 +1019,8 @@ mod tests {
                 bytes: 4 << 20,
                 chain_depth: 1,
             },
-            Duration::from_millis(9),
+            Duration::from_millis(6),
+            Duration::from_millis(3),
         );
         let empty = VecDeque::new();
 

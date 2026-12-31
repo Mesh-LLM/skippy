@@ -78,7 +78,8 @@ const MAX_PENDING_PREFIX_CAPTURES: usize = 16;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct RestoreSample {
     pub shape: CacheRestoreShape,
-    pub took: Duration,
+    pub staging: Duration,
+    pub import: Duration,
 }
 
 pub(super) struct PrefixCaptureJob {
@@ -386,12 +387,20 @@ impl RuntimeState {
     }
 
     /// Record how long a restore took, for the step planner's cost model.
-    pub(crate) fn note_restore(&mut self, shape: CacheRestoreShape, took: Duration) {
+    pub(crate) fn note_restore(
+        &mut self,
+        shape: CacheRestoreShape,
+        staging: Duration,
+        import: Duration,
+    ) {
         if self.restore_samples.len() >= RESTORE_SAMPLES {
             self.restore_samples.pop_front();
         }
-        self.restore_samples
-            .push_back(RestoreSample { shape, took });
+        self.restore_samples.push_back(RestoreSample {
+            shape,
+            staging,
+            import,
+        });
     }
 
     /// The restores recorded since the step planner last asked.
@@ -684,7 +693,7 @@ mod tests {
             chain_depth: 2,
         };
         for _ in 0..RESTORE_SAMPLES + 3 {
-            runtime.note_restore(shape, Duration::from_millis(3));
+            runtime.note_restore(shape, Duration::from_millis(2), Duration::from_millis(1));
         }
         let samples = runtime.take_restore_samples();
         assert_eq!(samples.len(), RESTORE_SAMPLES);
@@ -692,7 +701,8 @@ mod tests {
             samples[0],
             RestoreSample {
                 shape,
-                took: Duration::from_millis(3)
+                staging: Duration::from_millis(2),
+                import: Duration::from_millis(1)
             }
         );
         assert!(runtime.take_restore_samples().is_empty());

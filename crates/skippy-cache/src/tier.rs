@@ -23,8 +23,8 @@ use anyhow::{Context, Result, bail, ensure};
 use serde::Serialize;
 
 use crate::l3::{
-    HandoffManifest, HandoffSegmentRef, HandoffSegmentStore, KvArchiveCodec, MANIFEST_VERSION,
-    ModelCharge, PayloadGeometry, StoreLimits, StoreUsage, segment_digest,
+    HandoffManifest, HandoffSegmentRef, HandoffSegmentStore, KvArchiveCodec, L3RestoreInvalidation,
+    MANIFEST_VERSION, ModelCharge, PayloadGeometry, StoreLimits, StoreUsage, segment_digest,
 };
 use crate::manager::{
     BenefitRestoreObservation, L3ActivitySnapshot, L3CacheManager, L3EffectiveStatus,
@@ -82,7 +82,11 @@ pub fn l3_namespace_key(namespace: &str) -> String {
 }
 
 fn benefit_entry_key(namespace: &str, token_ids: &[i32]) -> EntryKey {
-    let digest = blake3::hash(l3_prefix_key(namespace, token_ids).as_bytes());
+    benefit_key_for_prefix(&l3_prefix_key(namespace, token_ids))
+}
+
+fn benefit_key_for_prefix(prefix_key: &str) -> EntryKey {
+    let digest = blake3::hash(prefix_key.as_bytes());
     u64::from_le_bytes(digest.as_bytes()[..8].try_into().expect("eight-byte key"))
 }
 
@@ -121,6 +125,23 @@ pub struct L3Location {
     pub kv_decoded_bytes: u64,
 }
 
+/// In-memory metadata for a completed import. The caller can submit this
+/// after the manifest has been evicted, without reopening the store.
+pub struct L3RestoreBenefit {
+    manager: L3CacheManager,
+    observation: BenefitRestoreObservation,
+}
+
+impl L3RestoreBenefit {
+    /// A writer can hold the benefit lock during eviction. Missing a sample
+    /// is preferable to stalling the device while it finishes disk work.
+    pub fn observe(mut self, cold_prefill_cost: Option<f64>, restore: std::time::Duration) {
+        self.observation.cold_prefill_cost = cold_prefill_cost;
+        self.observation.restore_cost = restore.as_secs_f64() * 1_000.0;
+        self.manager.try_benefit_observe_restore(self.observation);
+    }
+}
+
 /// A successful fill from the tier.
 pub struct L3Fill {
     pub payload: ExactStatePayload,
@@ -148,8 +169,8 @@ pub struct L3Fill {
 /// it saves, without reading a segment.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct L3RestoreShape {
-    /// Bytes the restore brings into memory: the assembled payload, or for
-    /// a lossy KV archive envelope the decoded KV plus the recurrent state.
+    /// The larger of the assembled payload and the decoded KV plus recurrent
+    /// state. Archive overhead can make a small page larger on disk.
     pub bytes: u64,
     /// How many records precede this one in its delta chain; zero for a
     /// complete write.
@@ -162,6 +183,7 @@ impl L3RestoreShape {
             manifest
                 .kv_decoded_bytes
                 .saturating_add(manifest.recurrent_bytes)
+                .max(manifest.total_bytes)
         } else {
             manifest.total_bytes
         };
@@ -332,21 +354,31 @@ impl L3Tier {
         let Ok(manifest) = self.store().load_manifest(&location.manifest_key) else {
             return;
         };
-        let shared = manifest
-            .segments
-            .iter()
-            .map(|segment| (benefit_segment_id(&segment.digest), segment.bytes))
-            .collect();
-        self.manager
-            .benefit_observe_restore(BenefitRestoreObservation {
-                state_identity: self.state_identity.clone(),
-                key: benefit_entry_key(namespace, token_ids),
-                manifest: location.manifest_key.clone(),
-                exclusive_bytes: 0,
-                shared,
-                cold_prefill_cost,
-                restore_cost,
-            });
+        let mut observation =
+            self.restore_observation(&manifest, benefit_entry_key(namespace, token_ids));
+        observation.cold_prefill_cost = cold_prefill_cost;
+        observation.restore_cost = restore_cost;
+        self.manager.benefit_observe_restore(observation);
+    }
+
+    fn restore_observation(
+        &self,
+        manifest: &HandoffManifest,
+        key: EntryKey,
+    ) -> BenefitRestoreObservation {
+        BenefitRestoreObservation {
+            state_identity: self.state_identity.clone(),
+            key,
+            manifest: manifest.payload_digest.clone(),
+            exclusive_bytes: 0,
+            shared: manifest
+                .segments
+                .iter()
+                .map(|segment| (benefit_segment_id(&segment.digest), segment.bytes))
+                .collect(),
+            cold_prefill_cost: None,
+            restore_cost: 0.0,
+        }
     }
 
     /// Record an L1 recurrence for a probationary durable candidate. `true`
@@ -825,7 +857,19 @@ impl L3Tier {
         token_ids: &[i32],
         max_probes: usize,
     ) -> Result<Option<L3Location>> {
-        let result = self.locate_longest_inner(namespace, token_ids, max_probes);
+        self.locate_longest_at_least(namespace, token_ids, max_probes, 1)
+    }
+
+    /// Exclude lengths that cannot improve on an already usable prefix
+    /// before hashing tokens or probing individual manifests.
+    pub fn locate_longest_at_least(
+        &self,
+        namespace: &str,
+        token_ids: &[i32],
+        max_probes: usize,
+        min_tokens: u64,
+    ) -> Result<Option<L3Location>> {
+        let result = self.locate_longest_inner(namespace, token_ids, max_probes, min_tokens);
         match &result {
             Ok(Some(_)) => {
                 self.manager
@@ -849,13 +893,14 @@ impl L3Tier {
         namespace: &str,
         token_ids: &[i32],
         max_probes: usize,
+        min_tokens: u64,
     ) -> Result<Option<L3Location>> {
         let namespace_key = l3_namespace_key(namespace);
         let query_len = token_ids.len() as u64;
         let lengths = self.store().recorded_prefix_lengths(&namespace_key)?;
         let candidates: Vec<_> = lengths
             .into_iter()
-            .filter(|length| *length > 0 && *length <= query_len)
+            .filter(|length| *length >= min_tokens.max(1) && *length <= query_len)
             .take(max_probes.max(1))
             .collect();
         // Snapshot each selected prefix from the same token stream. Probe
@@ -919,15 +964,46 @@ impl L3Tier {
     /// itself. Full-state fills are whole-blob by nature; kv-recurrent
     /// fills could stream per segment later.
     pub fn load(&self, location: &L3Location) -> Result<L3Fill> {
+        self.load_bounded(location, u64::MAX)
+    }
+
+    /// Recheck the assembly size on the manifest actually used for the read.
+    /// A concurrent replacement must not outgrow the caller's reservation.
+    pub fn load_bounded(&self, location: &L3Location, max_bytes: u64) -> Result<L3Fill> {
+        self.load_with_manifest(location, max_bytes)
+            .map(|(fill, _)| fill)
+    }
+
+    /// Capture the benefit inputs from the same manifest used to assemble
+    /// the payload, before the caller queues the device import.
+    pub fn load_bounded_for_restore(
+        &self,
+        location: &L3Location,
+        max_bytes: u64,
+    ) -> Result<(L3Fill, L3RestoreBenefit)> {
+        let (fill, manifest) = self.load_with_manifest(location, max_bytes)?;
+        let benefit = L3RestoreBenefit {
+            manager: self.manager.clone(),
+            observation: self
+                .restore_observation(&manifest, benefit_key_for_prefix(&location.prefix_key)),
+        };
+        Ok((fill, benefit))
+    }
+
+    fn load_with_manifest(
+        &self,
+        location: &L3Location,
+        max_bytes: u64,
+    ) -> Result<(L3Fill, HandoffManifest)> {
         let Some(_operation) = self.manager.try_operation_guard() else {
             bail!("disk cache lifecycle operation in progress");
         };
         // Pinned for the whole load: eviction under a concurrent spill must
         // not remove the segments this fill is assembling.
         let _pin = self.store().pin(&location.manifest_key);
-        let result = self.load_inner(location);
+        let result = self.load_inner(location, max_bytes);
         match &result {
-            Ok(fill) => {
+            Ok((fill, _)) => {
                 self.manager
                     .activity_counters()
                     .fills
@@ -966,9 +1042,30 @@ impl L3Tier {
         Ok(())
     }
 
-    fn load_inner(&self, location: &L3Location) -> Result<L3Fill> {
-        let manifest = self.store().load_manifest(&location.manifest_key)?;
+    fn load_inner(
+        &self,
+        location: &L3Location,
+        max_bytes: u64,
+    ) -> Result<(L3Fill, HandoffManifest)> {
+        let mut manifest = self
+            .store()
+            .load_manifest(&location.manifest_key)
+            .map_err(|error| {
+                if error
+                    .downcast_ref::<std::io::Error>()
+                    .is_some_and(|io| io.kind() == std::io::ErrorKind::NotFound)
+                {
+                    L3RestoreInvalidation::MissingManifest(error).into()
+                } else if error.is::<serde_json::Error>() {
+                    L3RestoreInvalidation::corrupt(error)
+                } else {
+                    error
+                }
+            })?;
         self.check_identity(&manifest, &location.manifest_key)?;
+        if L3RestoreShape::of(&manifest).bytes > max_bytes {
+            bail!("L3 restore exceeds its reserved payload size");
+        }
         let mut wire = self.store().assemble(&manifest)?;
         let payload_bytes = wire.len() as u64;
         let kv_bytes = usize::try_from(manifest.kv_bytes).context("kv bytes exceed usize")?;
@@ -980,10 +1077,10 @@ impl L3Tier {
                 // truncated one must be a recorded miss, not a panic on a
                 // serving thread.
                 if kv_bytes > wire.len() {
-                    bail!(
+                    return Err(L3RestoreInvalidation::corrupt(anyhow::anyhow!(
                         "L3 manifest claims {kv_bytes} kv bytes but the payload holds {}",
                         wire.len()
-                    );
+                    )));
                 }
                 let recurrent = wire.split_off(kv_bytes);
                 ExactStatePayload::kv_recurrent(wire, recurrent)
@@ -993,16 +1090,17 @@ impl L3Tier {
         let kv_archive = manifest.kv_archive_codec();
         let chained = manifest.chain.is_some();
         let chain_depth = manifest.chain_depth();
-        Ok(L3Fill {
+        let fill = L3Fill {
             payload,
             token_count: manifest.token_count,
-            kv_desc_json: manifest.kv_desc_json,
+            kv_desc_json: manifest.kv_desc_json.take(),
             payload_bytes,
             kv_archive,
             chained,
             chain_depth,
             kv_decoded_bytes: manifest.kv_decoded_bytes,
-        })
+        };
+        Ok((fill, manifest))
     }
 
     /// Locate and load in one step.
@@ -1300,6 +1398,60 @@ mod tests {
     }
 
     #[test]
+    fn bounded_load_distinguishes_corruption_and_missing_manifests_from_refusals() {
+        let tier = tier("bounded-restore-errors", "blake3:state");
+        let tokens = tokens(4);
+        let digest = tier
+            .spill(
+                "ns",
+                &tokens,
+                &ExactStatePayload::full_state(vec![1; 16]),
+                None,
+                None,
+            )
+            .unwrap();
+        let location = tier.locate_longest("ns", &tokens, 1).unwrap().unwrap();
+        let load_error = |limit| {
+            tier.load_bounded_for_restore(&location, limit)
+                .err()
+                .unwrap()
+        };
+        assert!(!load_error(15).is::<L3RestoreInvalidation>());
+        let manifest = tier
+            .store()
+            .root()
+            .join("manifests")
+            .join(format!("{digest}.json"));
+        let bytes = std::fs::read(&manifest).unwrap();
+        std::fs::remove_file(&manifest).unwrap();
+        assert!(matches!(
+            load_error(16).downcast_ref::<L3RestoreInvalidation>(),
+            Some(L3RestoreInvalidation::MissingManifest(_))
+        ));
+        std::fs::create_dir(&manifest).unwrap();
+        assert!(!load_error(16).is::<L3RestoreInvalidation>());
+        std::fs::remove_dir(&manifest).unwrap();
+        std::fs::write(&manifest, b"{").unwrap();
+        assert!(matches!(
+            load_error(16).downcast_ref::<L3RestoreInvalidation>(),
+            Some(L3RestoreInvalidation::Corrupt(_))
+        ));
+        std::fs::write(&manifest, bytes).unwrap();
+        let pack = tier
+            .store()
+            .root()
+            .join("packs")
+            .join(format!("{digest}.pack"));
+        std::fs::write(&pack, [2; 16]).unwrap();
+        let error = load_error(16);
+        assert!(matches!(
+            error.downcast_ref::<L3RestoreInvalidation>(),
+            Some(L3RestoreInvalidation::Corrupt(_))
+        ));
+        assert!(error.to_string().contains("failed digest verification"));
+    }
+
+    #[test]
     fn restore_shape_counts_the_assembled_payload_of_a_plain_record() {
         let root = temp_root("restore-shape");
         let tier =
@@ -1412,6 +1564,12 @@ mod tests {
             let rows = 4u64;
             let (raw, archive) = kv_archive(codec, rows);
             let archive_bytes = archive.archive.clone();
+            if codec == KvArchiveCodec::CacheGen {
+                assert!(
+                    archive_bytes.len() > raw.len(),
+                    "the small page must exercise archive overhead"
+                );
+            }
             let recurrent = vec![9u8; 17];
             let digest = tier
                 .spill_kv_archive_with_cost(
@@ -1444,12 +1602,15 @@ mod tests {
                 tier.restore_shape(&location)
                     .expect("shape from the manifest alone"),
                 L3RestoreShape {
-                    bytes: raw.len() as u64 + recurrent.len() as u64,
+                    bytes: raw.len().max(archive_bytes.len()) as u64 + recurrent.len() as u64,
                     chain_depth: 0
                 },
-                "an archive envelope counts its decoded KV plus the recurrent state"
+                "an archive must fit both its wire and decoded representations"
             );
-            let fill = tier.load(&location).expect("load");
+            let shape = tier.restore_shape(&location).unwrap();
+            let (fill, _) = tier
+                .load_bounded_for_restore(&location, shape.bytes)
+                .expect("load");
             assert_eq!(fill.kv_archive, Some(codec));
             assert_eq!(fill.kv_decoded_bytes, raw.len() as u64);
             assert_eq!(
@@ -1811,6 +1972,23 @@ mod tests {
             None,
         )
         .expect("spill 1200");
+
+        let query = tokens(1900);
+        let location = tier
+            .locate_longest_at_least("ns", &query, 64, 1200)
+            .unwrap()
+            .unwrap();
+        assert_eq!(location.token_count, 1200);
+        assert!(
+            tier.locate_longest_at_least("ns", &query, 64, 1201)
+                .unwrap()
+                .is_none()
+        );
+        assert!(tier.load_bounded(&location, 2047).is_err());
+        assert_eq!(
+            tier.load_bounded(&location, 2048).unwrap().payload_bytes,
+            2048
+        );
 
         // Query extends the 1200-token path: the longest entry wins.
         let fill = tier

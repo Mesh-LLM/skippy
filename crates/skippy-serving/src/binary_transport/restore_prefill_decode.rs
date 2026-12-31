@@ -100,7 +100,7 @@ pub(super) fn handle_binary_restore_prefill_decode_control(
             Ok(maybe_prefix_cache_control(
                 &lookup_config,
                 runtime,
-                prepared.as_ref(),
+                prepared,
                 &lookup_telemetry,
                 &lookup_session_id,
                 &lookup_message,
