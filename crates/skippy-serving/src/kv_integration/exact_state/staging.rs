@@ -343,13 +343,22 @@ impl KvStageIntegration {
             }
             let identity = candidate.identity;
             let matched = self.radix_match(identity);
-            if matched > 0 && prepared.policy == RadixHitPolicy::Keep {
-                return None;
+            match prepared.policy {
+                RestorePolicy::SplitBoundary if matched > 0 => return None,
+                RestorePolicy::SplitExactBoundary if matched >= identity.token_ids.len() => {
+                    return None;
+                }
+                _ => {}
             }
-            if let Some(lookup) =
-                candidate.durable_extension(matched, self.checkpoint_policy.stride_tokens)
-                && let Some(mut staged) =
-                    self.stage_source(identity, l3, lookup, candidate.index, control)
+            if let Some(lookup) = candidate.durable_extension(matched, prepared.policy)
+                && let Some(mut staged) = self.stage_source(
+                    identity,
+                    l3,
+                    lookup,
+                    candidate.index,
+                    prepared.policy,
+                    control,
+                )
             {
                 staged.lookup += prepared.lookup_time;
                 return Some(staged);
@@ -357,7 +366,7 @@ impl KvStageIntegration {
             if let Some(control) = control {
                 control.ensure_active().ok()?;
             }
-            if matched > 0 {
+            if matched > 0 && prepared.policy != RestorePolicy::SplitExactBoundary {
                 return None;
             }
         }
@@ -469,6 +478,7 @@ impl KvStageIntegration {
         l3: &skippy_cache::L3Tier,
         lookup: DurableRestoreLookup<'_>,
         index: usize,
+        policy: RestorePolicy,
         control: Option<&CacheRuntimeContext>,
     ) -> Option<ReadyRestore> {
         let started = Instant::now();
@@ -495,12 +505,14 @@ impl KvStageIntegration {
         let effective_prompt = identity.token_ids.len().max(location_tokens);
         let baseline_prefill = effective_prompt.saturating_sub(baseline_ram);
         let suffix_prefill = effective_prompt.saturating_sub(location_tokens);
-        if !self.restore_beats_marginal_prefill(
-            shape,
-            baseline_prefill,
-            suffix_prefill,
-            effective_prompt,
-        ) {
+        if policy != RestorePolicy::SplitExactBoundary
+            && !self.restore_beats_marginal_prefill(
+                shape,
+                baseline_prefill,
+                suffix_prefill,
+                effective_prompt,
+            )
+        {
             tracing::debug!(
                 namespace = %identity.namespace,
                 tokens = location.token_count,

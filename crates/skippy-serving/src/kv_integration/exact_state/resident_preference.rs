@@ -31,22 +31,38 @@ pub(super) struct DurableRestoreLookup<'a> {
 }
 
 impl<'a> RestoreCandidate<'a> {
-    /// Ties stay in memory. Only prefill beyond the radix hit can pay for a read.
+    /// Ties stay in memory. Only prefill beyond the radix hit can pay for a read,
+    /// except `SplitExactBoundary` which requires covering the full requested boundary.
     #[must_use]
     pub(super) fn durable_extension(
         &self,
         radix_tokens: usize,
-        stride_tokens: u64,
+        policy: RestorePolicy,
     ) -> Option<DurableRestoreLookup<'a>> {
         let radix_tokens = radix_tokens.max(self.resident_tokens);
         let location = self.location?;
         let tokens = usize::try_from(location.token_count).ok()?;
-        let saved_prefill = std::num::NonZeroUsize::new(tokens.checked_sub(radix_tokens)?)?;
-        // A small extension still imports the whole checkpoint. Require a
-        // full shared stride before pricing it, even during cost-model warmup.
-        if radix_tokens != 0 && (saved_prefill.get() as u64) < stride_tokens {
-            return None;
-        }
+        let saved_prefill = match policy {
+            RestorePolicy::SplitExactBoundary => {
+                let target = self.identity.token_ids.len();
+                if tokens < target || radix_tokens >= target {
+                    return None;
+                }
+                std::num::NonZeroUsize::new(tokens.checked_sub(radix_tokens)?)?
+            }
+            RestorePolicy::LocalExtend { stride_tokens } => {
+                let saved_prefill = std::num::NonZeroUsize::new(tokens.checked_sub(radix_tokens)?)?;
+                // A small extension still imports the whole checkpoint. Require a
+                // full shared stride before pricing it, even during cost-model warmup.
+                if radix_tokens != 0 && saved_prefill.get() < stride_tokens.get() {
+                    return None;
+                }
+                saved_prefill
+            }
+            RestorePolicy::SplitBoundary => {
+                std::num::NonZeroUsize::new(tokens.checked_sub(radix_tokens)?)?
+            }
+        };
         Some(DurableRestoreLookup {
             saved_prefill,
             location,
@@ -61,7 +77,7 @@ pub(crate) struct PreparedExactStateRestore {
     pub(super) ready: Option<staging::ReadyRestore>,
     pub(super) lookup_time: Duration,
     preparation_time: Duration,
-    pub(super) policy: RadixHitPolicy,
+    pub(super) policy: RestorePolicy,
     identities: Vec<PrefillKvIdentity>,
     locations: Vec<Option<skippy_cache::L3Location>>,
     shapes: Vec<Option<skippy_cache::L3RestoreShape>>,
@@ -95,12 +111,24 @@ impl PreparedExactStateRestore {
 }
 
 impl KvStageIntegration {
+    pub(crate) fn local_restore_policy(&self) -> RestorePolicy {
+        let stride = std::num::NonZeroUsize::new(
+            usize::try_from(self.checkpoint_policy.stride_tokens)
+                .unwrap_or(1)
+                .max(1),
+        )
+        .expect("max(1) is non-zero");
+        RestorePolicy::LocalExtend {
+            stride_tokens: stride,
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn prepare_local_restore(
         &self,
         identities: &[PrefillKvIdentity],
     ) -> PreparedExactStateRestore {
-        self.prepare_restore(identities, false, RadixHitPolicy::ConsiderExtension)
+        self.prepare_restore(identities, false, self.local_restore_policy())
     }
 
     /// Only potentially blocking work moves to a reader. The reader owns
@@ -110,10 +138,26 @@ impl KvStageIntegration {
         identities: &[PrefillKvIdentity],
         control: &CacheRuntimeContext,
     ) -> InferenceResult<PreparedExactStateRestore> {
+        self.prepare_exact_state_restore_for_request(
+            identities,
+            false,
+            self.local_restore_policy(),
+            control,
+        )
+    }
+
+    /// Stage durable checkpoint probes and payload reads for one request under
+    /// `policy` on the bounded [`StagingExecutor`] reader pool.
+    pub(crate) fn prepare_exact_state_restore_for_request(
+        self: &Arc<Self>,
+        identities: &[PrefillKvIdentity],
+        shared_durable_fallback: bool,
+        policy: RestorePolicy,
+        control: &CacheRuntimeContext,
+    ) -> InferenceResult<PreparedExactStateRestore> {
         control.ensure_active()?;
         let started = Instant::now();
-        let (mut prepared, probes) =
-            self.plan_restore(identities, false, RadixHitPolicy::ConsiderExtension);
+        let (mut prepared, probes) = self.plan_restore(identities, shared_durable_fallback, policy);
         if !probes.is_empty() {
             let kv = Arc::clone(self);
             let worker_control = control.clone();
@@ -129,13 +173,13 @@ impl KvStageIntegration {
                 }
                 Err(StagingDispatchError::Busy) => {
                     prepared = self
-                        .plan_restore(identities, false, RadixHitPolicy::ConsiderExtension)
+                        .plan_restore(identities, shared_durable_fallback, policy)
                         .0;
                 }
                 Err(StagingDispatchError::Spawn(error)) => {
                     tracing::warn!(%error, "checkpoint reader unavailable, using RAM fallback");
                     prepared = self
-                        .plan_restore(identities, false, RadixHitPolicy::ConsiderExtension)
+                        .plan_restore(identities, shared_durable_fallback, policy)
                         .0;
                 }
             }
@@ -149,14 +193,18 @@ impl KvStageIntegration {
         identities: &[PrefillKvIdentity],
         shared_durable_fallback: bool,
     ) -> PreparedExactStateRestore {
-        self.prepare_restore(identities, shared_durable_fallback, RadixHitPolicy::Keep)
+        self.prepare_restore(
+            identities,
+            shared_durable_fallback,
+            RestorePolicy::SplitBoundary,
+        )
     }
 
     fn prepare_restore(
         &self,
         identities: &[PrefillKvIdentity],
         shared_durable_fallback: bool,
-        policy: RadixHitPolicy,
+        policy: RestorePolicy,
     ) -> PreparedExactStateRestore {
         let (prepared, probes) = self.plan_restore(identities, shared_durable_fallback, policy);
         self.read_restore(prepared, probes, None)
@@ -167,7 +215,7 @@ impl KvStageIntegration {
         &self,
         identities: &[PrefillKvIdentity],
         shared_durable_fallback: bool,
-        policy: RadixHitPolicy,
+        policy: RestorePolicy,
     ) -> (PreparedExactStateRestore, Vec<DurableProbe>) {
         let mut probes = Vec::new();
         let prepared = PreparedExactStateRestore {
@@ -194,28 +242,51 @@ impl KvStageIntegration {
                 &identity.token_ids
             };
             let radix_tokens = self.radix_match(identity);
-            if radix_tokens > 0 && policy == RadixHitPolicy::Keep {
-                break;
-            }
-            let mut minimum = (resident as u64).saturating_add(1);
-            let matched = if policy == RadixHitPolicy::ConsiderExtension {
-                radix_tokens.max(resident)
-            } else {
-                radix_tokens
-            };
-            if matched > 0 {
-                let stride = self.checkpoint_policy.stride_tokens.max(1);
-                minimum = minimum.max((matched as u64).saturating_add(stride));
-            }
-            if minimum <= tokens.len() as u64 {
-                probes.push(DurableProbe {
-                    index,
-                    token_count: tokens.len(),
-                    minimum,
-                });
-            }
-            if radix_tokens > 0 {
-                break;
+            match policy {
+                RestorePolicy::SplitBoundary => {
+                    if radix_tokens > 0 {
+                        break;
+                    }
+                    let minimum = (resident as u64).saturating_add(1);
+                    if minimum <= tokens.len() as u64 {
+                        probes.push(DurableProbe {
+                            index,
+                            token_count: tokens.len(),
+                            minimum,
+                        });
+                    }
+                }
+                RestorePolicy::SplitExactBoundary => {
+                    if radix_tokens >= tokens.len() {
+                        break;
+                    }
+                    let exact_len = tokens.len() as u64;
+                    if exact_len > 0 && (resident as u64) < exact_len {
+                        probes.push(DurableProbe {
+                            index,
+                            token_count: tokens.len(),
+                            minimum: exact_len,
+                        });
+                    }
+                }
+                RestorePolicy::LocalExtend { stride_tokens } => {
+                    let mut minimum = (resident as u64).saturating_add(1);
+                    let matched = radix_tokens.max(resident);
+                    if matched > 0 {
+                        minimum = minimum
+                            .max((matched as u64).saturating_add(stride_tokens.get() as u64));
+                    }
+                    if minimum <= tokens.len() as u64 {
+                        probes.push(DurableProbe {
+                            index,
+                            token_count: tokens.len(),
+                            minimum,
+                        });
+                    }
+                    if radix_tokens > 0 {
+                        break;
+                    }
+                }
             }
         }
         (prepared, probes)
@@ -324,11 +395,16 @@ impl KvStageIntegration {
             .enumerate()
             .filter_map(|(index, ((identity, location), shape))| {
                 let location = location.as_ref()?;
-                (location.token_count > resident as u64).then_some((
+                let meets_exact = prepared.policy != RestorePolicy::SplitExactBoundary
+                    || location.token_count >= identity.token_ids.len() as u64;
+                (location.token_count > resident as u64 && meets_exact).then_some((
                     location.token_count,
                     RestoreCandidate {
                         index,
-                        resident_tokens: if prepared.policy == RadixHitPolicy::ConsiderExtension {
+                        resident_tokens: if matches!(
+                            prepared.policy,
+                            RestorePolicy::LocalExtend { .. }
+                        ) {
                             resident
                         } else {
                             0

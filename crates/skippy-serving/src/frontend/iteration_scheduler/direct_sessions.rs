@@ -401,10 +401,6 @@ impl DirectSessions {
             .and_then(|eta| eta.earliest_remaining.or(eta.ewma_service_time))
     }
 
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "wired in binary transport restore parity commit")
-    )]
     pub(crate) fn restores_prefixes_alone(&self) -> bool {
         self.restores_prefixes_alone.load(Ordering::Acquire)
     }

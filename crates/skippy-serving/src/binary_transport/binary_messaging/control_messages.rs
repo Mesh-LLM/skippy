@@ -7,8 +7,8 @@ use super::session_tracker::ConnectionSessionTracker;
 use super::summary::BinaryRequestSummary;
 use crate::binary_transport::WireCondition;
 use crate::binary_transport::binary_kv::{
-    accumulate_shared_prefill_tokens, maybe_prefix_cache_control, maybe_record_binary_full_prefill,
-    prepare_prefix_cache_control, take_shared_prefill_tokens,
+    accumulate_shared_prefill_tokens, maybe_record_binary_full_prefill, run_prefix_cache_control,
+    take_shared_prefill_tokens,
 };
 use crate::binary_transport::direct_return::StageReturnEgress;
 use crate::binary_transport::peer_sampling::runtime_sampling_config;
@@ -330,6 +330,7 @@ pub(super) fn handle_prefix_cache_control(
     iteration_scheduler: &IterationScheduler,
     kv: Option<&Arc<KvStageIntegration>>,
     telemetry: &Telemetry,
+    cancellation: &skippy_inference_api::CancellationToken,
     upstream: &mut TcpStream,
     mut downstream: Option<&mut TcpStream>,
     downstream_wire_condition: WireCondition,
@@ -365,6 +366,7 @@ pub(super) fn handle_prefix_cache_control(
             iteration_scheduler,
             kv,
             telemetry,
+            cancellation,
             session_key,
             session_id,
             message,
@@ -381,25 +383,18 @@ pub(super) fn handle_prefix_cache_control(
     }
     let token_ids =
         token_sideband_or_fill(&message).context("read prefix cache control token sideband")?;
-    let scheduler_config = config.clone();
-    let prepared = prepare_prefix_cache_control(config, kv, session_key, &message, &token_ids);
-    let scheduler_telemetry = telemetry.clone();
-    let scheduler_session_key = session_key.to_string();
-    let scheduler_message = message.clone();
-    let scheduler_token_ids = token_ids.clone();
-    let local = iteration_scheduler
-        .execute_global_mutation("binary-prefix-control", move |runtime| {
-            Ok(maybe_prefix_cache_control(
-                &scheduler_config,
-                runtime,
-                prepared,
-                &scheduler_telemetry,
-                &scheduler_session_key,
-                &scheduler_message,
-                &scheduler_token_ids,
-            ))
-        })
-        .map_err(|error| anyhow::anyhow!(format!("{error:#}")))?;
+    let local = run_prefix_cache_control(
+        "binary-prefix-control",
+        "binary-control",
+        iteration_scheduler,
+        config,
+        kv,
+        telemetry,
+        cancellation,
+        session_key,
+        &message,
+        &token_ids,
+    )?;
     control_stats.merge(local.stats);
     let mut chain_hit = local.hit;
     if local.hit

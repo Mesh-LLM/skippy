@@ -244,6 +244,7 @@ pub(crate) fn insert_downstream_identity(
 #[derive(Default)]
 struct ConnectionWorkerControl {
     shutting_down: AtomicBool,
+    cancellation: skippy_inference_api::CancellationToken,
     sockets: Mutex<Vec<std::net::TcpStream>>,
     idle_deadlines: IdleDeadlines,
     persistent_lane: AtomicBool,
@@ -266,6 +267,7 @@ impl ConnectionWorkerControl {
 
     fn shutdown(&self) {
         self.shutting_down.store(true, Ordering::Release);
+        self.cancellation.cancel();
         let sockets = self
             .sockets
             .lock()
@@ -273,6 +275,10 @@ impl ConnectionWorkerControl {
         for socket in sockets.iter() {
             let _ = socket.shutdown(std::net::Shutdown::Both);
         }
+    }
+
+    fn cancellation(&self) -> &skippy_inference_api::CancellationToken {
+        &self.cancellation
     }
 
     fn clear(&self) {

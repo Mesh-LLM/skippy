@@ -3,7 +3,9 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use skippy_cache::ExactStatePayload;
-use skippy_scheduler::step_plan::{CacheRestoreShape, OnlineStepCost, StepCostModel};
+use skippy_scheduler::step_plan::{
+    CacheRestoreShape, OnlineStepCost, RestorePolicy, StepCostModel,
+};
 
 use crate::runtime_state::RuntimeState;
 
@@ -18,18 +20,11 @@ const MAX_PREFIX_PROBES: usize = 64;
 pub(super) mod resident_preference;
 mod staging;
 
-// A split pipeline must stay on its common checkpoint boundary.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum RadixHitPolicy {
-    Keep,
-    ConsiderExtension,
-}
-
 use resident_preference::DurableRestoreLookup;
 pub(crate) use resident_preference::PreparedExactStateRestore;
 pub(crate) use staging::{MAX_STAGING_SLOTS, StagingExecutor};
 mod restore;
-use restore::ImportedExactState;
+pub(crate) use restore::{ImportedExactState, PrefixRestoreHit, PreparedRestoreFallbackError};
 mod snapshot_headroom;
 
 /// A cold sample can close the restore gate to the requests that would
@@ -378,11 +373,16 @@ impl KvStageIntegration {
             let matched = fallback
                 .as_ref()
                 .map_or(0, |(hit, _)| hit.stored_tokens.len());
+            let allow_staged = match prepared.policy {
+                RestorePolicy::LocalExtend { .. } => true,
+                RestorePolicy::SplitBoundary => matched == 0,
+                RestorePolicy::SplitExactBoundary => matched < identity.token_ids.len(),
+            };
             if let Some(staged) = ready.take_if(|staged| {
-                (matched == 0 || prepared.policy == RadixHitPolicy::ConsiderExtension)
+                allow_staged
                     && staged.index == candidate.index
                     && candidate
-                        .durable_extension(matched, self.checkpoint_policy.stride_tokens)
+                        .durable_extension(matched, prepared.policy)
                         .is_some()
             }) {
                 let result = self
