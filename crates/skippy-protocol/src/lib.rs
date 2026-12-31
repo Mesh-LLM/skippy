@@ -24,13 +24,16 @@ pub use admission::{
     StageAdmissionSidecar, StageAdmissionSidecarKind,
 };
 pub use config::{
-    ActivationDType, ActivationDescriptor, ActivationLayout, BatchConfig, BatchMixing,
-    BatchPolicyKind, CachePersistencePolicy, CheckpointAlign, FlashAttentionType, GlmDsaPolicy,
-    HostExpertLayers, HostExpertPolicy, L3RecordFormat, LoadMode, LowWaterPercent, ModelDiskBudget,
-    PeerConfig, PrefillChunk, PrefillPrompts, PrefillWait, SampleThreads, ShutdownFlushPolicy,
-    SplitMode, StageActivationCodec, StageActivationCodecPolicy, StageConfig, StageDevice,
-    StageIdentity, StageKvCacheCodec, StageKvCacheConfig, StageKvCacheMode, StageKvRetention,
-    StagePrefillAdmission, StageTopology, StageTopologyEntry, TurnPersistenceTrigger, WaitSessions,
+    ActivationDType, ActivationDescriptor, ActivationLayout, AdaptiveBlockMode, BatchConfig,
+    BatchMixing, BatchPolicyKind, CachePersistencePolicy, CheckpointAlign, FlashAttentionType,
+    GlmDsaPolicy, HostExpertLayers, HostExpertPolicy, KvLazyClear, KvPageRelease, KvRowAttention,
+    L3RecordFormat, LoadMode, LowWaterPercent, ModelDiskBudget, PeerConfig, PrefillChunk,
+    PrefillPrompts, PrefillWait, SampleThreads, SchedulerSafeMode, SharedDraftPolicy,
+    SharedVerifyPolicy, ShutdownFlushPolicy, SplitMode, StageActivationCodec,
+    StageActivationCodecPolicy, StageConfig, StageDevice, StageIdentity, StageKvCacheCodec,
+    StageKvCacheConfig, StageKvCacheMode, StageKvRetention, StageLayerRange, StagePrefillAdmission,
+    StageSpeculativePolicy, StageTopology, StageTopologyEntry, TurnPersistenceTrigger,
+    WaitSessions,
 };
 pub use messages::{
     AckMessage, DecodeTokenMessage, ErrorMessage, FinalPrefillChunkMessage, MessageBase,
@@ -214,9 +217,9 @@ mod tests {
                     .replace('_', "-"),
                 codec.identity(),
             );
-            assert_eq!(codec.is_fp8(), wire_id >= 5, "{codec:?}");
+            assert_eq!(codec.is_fp8(), (5..=7).contains(&wire_id), "{codec:?}");
         }
-        assert_eq!(C::from_binary_wire_id(8), None);
+        assert_eq!(C::from_binary_wire_id(9), None);
         let json = serde_json::to_string(&C::Fp8E4m3Block32E8m0RneV1).unwrap();
         assert_eq!(json, "\"fp8-e4m3-block32-e8m0-rne-v1\"");
         assert_eq!(

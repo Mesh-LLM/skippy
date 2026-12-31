@@ -56,6 +56,11 @@ bench_against() { # MODE: runs serve_bench against the stub server in MODE
 }
 check "a clean stream is measured" bench_against ok
 check "a clean stream reports the measured interval" grep -q measured_start_unix_ns "$fx/bench-ok.txt"
+check "a short completion fails the run" not bench_against short
+check "the short count is reported" grep -q 'INKLING_SERVE_FAILED.*expected 160 completion tokens, got 2' "$fx/bench-short.txt"
+check "a single delta fails the run" not bench_against single_delta
+check "the missing interval is reported" grep -q 'INKLING_SERVE_FAILED.*no measurable decode interval' "$fx/bench-single_delta.txt"
+check "invalid streams print no summary" not grep -q INKLING_SERVE_SUMMARY "$fx/bench-short.txt" "$fx/bench-single_delta.txt"
 check "an error event fails the run" not bench_against error_frame
 check "an error event is reported" grep -q 'INKLING_SERVE_FAILED.*backend failed' "$fx/bench-error_frame.txt"
 check "a stream without [DONE] fails the run" not bench_against no_done

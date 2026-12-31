@@ -40,6 +40,9 @@ pub(crate) struct DraftContext {
     /// `None` once a row is missing: the draft cannot draft again until the
     /// target restarts from position 0.
     fed: Option<u64>,
+    /// Lowest draft KV position containing uncleaned scratch noise rows from
+    /// the last proposal. Cleared lazily before the next write or rewind.
+    dirty_from: Option<u64>,
     health: DFlashHealth,
     /// `health` as of the last [`DraftContext::take_new_losses`].
     reported: DFlashHealth,
@@ -80,6 +83,18 @@ impl DraftContext {
         anchor_position > self.from && self.fed.is_some_and(|fed| fed >= anchor_position)
     }
 
+    /// Whether the draft will be able to propose at `anchor_position` once a
+    /// pending contiguous ingest reaching `pending_end` is applied.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn can_propose_with_pending(&self, anchor_position: u64, pending_end: u64) -> bool {
+        anchor_position > self.from && self.fed.is_some() && pending_end >= anchor_position
+    }
+
+    #[cfg(all(test, target_os = "macos"))]
+    pub(crate) fn local_anchor_base(&self) -> u64 {
+        self.from
+    }
+
     /// Plans the injection of target positions `start..end`. A gap after the
     /// rows the draft holds makes the context incomplete.
     pub(crate) fn plan_ingest(&mut self, start: u64, end: u64) -> IngestPlan {
@@ -108,6 +123,65 @@ impl DraftContext {
         }
     }
 
+    /// Records that a noise-block decode wrote scratch rows starting at `position`.
+    pub(crate) fn mark_dirty_from(&mut self, position: u64) {
+        self.dirty_from = Some(
+            self.dirty_from
+                .map_or(position, |existing| existing.min(position)),
+        );
+    }
+
+    /// Clears the dirty scratch-row mark after an off-primary proposal commits.
+    pub(crate) fn clear_dirty(&mut self) {
+        self.dirty_from = None;
+    }
+
+    /// Returns the single truncation position needed before ingesting rows
+    /// without consuming the dirty scratch-row mark.
+    pub(crate) fn peek_clear_for_ingest(&self, truncate_from: Option<u64>) -> Option<u64> {
+        match (self.dirty_from, truncate_from) {
+            (Some(dirty), Some(truncate)) => Some(dirty.min(truncate)),
+            (dirty, truncate) => dirty.or(truncate),
+        }
+    }
+
+    /// Returns the single truncation position needed before decoding a noise
+    /// block at `position` without consuming the dirty scratch-row mark.
+    pub(crate) fn peek_clear_for_propose(&self, position: u64) -> Option<u64> {
+        if self.dirty_from.is_some() || self.fed.is_some_and(|fed| fed > position) {
+            Some(self.dirty_from.map_or(position, |d| d.min(position)))
+        } else {
+            None
+        }
+    }
+
+    /// Returns the single truncation position needed before ingesting rows,
+    /// collapsing any uncleaned noise rows and `truncate_from` into one clear.
+    pub(crate) fn take_clear_for_ingest(&mut self, truncate_from: Option<u64>) -> Option<u64> {
+        let clear = self.peek_clear_for_ingest(truncate_from);
+        self.dirty_from = None;
+        clear
+    }
+
+    /// Returns the single truncation position needed before decoding a noise
+    /// block at `position`, or `None` when draft KV is already clean there.
+    pub(crate) fn take_clear_for_propose(&mut self, position: u64) -> Option<u64> {
+        let clear = self.peek_clear_for_propose(position);
+        self.dirty_from = None;
+        clear
+    }
+
+    /// Returns the single truncation position needed when rewinding to
+    /// `position`, or `None` when draft KV holds no rows at or past `position`.
+    pub(crate) fn take_clear_for_rewind(&mut self, position: u64) -> Option<u64> {
+        let dirty = self.dirty_from.take();
+        if dirty.is_some() || self.fed.is_some_and(|fed| fed > position) {
+            Some(dirty.map_or(position, |d| d.min(position)))
+        } else {
+            None
+        }
+    }
+
     /// `rows` target positions did not reach the draft, which was cleared.
     pub(crate) fn lose(&mut self, rows: u64) {
         self.health.feature_rows_missing += rows;
@@ -115,6 +189,7 @@ impl DraftContext {
             self.health.draft_context_resets += 1;
         }
         self.fed = None;
+        self.dirty_from = None;
     }
 
     /// The draft was cleared while the target holds `0..target_position`,
@@ -126,6 +201,17 @@ impl DraftContext {
         }
         self.from = target_position;
         self.fed = Some(target_position);
+        self.dirty_from = None;
+    }
+
+    /// Re-anchors the draft's local sliding context at `restored_tokens` after
+    /// a prefix cache restore or state import. Proposals stand down until
+    /// suffix prefill or decode steps supply tokens starting at
+    /// `restored_tokens`, without counting the restored prefix as a loss.
+    pub(crate) fn reanchor_at(&mut self, restored_tokens: u64) {
+        self.from = restored_tokens;
+        self.fed = Some(restored_tokens);
+        self.dirty_from = None;
     }
 
     /// The target was deliberately replaced without a decode (a reset, a
@@ -133,12 +219,12 @@ impl DraftContext {
     /// draft, cleared with it, starts a new run there. Not a loss: the
     /// restored rows were never sent to this draft.
     pub(crate) fn restarted_at(&mut self, target_position: u64) {
-        self.from = target_position;
-        self.fed = Some(target_position);
+        self.reanchor_at(target_position);
     }
 
     /// The draft dropped its rows at and after `position`, with the target.
     pub(crate) fn truncated(&mut self, position: u64) {
+        self.dirty_from = None;
         if position == 0 {
             self.from = 0;
             self.fed = Some(0);
@@ -325,6 +411,49 @@ mod tests {
         assert!(context.health().is_clean());
     }
 
+    #[test]
+    fn dirty_noise_rows_collapse_to_one_clear_per_speculative_step() {
+        let mut context = fed_through(10);
+        // Propose at 10: clean KV needs no clear, then leaves scratch rows from 10.
+        assert_eq!(context.take_clear_for_propose(10), None);
+        context.mark_dirty_from(10);
+        // Accepted-only verify ingest for 10..13 clears once at 10.
+        assert_eq!(
+            context.plan_ingest(10, 13),
+            IngestPlan::Ingest {
+                truncate_from: None
+            }
+        );
+        assert_eq!(context.take_clear_for_ingest(None), Some(10));
+        context.ingested(13);
+        // Rewind to committed position 13 needs zero seq_rm calls.
+        assert_eq!(context.take_clear_for_rewind(13), None);
+        context.truncated(13);
+        // Next propose at 13 needs zero seq_rm calls.
+        assert_eq!(context.take_clear_for_propose(13), None);
+    }
+
+    #[test]
+    fn rewind_below_fed_or_with_dirty_rows_clears_at_minimum_position() {
+        let mut context = fed_through(12);
+        context.mark_dirty_from(12);
+        assert_eq!(context.take_clear_for_rewind(9), Some(9));
+        context.truncated(9);
+        assert_eq!(context.take_clear_for_rewind(9), None);
+    }
+
+    #[test]
+    fn peek_clear_points_leave_dirty_mark_intact_until_taken() {
+        let mut context = fed_through(10);
+        context.mark_dirty_from(10);
+
+        assert_eq!(context.peek_clear_for_propose(10), Some(10));
+        assert_eq!(context.peek_clear_for_ingest(Some(8)), Some(8));
+        assert_eq!(context.peek_clear_for_propose(10), Some(10));
+
+        assert_eq!(context.take_clear_for_propose(10), Some(10));
+        assert_eq!(context.peek_clear_for_propose(10), None);
+    }
     #[test]
     fn a_block_drafted_before_the_trim_leaves_the_draft_as_the_trim_alone_does() {
         // A verify window at 10 with four drafts: the target decoded rows

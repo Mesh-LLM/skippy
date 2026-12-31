@@ -110,6 +110,24 @@ impl PersistentStageLanePool {
         Ok(Some(pool))
     }
 
+    // The mock peer can read the marker before the connector returns the
+    // replacement to the pool. An early checkout would dial a second time.
+    #[cfg(test)]
+    pub(in crate::frontend) fn checkout_pooled(
+        &self,
+        ids: &InferenceGenerationIds,
+    ) -> InferenceResult<PersistentStageLane> {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while self.lanes.lock().unwrap().is_empty() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "replacement lane not pooled"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        self.checkout(ids)
+    }
+
     pub(in crate::frontend) fn checkout(
         &self,
         ids: &InferenceGenerationIds,

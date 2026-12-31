@@ -1,6 +1,7 @@
 //! Source identity and preparation shared by standalone Skippy and Mesh.
 use crate::hash_cache::SidecarDigestCache;
 use crate::package::{SkippyPackageIdentity, SkippyPackageSourceFile};
+use crate::source_registry::VerifiedIdentityProof;
 #[cfg(test)]
 use crate::{hash_cache, package::file_sha256, package::source_file};
 use anyhow::{Context, Result};
@@ -38,13 +39,26 @@ pub fn synthetic_huggingface_gguf_package(
     snapshot_root: &Path,
     build_client: impl FnMut() -> Result<hf_hub::HFClientSync>,
 ) -> Result<SkippyPackageIdentity> {
-    let source =
-        content_addressed::huggingface_source_files(identity, snapshot_root, build_client)?;
+    huggingface_package_from_source_files(content_addressed::huggingface_source_files(
+        identity,
+        snapshot_root,
+        build_client,
+    )?)
+}
+
+fn huggingface_package_from_source_files(
+    source: content_addressed::HuggingFaceSourceFiles,
+) -> Result<SkippyPackageIdentity> {
+    let proof = if source.hashed_locally {
+        VerifiedIdentityProof::FileContent
+    } else {
+        VerifiedIdentityProof::ImmutableSourceMetadata
+    };
     synthetic_gguf_package_from_source_files(
         source.files,
         source.verified_fingerprint,
         Some(source.identity_sha256),
-        true,
+        Some(proof),
     )
 }
 
@@ -64,14 +78,14 @@ fn synthetic_gguf_package(_model_id: &str, model_path: &Path) -> Result<SkippyPa
     }
     let verified_fingerprint = crate::source_registry::verified_path_fingerprint(&source_paths);
     let source_files = direct_gguf_source_files_from_paths(source_paths, None)?;
-    synthetic_gguf_package_from_source_files(source_files, verified_fingerprint, None, false)
+    synthetic_gguf_package_from_source_files(source_files, verified_fingerprint, None, None)
 }
 
 fn synthetic_gguf_package_from_source_files(
     source_files: Vec<SkippyPackageSourceFile>,
     verified_fingerprint: Option<Vec<crate::source_registry::VerifiedFileFingerprint>>,
     source_identity_sha256: Option<String>,
-    allow_immutable_source_metadata: bool,
+    proof_without_fingerprint: Option<VerifiedIdentityProof>,
 ) -> Result<SkippyPackageIdentity> {
     content_addressed::ensure_fingerprint_unchanged(
         &source_files,
@@ -146,7 +160,7 @@ fn synthetic_gguf_package_from_source_files(
     crate::source_registry::register_content_addressed_identity(
         &identity,
         verified_fingerprint,
-        allow_immutable_source_metadata,
+        proof_without_fingerprint,
     );
     Ok(identity)
 }
@@ -179,7 +193,8 @@ pub fn direct_gguf_source_paths(model_path: &Path) -> Result<Vec<PathBuf>> {
     let parent = model_path
         .parent()
         .with_context(|| format!("split GGUF shard has no parent: {}", model_path.display()))?;
-    let mut snapshot_paths = Vec::with_capacity(total as usize);
+    // Lazy: the total comes from the file name, not from anything on disk.
+    let mut snapshot_paths = Vec::new();
     for index in 1..=total {
         let shard_name = format!("{}-{index:05}-of-{:05}.gguf", shard.prefix, total);
         let path = parent.join(shard_name);

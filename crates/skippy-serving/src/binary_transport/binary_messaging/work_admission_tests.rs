@@ -79,7 +79,7 @@ fn denied_work_and_failed_input_return_the_lane_without_ack_or_charge() -> Resul
             1,
             false,
             None,
-            &PredictionReturnSinks::default(),
+            Some(&PredictionReturnSinks::default()),
             ownership.clone(),
             Arc::default(),
             message,
@@ -102,5 +102,89 @@ fn denied_work_and_failed_input_return_the_lane_without_ack_or_charge() -> Resul
         assert_eq!(peer.read(&mut [0])?, 0);
         drop(ownership.claim("13", u64::MAX)?);
     }
+    Ok(())
+}
+
+#[test]
+fn lane_drop_teardown_releases_unclaimed_pending_sinks_without_stop() -> Result<()> {
+    let config = StageConfig {
+        stage_index: 1,
+        layer_start: 1,
+        layer_end: 2,
+        ctx_size: 512,
+        lane_count: 1,
+        ..StageConfig::default()
+    };
+    let telemetry = Telemetry::new(None, 1, config.clone(), TelemetryLevel::Off);
+    let runtime = RuntimeState::new_modelless_with_capacity_for_test(1, config.ctx_size);
+    let scheduler = IterationScheduler::new(
+        Arc::new(Mutex::new(runtime)),
+        &config,
+        1,
+        true,
+        None,
+        telemetry.clone(),
+    )?;
+    let ownership = Arc::new(ConnectionSessionOwnership::with_capacity(1));
+    let sinks = PredictionReturnSinks::default();
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+
+    let sink_client_13 = TcpStream::connect(listener.local_addr()?)?;
+    let (sink_server_13, _) = listener.accept()?;
+    let mut open_13 = StageWireMessage::stop_with_identity(11, 13);
+    open_13.kind = WireMessageKind::PredictionReturnOpen;
+    open_13.state = StageStateHeader::new(open_13.kind);
+    sinks.insert_opened_sink(open_13, sink_server_13)?;
+
+    let sink_client_99 = TcpStream::connect(listener.local_addr()?)?;
+    let (sink_server_99, _) = listener.accept()?;
+    let mut open_99 = StageWireMessage::stop_with_identity(21, 99);
+    open_99.kind = WireMessageKind::PredictionReturnOpen;
+    open_99.state = StageStateHeader::new(open_99.kind);
+    sinks.insert_opened_sink(open_99, sink_server_99)?;
+
+    let mut message = StageWireMessage::stop_with_identity(11, 13);
+    message.kind = WireMessageKind::PrefillEmbd;
+    message.state = StageStateHeader::new(message.kind);
+    message.token_count = 1;
+    message.tokens = vec![1];
+    message.activation = vec![0];
+
+    let _peer = TcpStream::connect(listener.local_addr()?)?;
+    let (mut upstream, _) = listener.accept()?;
+    let _ = handle_binary_connection(
+        &config,
+        None,
+        None,
+        &scheduler,
+        None,
+        &telemetry,
+        &mut upstream,
+        None,
+        1,
+        0,
+        1,
+        None,
+        false,
+        WireCondition::new(0.0, None)?,
+        1,
+        false,
+        None,
+        Some(&sinks),
+        ownership,
+        Arc::default(),
+        message,
+    )
+    .expect_err("truncated activation must fail the connection before Stop");
+
+    assert!(
+        sinks.take_wait(11, 13, Duration::from_millis(1))?.is_none(),
+        "lane drop teardown must remove unclaimed pending sinks for tracked session 13"
+    );
+    assert!(
+        sinks.take_wait(21, 99, Duration::from_millis(1))?.is_some(),
+        "lane drop teardown must preserve other sessions' pending sinks"
+    );
+    drop((sink_client_13, sink_client_99));
     Ok(())
 }

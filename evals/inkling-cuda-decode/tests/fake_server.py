@@ -3,6 +3,8 @@
 Takes the serve arguments (only --bind-addr and --speculative-strategy are read). The mode comes from
 FAKE_<STRATEGY>_MODE (FAKE_DFLASH_MODE, FAKE_DISABLED_MODE), default ok:
   ok           five content deltas, a usage frame, [DONE]
+  short        two deltas and a short completion
+  single_delta all requested tokens in one delta
   error_frame  one delta, then an error event and [DONE], as a backend failure is reported
   no_done      the deltas and usage, then the stream closes without [DONE]
   no_start     exits before listening"""
@@ -37,18 +39,20 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.wfile.flush()
 
     def do_POST(self):
-        self.rfile.read(int(self.headers.get("content-length", 0)))
+        request = json.loads(self.rfile.read(int(self.headers.get("content-length", 0))))
         self.send_response(200)
         self.send_header("content-type", "text/event-stream")
         self.end_headers()
-        for i in range(1 if mode == "error_frame" else 5):
+        count = 2 if mode == "short" else request["max_tokens"]
+        deltas = {"error_frame": 1, "single_delta": 1, "short": 2}.get(mode, 5)
+        for i in range(deltas):
             self.frame({"choices": [{"delta": {"content": f"t{i} "}}]})
             time.sleep(0.01)
         if mode == "error_frame":
             self.frame({"error": {"message": "backend failed", "type": "server_error"}})
             self.frame("[DONE]")
             return
-        self.frame({"choices": [], "usage": {"completion_tokens": 5}, "timings": {"draft_n": 4, "draft_n_accepted": 3}})
+        self.frame({"choices": [], "usage": {"completion_tokens": count}, "timings": {"draft_n": 4, "draft_n_accepted": 3}})
         if mode != "no_done":
             self.frame("[DONE]")
 

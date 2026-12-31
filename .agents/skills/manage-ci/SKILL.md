@@ -55,7 +55,7 @@ contract; no downstream product's workflow topology applies here.
   Only an explicit successful unrelated route can avoid the seven Spark configurations. Matching PRs automatically run
   qualification on each head without a label. Skipped admission or matrix jobs
   cannot satisfy qualification or `PR checks`; nightly and releases stay automatic. Main pushes
-  do not start the Spark ladder. `PR checks` reads protected trigger paths and the same complete-diff inference
+  start the `pr`-profile Spark ladder only when one of the tracked PR-baseline workload-input paths changes, so PR comparisons rebaseline without waiting for the next nightly. `PR checks` reads protected trigger paths and the same complete-diff inference
   route to determine which runs it expects. Hosted offline
   automation gates Quality canary and package jobs; Quality canary gates package
   jobs whenever source checks apply. Full CI
@@ -65,7 +65,15 @@ contract; no downstream product's workflow topology applies here.
   compiler-image runners.
   Tagged releases add device smoke on those exact archives, including x64 CUDA 13.
   Windows ARM64 CPU is package-only in full CI and releases. Windows x64 CPU
-  retains archive verification. Full CI additionally requires
+  retains archive verification, and runs its CPU library for machines without
+  AVX2 on the fixture, with the usual one made unreadable. The Linux x64 CPU job
+  repeats its smoke on an emulated Sandy Bridge CPU, which first has to refuse
+  the package without the AVX fallback. The workflow verifies and extracts
+  the pinned static emulator before checking out the candidate. Ubuntu
+  24.04's QEMU 8.2 can crash at startup.
+  Only the emulated server uses a 16-token warmup microbatch and the full
+  ten-minute readiness window.
+  Full CI additionally requires
   two native Windows VM smoke jobs: CUDA 12 and 13 share one guest; ROCm has one.
   Nightly, release and llama-upgrade callers reuse them. GPU manifest rows
   require source/archive-bound inference receipts. Short PR CI skips these jobs.
@@ -298,8 +306,9 @@ contract; no downstream product's workflow topology applies here.
   honour `Retry-After`, and keep polling running jobs through outages. Only
   `failed` reports a regression. `inference-retry.yml` re-runs runs whose every
   non-passing leg is `infrastructure` (three attempts, 5/15 minute backoff,
-  skipped when superseded); the status stays `pending` meanwhile. Outages never
-  pass qualification.
+  skipped when superseded), for branch and approved fork PRs; the status stays
+  `pending` meanwhile. Outages never pass qualification. A fork run belongs to
+  the PR its admission job names, as two PRs can have the same commit.
 - Native execution waits (five minutes) for free unified memory and an idle
   GPU before loading. A host that never becomes ready, or CUDA init running
   out of memory before any model allocation, exits 75 and is `infrastructure`.

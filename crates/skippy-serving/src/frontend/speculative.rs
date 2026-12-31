@@ -11,6 +11,7 @@ use std::time::Instant;
 use crate::frontend::util::openai_backend_error;
 
 mod dflash;
+pub(super) mod draft_cache;
 mod recurrent_rollback;
 mod standalone;
 mod suffix;
@@ -69,6 +70,25 @@ pub struct NativeMtpProposalConfig {
     pub reject_cooldown_tokens: usize,
     pub suppress_cooldown_drafts: bool,
     pub suppress_cooldown_draft_limit: usize,
+}
+
+/// Context on a load error raised while attaching an MTP draft model, so a
+/// caller that can serve without the draft can load the target again.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct NativeMtpDraftAttachFailed;
+
+impl std::fmt::Display for NativeMtpDraftAttachFailed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("MTP draft model could not attach to the target")
+    }
+}
+
+impl NativeMtpDraftAttachFailed {
+    /// Whether `error` failed while attaching an MTP draft model, under any
+    /// context added later.
+    pub fn caused(error: &anyhow::Error) -> bool {
+        error.downcast_ref::<Self>().is_some()
+    }
 }
 
 /// Which N-gram draft proposer to run: llama.cpp request-local `cache`, or the
@@ -241,8 +261,8 @@ impl SpeculativeDecodeConfig {
         {
             bail!("draft acceptance threshold and split probability must be within 0.0..=1.0");
         }
-        skippy_runtime::parse_cache_type(&self.draft_cache_type_k)?;
-        skippy_runtime::parse_cache_type(&self.draft_cache_type_v)?;
+        draft_cache::parse_type(&self.draft_cache_type_k)?;
+        draft_cache::parse_type(&self.draft_cache_type_v)?;
         if self.verify_window.runahead_max_tokens > MAX_VERIFY_WINDOW_RUNAHEAD_TOKENS {
             bail!(
                 "verify window runahead_max_tokens must not exceed {MAX_VERIFY_WINDOW_RUNAHEAD_TOKENS}"

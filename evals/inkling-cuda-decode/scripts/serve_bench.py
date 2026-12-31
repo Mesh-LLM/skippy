@@ -7,10 +7,12 @@ Decode tok/s = (completion_tokens - 1) / (last - first non-empty streamed delta)
 Prints INKLING_SERVE_ROW per request and INKLING_SERVE_SUMMARY; writes each output to OUT_DIR. The summary's
 measured_start_unix_ns / measured_end_unix_ns bound the measured requests (the warmup is before them).
 A request fails the run (exit 1, INKLING_SERVE_FAILED) when the server sends an error event, the stream ends
-without [DONE], or no tokens were streamed: a failed request is never a measurement."""
+without [DONE], the token total differs from the request, or the stream has no measurable decode interval: a failed request is never a measurement."""
 import hashlib, json, os, pathlib, statistics, sys, time, urllib.request
 base, model, tag, out = sys.argv[1], sys.argv[2], sys.argv[3], pathlib.Path(sys.argv[4])
 repeats = int(sys.argv[5]) if len(sys.argv) > 5 else 3
+if repeats < 1:
+    sys.exit("REPEATS must be positive")
 out.mkdir(parents=True, exist_ok=True)
 PROMPTS = [
     ("code", "Write a self-contained Python 3 example of a bounded least-recently-used cache using OrderedDict, with typed methods and a full demonstration. Explain edge cases after the code."),
@@ -64,12 +66,14 @@ def stream(b):
                 if th: reason.append(th)
     if not done:
         raise RequestFailed("stream ended without [DONE]")
-    n = (usage or {}).get("completion_tokens") or (timings or {}).get("predicted_n") or 0
-    if not first or n < 1:
-        raise RequestFailed(f"no tokens streamed (completion_tokens={n})")
+    n = (usage or {}).get("completion_tokens", (timings or {}).get("predicted_n"))
+    if type(n) is not int or n != b["max_tokens"]:
+        raise RequestFailed(f"expected {b['max_tokens']} completion tokens, got {n}")
+    if first is None or last <= first:
+        raise RequestFailed("no measurable decode interval between streamed deltas")
     thoughts, text = "".join(reason), "".join(content)
-    return {"n": n, "ttft_s": round(first - start, 3) if first else None,
-            "decode_tps": round((n - 1) / (last - first), 2) if first and last and last > first and n > 1 else None,
+    return {"n": n, "ttft_s": round(first - start, 3),
+            "decode_tps": round((n - 1) / (last - first), 2),
             "draft_n": (timings or {}).get("draft_n"), "draft_accepted": (timings or {}).get("draft_n_accepted"),
             "sha": hashlib.sha256((thoughts + "\0" + text).encode()).hexdigest()[:16], "thoughts": thoughts, "text": text,
             "spec": {k: v for k, v in (timings or {}).items()
@@ -89,10 +93,10 @@ for rep in range(repeats):
         r.update(tag=tag, case=name, prompt=i, repeat=rep); rows.append(r)
         print("INKLING_SERVE_ROW " + json.dumps(r), flush=True)
 measured_end = time.time_ns()
-tps = [r["decode_tps"] for r in rows if r["decode_tps"]]
+tps = [r["decode_tps"] for r in rows]
 dn = sum(r["draft_n"] or 0 for r in rows); da = sum(r["draft_accepted"] or 0 for r in rows); n = sum(r["n"] for r in rows)
-print("INKLING_SERVE_SUMMARY " + json.dumps({"tag": tag, "median_tps": statistics.median(tps) if tps else None,
-      "case_medians": {c: statistics.median([r["decode_tps"] for r in rows if r["case"] == c and r["decode_tps"]] or [0]) for c, _ in PROMPTS},
+print("INKLING_SERVE_SUMMARY " + json.dumps({"tag": tag, "median_tps": statistics.median(tps),
+      "case_medians": {c: statistics.median([r["decode_tps"] for r in rows if r["case"] == c]) for c, _ in PROMPTS},
       "tokens": n, "acceptance": round(da / dn, 3) if dn else None, "accepted_per_token": round(da / n, 3) if n else None,
       "shas": [r["sha"] for r in rows], "measured_start_unix_ns": measured_start, "measured_end_unix_ns": measured_end}),
       flush=True)

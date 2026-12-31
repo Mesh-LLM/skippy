@@ -227,7 +227,7 @@ impl StreamEventSender {
             Err(TrySendError::Closed(_)) => {
                 self.emit_lane_freed("receiver_dropped", "in_flight");
                 self.mark_receiver_unreachable(context);
-                return Err(InferenceError::backend("stream receiver dropped"));
+                return Err(InferenceError::cancelled("stream receiver dropped"));
             }
         };
         let cancellation = context.cancellation_token();
@@ -245,7 +245,7 @@ impl StreamEventSender {
                     Err(_) => {
                         self.emit_lane_freed("receiver_dropped", "in_flight");
                         self.mark_receiver_unreachable(context);
-                        Err(InferenceError::backend("stream receiver dropped"))
+                        Err(InferenceError::cancelled("stream receiver dropped"))
                     }
                 },
                 () = sleep => {
@@ -570,7 +570,9 @@ impl GenerationAdmissionController {
         match claim {
             GenerationAdmissionClaim::Acquired(resources) => Ok(GenerationAdmissionPermit {
                 _runtime_lane: None,
-                _lane: self.generation_limit.wrap_permit(resources.lane),
+                _lane: self
+                    .generation_limit
+                    .wrap_permit_with_reservation(resources.lane, resources.promoted_reservation),
                 token_budget: resources.token_budget,
                 _active_work: self.generation_service_estimator.start_active(work),
                 predicted_wait_ms: Some(0.0),
@@ -596,7 +598,10 @@ impl GenerationAdmissionController {
                     .await?;
                 Ok(GenerationAdmissionPermit {
                     _runtime_lane: None,
-                    _lane: self.generation_limit.wrap_permit(resources.lane),
+                    _lane: self.generation_limit.wrap_permit_with_reservation(
+                        resources.lane,
+                        resources.promoted_reservation,
+                    ),
                     token_budget: resources.token_budget,
                     _active_work: queued_work.promote(),
                     predicted_wait_ms,
@@ -1247,7 +1252,7 @@ impl StageOpenAiBackend {
                 ids,
                 |chunk| {
                     if context.is_cancelled() {
-                        return Err(InferenceError::backend("stream receiver cancelled"));
+                        return Err(request_cancelled_error());
                     }
                     let events = if let Some(parser) = chat_stream_parser.as_mut() {
                         parser.push_delta(chunk)?

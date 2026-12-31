@@ -37,6 +37,63 @@ fn serve_rejects_an_explicit_checkpoint_before_resolving_it() {
 }
 
 #[test]
+fn receipt_rejects_residency_before_model_resolution() {
+    for residency in [
+        &["--on-demand"][..],
+        &["--residency-budget-bytes", "1073741824"][..],
+        &["--idle-evict-secs", "60"][..],
+    ] {
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_skippy"))
+            .env("HF_ENDPOINT", "http://127.0.0.1:1")
+            .args([
+                "--output",
+                "jsonl",
+                "serve",
+                "--model",
+                "owner/repo",
+                "--native-startup-receipt",
+            ])
+            .args(residency)
+            .output()
+            .unwrap();
+        let event = terminal_jsonl_error(&output);
+        let error = event["data"]["message"].as_str().unwrap();
+        assert!(error.contains("one eagerly loaded local model"), "{error}");
+    }
+}
+
+#[test]
+fn receipt_rejects_non_llama_backends_before_loading() {
+    let temp = tempfile::tempdir().unwrap();
+    let onnx = temp.path().join("mobilenetv2-12.onnx");
+    std::fs::write(&onnx, b"fixture").unwrap();
+    let whisper = temp.path().join("whisper.bin");
+    let header: [u32; 11] = [0x6767_6d6c, 51_864, 1500, 512, 8, 6, 448, 512, 8, 6, 80];
+    let bytes: Vec<_> = header.into_iter().flat_map(u32::to_le_bytes).collect();
+    std::fs::write(&whisper, bytes).unwrap();
+
+    for (path, backend) in [(onnx, "ONNX"), (whisper, "Whisper")] {
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_skippy"))
+            .args([
+                "--output",
+                "jsonl",
+                "serve",
+                "--native-startup-receipt",
+                "--model-path",
+            ])
+            .arg(path)
+            .output()
+            .unwrap();
+        let event = terminal_jsonl_error(&output);
+        let error = event["data"]["message"].as_str().unwrap();
+        assert!(
+            error.contains(&format!("unavailable for {backend} serving")),
+            "{error}"
+        );
+    }
+}
+
+#[test]
 fn effective_serving_config_is_json_without_loading_a_runtime_or_model() {
     let temp = tempfile::tempdir().unwrap();
     let config = temp.path().join("stage.json");
@@ -128,15 +185,12 @@ fn standalone_rejects_missing_runtime_before_reading_stage_config() {
     assert!(std::fs::read_dir(temp.path()).unwrap().next().is_none());
 }
 
-#[test]
-fn standalone_selection_uses_verified_bundle_and_rejects_abi_mismatch() {
-    use skippy_api::native_runtime::{NativeRuntimeOptions, local_native_runtime_plan};
-    let temp = tempfile::tempdir().unwrap();
-    let bundle = temp.path().join("runtime");
-    std::fs::create_dir_all(bundle.join("lib")).unwrap();
-    std::fs::write(bundle.join("lib/runtime.bin"), b"fixture, never executed").unwrap();
+/// A verified CPU runtime for this machine, of release `999.999.999-test`.
+fn write_cpu_runtime(dir: &std::path::Path) -> skippy_native_runtime::NativeRuntimeManifest {
+    std::fs::create_dir_all(dir.join("lib")).unwrap();
+    std::fs::write(dir.join("lib/runtime.bin"), b"fixture, never executed").unwrap();
     let profile = skippy_runtime_install::host_runtime_profile();
-    let mut manifest: skippy_native_runtime::NativeRuntimeManifest = serde_json::from_value(
+    let manifest: skippy_native_runtime::NativeRuntimeManifest = serde_json::from_value(
         serde_json::json!({"schema_version": 2, "runtime": {
             "id": "standalone-test-runtime", "release_version": "999.999.999-test",
             "skippy_abi": skippy_runtime_install::current_skippy_abi_version(),
@@ -144,7 +198,16 @@ fn standalone_selection_uses_verified_bundle_and_rejects_abi_mismatch() {
             "backend": {"kind": "cpu"}, "libraries": ["lib/runtime.bin"]
         }})
     ).unwrap();
-    manifest.write_to_dir(&bundle).unwrap();
+    manifest.write_to_dir(dir).unwrap();
+    manifest
+}
+
+#[test]
+fn standalone_selection_uses_verified_bundle_and_rejects_abi_mismatch() {
+    use skippy_api::native_runtime::{NativeRuntimeOptions, local_native_runtime_plan};
+    let temp = tempfile::tempdir().unwrap();
+    let bundle = temp.path().join("runtime");
+    let mut manifest = write_cpu_runtime(&bundle);
     let args = NativeRuntimeOptions {
         bundle_dirs: vec![bundle.clone()],
         cache_dir: Some(temp.path().join("empty-cache")),
@@ -222,6 +285,16 @@ fn jsonl_error_is_terminal_versioned_event() {
         .args(["--output", "jsonl", "serve"])
         .output()
         .unwrap();
+    let event = terminal_jsonl_error(&output);
+    assert!(
+        event["data"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("provide --model")
+    );
+}
+
+fn terminal_jsonl_error(output: &std::process::Output) -> serde_json::Value {
     assert!(!output.status.success());
     assert!(output.stderr.is_empty());
     let lines = output
@@ -234,12 +307,7 @@ fn jsonl_error_is_terminal_versioned_event() {
     assert_eq!(event["schema_version"], 1);
     assert_eq!(event["sequence"], lines.len());
     assert_eq!(event["type"], "error");
-    assert!(
-        event["data"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("provide --model")
-    );
+    event
 }
 
 #[test]
@@ -344,6 +412,41 @@ fn runtime_uses_shared_mesh_cache_override_without_loading_native_code() {
         dir.path().join("empty").to_string_lossy().as_ref()
     );
     assert!(std::fs::read_dir(dir.path()).unwrap().next().is_none());
+}
+
+#[test]
+fn doctor_names_a_gpu_that_the_selected_runtime_leaves_unused() {
+    let temp = tempfile::tempdir().unwrap();
+    let release = "999.999.999-test";
+    write_cpu_runtime(&temp.path().join(release).join("standalone-test-runtime"));
+    let doctor = |options: &[&str]| {
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_skippy"))
+            .env_remove("SKIPPY_NATIVE_RUNTIME_BUNDLE_DIR")
+            // Declares an AMD GPU, so the test does not depend on the machine.
+            .env("SKIPPY_ROCM_GPU_ARCHES", "gfx1100")
+            .args(["--runtime-release", release, "--runtime-cache"])
+            .arg(temp.path())
+            .args(options)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{:?}", output);
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let report = |options: &[&str]| -> serde_json::Value {
+        let report: serde_json::Value = serde_json::from_str(&doctor(options)).unwrap();
+        assert_eq!(report["native_runtime"]["id"], "standalone-test-runtime");
+        report
+    };
+
+    let warned = report(&["doctor"]);
+    let warning = warned["unused_gpu"].as_str().unwrap();
+    assert!(warning.contains("rocm"), "{warning}");
+    let human = doctor(&["--output", "human", "doctor"]);
+    assert!(human.contains("using the cpu runtime instead"), "{human}");
+
+    // Choosing the CPU runtime is not a mistake to point out.
+    let chosen = report(&["--runtime-selection", "cpu", "doctor"]);
+    assert!(chosen["unused_gpu"].is_null(), "{chosen}");
 }
 
 #[test]

@@ -342,11 +342,16 @@ if (( ${#PATCHES[@]} > 0 )); then
     # `git am --no-verify` was added after the Git shipped by Debian Bookworm.
     # Disable hooks through configuration instead so container and local Git
     # versions produce the same non-interactive patch application.
-    git -c core.hooksPath=/dev/null -C "$LLAMA_WORKDIR" am \
-      --3way \
-      --committer-date-is-author-date \
-      --no-gpg-sign \
-      "${PATCHES[@]}"
+    # Batches keep each command line under Windows' 32,767-character limit:
+    # the whole queue as absolute paths is already close to it.
+    batch_size=32
+    for ((start = 0; start < ${#PATCHES[@]}; start += batch_size)); do
+      git -c core.hooksPath=/dev/null -C "$LLAMA_WORKDIR" am \
+        --3way \
+        --committer-date-is-author-date \
+        --no-gpg-sign \
+        "${PATCHES[@]:start:batch_size}"
+    done
   )
 fi
 

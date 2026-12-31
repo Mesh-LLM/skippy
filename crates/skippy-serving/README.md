@@ -30,6 +30,38 @@ library's ABI as well. This entry point uses local bundles/cache only; acquisiti
 is explicit. Static native test builds retain their existing linked-runtime path.
 This adds native startup, not model-reference resolution or clean-install proof.
 
+## Shared speculative execution
+
+- **Shared target verification:** On complete Dense causal targets (ABI
+  `0.2.2`), `IterationScheduler` batches equal-width verification windows from
+  independent sessions while keeping each lane's sampler, checkpoint, and
+  rejection boundary isolated. The gather wait is capped at 300 microseconds
+  of idle time (`DirectRole::Speculating` counts only actively speculating
+  sessions), cancelled and stale operations are pruned before batching, and a
+  singleton head is skipped at most once for a later multi-lane matching-width
+  batch without breaking per-session FIFO or starving the head. On Dense
+  models, verification folds `retire_verify_checkpoint` / `trim_session` into
+  the same runtime lock acquire, falling back to `execute_lane_runtime_timed`
+  only on early stop or recurrent/hybrid models. `stage.shared_verification`
+  telemetry is emitted only on successful shared forwards. Sharing is on by
+  default; set `SKIPPY_SHARED_VERIFY=0` to disable it.
+- **Generic shared drafts:** `RuntimeDraftRequest` and
+  `RuntimeState::{propose_draft_batch, propose_draft_batch_with}` (re-exported
+  alongside `skippy_runtime`'s `DraftKind`, `DraftProposal`, `DraftProposer`,
+  and `AttachedDFlashProposer`) decouple `IterationScheduler`'s shared draft
+  queue from DFlash. Batches separate incompatible `DraftKind`s while keeping
+  per-session FIFO, charge each participating lane its equal share of batch
+  compute, emit `stage.shared_draft` with `skippy.draft.kind`, and advance
+  pending prefix capture after speculative turns. Sharing is on by default;
+  set `SKIPPY_SHARED_DRAFT=0` to disable it. ANE Core ML drafting runs outside
+  `Mutex<RuntimeState>` via `AneProposalJob`.
+- **Adaptive block sizing:** `StageOpenAiBackend` owns an
+  `Arc<Mutex<SpeculativeBlockPolicy>>` (replacing the former process-global
+  registry). With shared drafting enabled, adaptive sizing learns per-load
+  service compute shares excluding queue wait, and aligns concurrent cohort
+  widths for eight observed windows per lane when shared verification is also
+  enabled.
+
 ## Architecture Role
 
 Each embedded server or server process owns one contiguous layer range. Host
@@ -220,9 +252,19 @@ deadline handling.
   session-pool counts before/after execution so concurrent-depth runs can
   separate useful compute, model-lock wait, and non-runtime overhead.
 - Stage configs accept `cache_type_k` and `cache_type_v`, defaulting to `f16`.
-  Skippy carries runtime-supported cache types such as `f16` and `q8_0`; the
-  experimental TCQ/TurboQuant cache lane is documented as benchmark evidence
-  but is not built into this tree.
+  CUDA, Metal, and ROCm runtimes with Turbo4 support accept `q8_0` keys and
+  `turbo4` values for compatible models with 128-wide attention heads. This
+  opt-in combination requires GPU layer placement, KV offload, and dense Flash
+  Attention. It excludes KV row lists and tensor splitting. ROCm requires an
+  RDNA GPU with wave32 support.
+- The `kv_cache.codec` stage setting selects what the durable prefix cache (L3)
+  stores for an eligible KV page. `native`, the default, stores the exact page.
+  `cachegen` and `turboquant` store a smaller lossy archive, so an L3 hit restores
+  an approximation and each codec has its own exact-state identity. CacheGen is
+  encoded and decoded on the device and needs Metal; TurboQuant stores Q8_0 keys
+  and 4-bit rotated values and is encoded and decoded on the host for `f16` or
+  `f32` pages. A page the codec does not accept is stored exactly. See
+  [the TurboQuant L3 measurement](../../docs/TURBOQUANT_L3_CODEC.md).
 - Embedded stage-0 OpenAI serving preconnects a persistent downstream lane pool
   sized to `--generation-concurrency`. Each request leases one live
   stage0-to-stage1 stream for its full prefill/decode/stop sequence, then

@@ -1,0 +1,130 @@
+From: Skippy CI <ci@skippy.local>
+Subject: [PATCH] perf(cuda): group long Turbo4 heads by KV partition
+
+Launch query heads for the same KV partition together on GB10 so grouped
+attention can reuse packed rows in L2. Preserve the logical partition indices
+for the existing max and sum reductions.
+
+diff --git a/ggml/src/ggml-cuda/fattn-common.cuh b/ggml/src/ggml-cuda/fattn-common.cuh
+index 3e1da91c266da250916b462c4ed97520c9954e1f..fc72be66b5284cc5f76cd5f7c1b7663ba3c88d5b 100644
+--- a/ggml/src/ggml-cuda/fattn-common.cuh
++++ b/ggml/src/ggml-cuda/fattn-common.cuh
+@@ -1333,7 +1333,7 @@ static __global__ void flash_attn_combine_results(
+     dst[tid] = fattn_normalize(VKQ_numerator, VKQ_denominator);
+ }
+ 
+-template <int DV, int ncols1, int ncols2, typename T_K_stride, typename T_V_stride>
++template <int DV, int ncols1, int ncols2, typename T_K_stride, typename T_V_stride, bool partition_last = false>
+ void launch_fattn(
+     ggml_backend_cuda_context & ctx, ggml_tensor * dst, fattn_kernel_t fattn_kernel,
+     const int nwarps, const size_t nbytes_shared,
+@@ -1629,7 +1629,8 @@ void launch_fattn(
+ 
+     GGML_ASSERT(block_dim.x % warp_size == 0);
+ 
+-    ggml_cuda_kernel_launch_params launch_params = ggml_cuda_kernel_launch_params(blocks_num, block_dim, nbytes_shared, main_stream);
++    const dim3 launch_blocks = partition_last ? dim3(blocks_num.x, blocks_num.z, blocks_num.y) : blocks_num;
++    ggml_cuda_kernel_launch_params launch_params = ggml_cuda_kernel_launch_params(launch_blocks, block_dim, nbytes_shared, main_stream);
+     ggml_cuda_kernel_launch(fattn_kernel, launch_params,
+         (const float2 *) Q->data,
+         (const char *) K_data,
+diff --git a/ggml/src/ggml-cuda/fattn-vec.cuh b/ggml/src/ggml-cuda/fattn-vec.cuh
+index bbe6901ee8db3fb3597d98799f22cd6e54463393..4497fb956e6794f6dd20de344a410c3bd3b65e1f 100644
+--- a/ggml/src/ggml-cuda/fattn-vec.cuh
++++ b/ggml/src/ggml-cuda/fattn-vec.cuh
+@@ -16,7 +16,8 @@ static constexpr __device__ int ggml_cuda_fattn_vec_get_nthreads_device() {
+ #pragma clang diagnostic push
+ #pragma clang diagnostic ignored "-Wpass-failed"
+ #endif // __clang__
+-template<int D, int ncols, ggml_type type_K, ggml_type type_V, bool use_logit_softcap, bool indexed_bias, bool use_kv_rows> // D == head size
++template<int D, int ncols, ggml_type type_K, ggml_type type_V, bool use_logit_softcap, bool indexed_bias, bool use_kv_rows,
++         bool partition_last = false> // D == head size
+ __launch_bounds__(ggml_cuda_fattn_vec_get_nthreads_device(), 1)
+ static __global__ void flash_attn_ext_vec(
+         const float2 * Q_ptr,
+@@ -105,8 +106,11 @@ static __global__ void flash_attn_ext_vec(
+ 
+     const int ic0 = blockIdx.x * ncols; // Index of the Q/QKV column to work on.
+ 
+-    const int sequence = blockIdx.z / ne02;
+-    const int head = blockIdx.z - sequence*ne02;
++    const int head_block = partition_last ? blockIdx.y : blockIdx.z;
++    const int partition = partition_last ? blockIdx.z : blockIdx.y;
++    const int partitions = partition_last ? gridDim.z : gridDim.y;
++    const int sequence = head_block / ne02;
++    const int head = head_block - sequence*ne02;
+     const fattn_indexed_bias head_bias = indexed_bias ? bias.for_head(int64_t(sequence)*ne01.z, head) : bias;
+     const int gqa_ratio = ne02 / ne12; // With grouped query attention there are > 1 Q matrices per K, V matrix.
+     Q += s03*sequence + s02* head              + s01*ic0;
+@@ -274,13 +278,13 @@ static __global__ void flash_attn_ext_vec(
+     const int k_VKQ_max = KV_max ? KV_max[sequence*gridDim.x + blockIdx.x] : ne11;
+     const int32_t * rows = use_kv_rows ? KV_rows_ptr + int64_t(sequence)*ne11 : nullptr;
+     if constexpr (!use_kv_rows) {
+-        K += blockIdx.y*nthreads * s11;
+-        V += blockIdx.y*nthreads * s21;
++        K += partition*nthreads * s11;
++        V += partition*nthreads * s21;
+     }
+-    maskh += blockIdx.y*nthreads;
+-    for (int k_VKQ_0 = blockIdx.y*nthreads; k_VKQ_0 < k_VKQ_max; k_VKQ_0 += gridDim.y*nthreads,
++    maskh += partition*nthreads;
++    for (int k_VKQ_0 = partition*nthreads; k_VKQ_0 < k_VKQ_max; k_VKQ_0 += partitions*nthreads,
+              // Increment pointers after each loop:
+-             K += use_kv_rows ? 0 : gridDim.y*nthreads*s11, V += use_kv_rows ? 0 : gridDim.y*nthreads*s21, maskh += gridDim.y*nthreads) {
++             K += use_kv_rows ? 0 : partitions*nthreads*s11, V += use_kv_rows ? 0 : partitions*nthreads*s21, maskh += partitions*nthreads) {
+ 
+         // Calculate KQ tile and keep track of new maximum KQ values:
+         float KQ_reg[ncols]; // KQ in registers.
+@@ -415,7 +419,7 @@ static __global__ void flash_attn_ext_vec(
+         ggml_cuda_syncwarp(); // Needed for KQ synchronization.
+     }
+ 
+-    if (sinks && blockIdx.y == 0) {
++    if (sinks && partition == 0) {
+         const float sink = sinks[head];
+ 
+ #pragma unroll
+@@ -534,10 +538,10 @@ static __global__ void flash_attn_ext_vec(
+                         dst_val += float(KQ[w*V_cols_per_iter*D + v*D + i0 + tid]);
+                     }
+                 }
+-                if (gridDim.y == 1) {
++                if (partitions == 1) {
+                     dst_val = fattn_normalize(dst_val, KQ_sum[j_VKQ]);
+                 }
+-                dst[(((sequence*int(ne01.z) + ic0 + j_VKQ)*ne02 + head)*gridDim.y + blockIdx.y)*D + i0 + tid] = dst_val;
++                dst[(((sequence*int(ne01.z) + ic0 + j_VKQ)*ne02 + head)*partitions + partition)*D + i0 + tid] = dst_val;
+             }
+         }
+ 
+@@ -547,8 +551,8 @@ static __global__ void flash_attn_ext_vec(
+ 
+     }
+ 
+-    if (gridDim.y != 1 && tid < ncols && (ncols == 1 || ic0 + tid < int(ne01.z))) {
+-        dst_meta[((sequence*int(ne01.z) + ic0 + tid)*ne02 + head)*gridDim.y + blockIdx.y] = make_float2(KQ_max[tid], KQ_sum[tid]);
++    if (partitions != 1 && tid < ncols && (ncols == 1 || ic0 + tid < int(ne01.z))) {
++        dst_meta[((sequence*int(ne01.z) + ic0 + tid)*ne02 + head)*partitions + partition] = make_float2(KQ_max[tid], KQ_sum[tid]);
+     }
+ #else
+     GGML_UNUSED_VARS(Q_ptr, K_ptr, V_ptr, mask_ptr, sinks_ptr, KV_max_ptr, KV_rows_ptr, dst_ptr, dst_meta_ptr, scale,
+@@ -583,6 +587,19 @@ void ggml_cuda_flash_attn_ext_vec_case_impl(ggml_backend_cuda_context & ctx, ggm
+     const bool need_f16_K = type_K == GGML_TYPE_F16;
+     const bool need_f16_V = type_V == GGML_TYPE_F16;
+     constexpr size_t nbytes_shared = 0;
++    if constexpr (D == 128 && cols_per_block == 1 && type_K == GGML_TYPE_Q8_0 &&
++                  type_V == GGML_TYPE_TURBO4_0 && !use_logit_softcap) {
++        const ggml_tensor * Q = dst->src[0];
++        const ggml_tensor * K = dst->src[1];
++        if (cc == GGML_CUDA_CC_GB10 && Q->ne[3] == 1 && Q->ne[2] > K->ne[2] && K->ne[1] >= 262144 &&
++                !dst->src[5] && !ggml_flash_attn_ext_has_indexed_bias(dst)) {
++            // Adjacent blocks for a KV partition can reuse the same packed rows across Q heads.
++            fattn_kernel = flash_attn_ext_vec<D, cols_per_block, type_K, type_V, false, false, false, true>;
++            launch_fattn<D, cols_per_block, 1, char, char, true>(
++                ctx, dst, fattn_kernel, nwarps, nbytes_shared, D, false, false, false, false);
++            return;
++        }
++    }
+     launch_fattn<D, cols_per_block, 1, char, char>(ctx, dst, fattn_kernel, nwarps, nbytes_shared, D, need_f16_K, need_f16_V, false, false);
+ }
+ 

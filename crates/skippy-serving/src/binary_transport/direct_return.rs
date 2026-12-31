@@ -1,88 +1,259 @@
 use std::{
-    collections::HashMap,
-    io::{self, Read},
-    net::{IpAddr, Shutdown, SocketAddr, TcpListener, TcpStream},
+    collections::{BTreeMap, HashMap},
+    io,
+    net::{IpAddr, SocketAddr, TcpListener, TcpStream},
+    num::NonZeroUsize,
     sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
+        Arc, Mutex, PoisonError, Weak,
+        atomic::{AtomicUsize, Ordering},
         mpsc,
         mpsc::RecvTimeoutError,
     },
     thread::{self, JoinHandle},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use anyhow::{Context, Result, anyhow, bail};
 use skippy_protocol::{
     StageConfig, StageTopology,
     binary::{
+        MAX_STAGE_PREDICTED_TOKENS, READY_MAGIC, STAGE_REPLY_STATS_WIRE_BYTES,
         STAGE_WIRE_FIXED_HEADER_BYTES, StageReply, StageStateHeader, StageWireMessage,
-        WireMessageKind, WireReplyKind, read_stage_message, recv_ready, recv_reply, send_ready,
+        WireMessageKind, WireReplyKind, read_stage_message, recv_ready, recv_reply,
         send_reply_message, write_stage_message,
     },
+};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::{TcpListener as TokioTcpListener, TcpStream as TokioTcpStream},
+    sync::mpsc as tokio_mpsc,
+    task::JoinSet,
 };
 
 use super::socket::{connect_downstream_socket, downstream_source_ip, resolve_downstream_endpoint};
 use super::stage_execution::{
-    consume_optional_client_ready_hello, send_client_ready_hello_if_enabled,
+    CLIENT_READY_HELLO_OPT_IN_PEEK, client_ready_hello_enabled, send_client_ready_hello_if_enabled,
 };
+use super::{ShutdownWatch, StickyCancel};
 
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum UpstreamReturnTarget {
+    DirectToFinal,
+    ReverseOnly,
+}
+
+impl UpstreamReturnTarget {
+    #[must_use]
+    pub(crate) fn resolve(config: &StageConfig, topology: Option<&StageTopology>) -> Self {
+        let Some(downstream) = config.downstream.as_ref() else {
+            return Self::ReverseOnly;
+        };
+        let Some(topology) = topology else {
+            return Self::DirectToFinal;
+        };
+        let max_stage_index = topology.stages.iter().map(|stage| stage.stage_index).max();
+        if max_stage_index.is_some_and(|max| downstream.stage_index < max) {
+            Self::ReverseOnly
+        } else {
+            Self::DirectToFinal
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub(crate) struct PredictionReturnKey {
     request_id: u64,
     session_id: u64,
 }
 
 impl PredictionReturnKey {
+    #[must_use]
     pub(crate) fn new(request_id: u64, session_id: u64) -> Self {
         Self {
             request_id,
             session_id,
         }
     }
+
+    #[must_use]
+    pub(crate) fn session_id(self) -> u64 {
+        self.session_id
+    }
+}
+
+type ReturnSender = mpsc::Sender<Result<StageReply, String>>;
+
+struct WaiterSlot {
+    sender: ReturnSender,
+    cancel: StickyCancel,
+}
+
+struct AttachedStreamRequest {
+    stream: TcpStream,
+    sender: ReturnSender,
+    waiter_cancel: ShutdownWatch,
+    guard_cancel: ShutdownWatch,
+    done: ReaderCompletion,
+}
+
+struct ReaderCompletion(Option<mpsc::Sender<()>>);
+
+impl Drop for ReaderCompletion {
+    fn drop(&mut self) {
+        if let Some(tx) = self.0.take() {
+            let _ = tx.send(());
+        }
+    }
+}
+
+struct ReturnReaderGuard {
+    cancel: StickyCancel,
+    done_rx: mpsc::Receiver<()>,
+}
+
+impl Drop for ReturnReaderGuard {
+    fn drop(&mut self) {
+        self.cancel.cancel();
+        let _ = self.done_rx.recv();
+    }
+}
+
+enum HubReactorState {
+    Idle,
+    External(tokio_mpsc::UnboundedSender<AttachedStreamRequest>),
+    Owned {
+        attach_tx: tokio_mpsc::UnboundedSender<AttachedStreamRequest>,
+        thread: JoinHandle<()>,
+    },
+    Closed,
 }
 
 pub struct PredictionReturnHub {
-    waiters: Mutex<HashMap<PredictionReturnKey, mpsc::Sender<Result<StageReply, String>>>>,
-    /// Handles to the return streams being read for each waiter, so that
-    /// ending the waiter can close them. Without this, a peer that stops
-    /// replying keeps its connection, and its listener slot, forever.
-    streams: Mutex<HashMap<PredictionReturnKey, Vec<(u64, TcpStream)>>>,
-    next_stream_id: AtomicU64,
+    waiters: Mutex<HashMap<PredictionReturnKey, WaiterSlot>>,
+    shutdown: StickyCancel,
+    reactor: Mutex<HubReactorState>,
 }
 
 // Return sinks normally wait only until the matching generation reaches the
 // final stage. Bound unmatched opens so they cannot retain sockets indefinitely
 // without limit; a rejected preferred sink uses the existing reverse fallback.
 const MAX_PENDING_PREDICTION_RETURN_SINKS: usize = 64;
-// Each accepted return connection holds a thread. A peer must identify its
-// request promptly, and the listener serves a bounded number of connections,
-// so idle or unidentified connections cannot exhaust threads.
 const PREDICTION_RETURN_OPEN_TIMEOUT: Duration = Duration::from_secs(5);
+const ACCEPT_ERROR_BACKOFF: Duration = Duration::from_millis(50);
 const MAX_PREDICTION_RETURN_CONNECTIONS: usize = 1024;
-// How often a reader idle between replies checks that its waiter still exists.
-// `unregister` also shuts the stream down, which wakes the read at once on
-// Unix; on Windows a shutdown does not wake a read blocked on another handle
-// to the socket, so this check is what releases a stalled peer there.
-const PREDICTION_RETURN_WAITER_POLL: Duration = Duration::from_millis(250);
+const REPLY_FIXED_HEADER_BYTES: usize = 12;
+const REPLY_DRAFT_FOLLOWS_BIT: i32 = 1 << 8;
+const MAX_REPLY_READOUT_SCORES: usize = 256;
+
+#[must_use]
+fn is_peer_disconnect(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::ConnectionReset
+            | io::ErrorKind::BrokenPipe
+            | io::ErrorKind::NotConnected
+            | io::ErrorKind::ConnectionAborted
+            | io::ErrorKind::UnexpectedEof
+    )
+}
+
+struct PendingReturnSink(TcpStream);
+
+impl PendingReturnSink {
+    #[must_use]
+    fn new(stream: TcpStream) -> Self {
+        Self(stream)
+    }
+
+    #[must_use]
+    fn into_stream(self) -> TcpStream {
+        self.0
+    }
+
+    #[must_use]
+    fn is_peer_alive(&self) -> bool {
+        if self.0.set_nonblocking(true).is_err() {
+            return false;
+        }
+        let mut byte = [0_u8; 1];
+        let alive = loop {
+            match self.0.peek(&mut byte) {
+                Ok(0) => break false,
+                Ok(_) => break true,
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => break true,
+                Err(error) if is_peer_disconnect(&error) => break false,
+                Err(_) => break false,
+            }
+        };
+        let _ = self.0.set_nonblocking(false);
+        alive
+    }
+}
 
 #[derive(Default)]
 pub(crate) struct PredictionReturnSinks {
-    streams: Mutex<HashMap<PredictionReturnKey, TcpStream>>,
+    streams: Mutex<HashMap<PredictionReturnKey, PendingReturnSink>>,
+}
+
+pub(crate) struct SessionReturnChannels<'a> {
+    claimed: BTreeMap<PredictionReturnKey, TcpStream>,
+    pending_sinks: Option<&'a PredictionReturnSinks>,
+}
+
+impl<'a> SessionReturnChannels<'a> {
+    #[must_use]
+    pub(crate) fn new(pending_sinks: Option<&'a PredictionReturnSinks>) -> Self {
+        Self {
+            claimed: BTreeMap::new(),
+            pending_sinks,
+        }
+    }
+
+    #[must_use]
+    pub(crate) fn contains(&self, key: PredictionReturnKey) -> bool {
+        self.claimed.contains_key(&key)
+    }
+
+    #[must_use]
+    pub(crate) fn get_mut(&mut self, key: PredictionReturnKey) -> Option<&mut TcpStream> {
+        self.claimed.get_mut(&key)
+    }
+
+    pub(crate) fn insert(&mut self, key: PredictionReturnKey, stream: TcpStream) {
+        self.claimed.insert(key, stream);
+    }
+
+    #[must_use]
+    pub(crate) fn pending_sinks(&self) -> Option<&'a PredictionReturnSinks> {
+        self.pending_sinks
+    }
+
+    pub(crate) fn release_session(&mut self, session_id: u64) {
+        self.claimed.retain(|key, _| key.session_id() != session_id);
+        if let Some(pending_sinks) = self.pending_sinks {
+            pending_sinks.remove_session(session_id);
+        }
+    }
 }
 
 impl Default for PredictionReturnHub {
     fn default() -> Self {
         Self {
             waiters: Mutex::new(HashMap::new()),
-            streams: Mutex::new(HashMap::new()),
-            next_stream_id: AtomicU64::new(0),
+            shutdown: StickyCancel::new(),
+            reactor: Mutex::new(HubReactorState::Idle),
         }
     }
 }
 
+impl Drop for PredictionReturnHub {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
 pub struct PredictionReturnListener {
-    shutdown: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
     hub: Arc<PredictionReturnHub>,
 }
@@ -98,58 +269,240 @@ impl PredictionReturnListener {
         listener
             .set_nonblocking(true)
             .context("set direct prediction return listener nonblocking")?;
-        let shutdown = Arc::new(AtomicBool::new(false));
-        let thread_shutdown = shutdown.clone();
         let hub = Arc::new(PredictionReturnHub::default());
-        let thread_hub = hub.clone();
-        let active_connections = Arc::new(AtomicUsize::new(0));
-        let thread = thread::spawn(move || {
-            while !thread_shutdown.load(Ordering::SeqCst) {
-                match listener.accept() {
-                    Ok((stream, _)) => {
-                        let Some(slot) =
-                            ConnectionSlot::claim(&active_connections, connection_limit)
-                        else {
-                            // Dropping the stream closes the connection.
-                            continue;
-                        };
-                        if let Err(error) = stream.set_nonblocking(false) {
-                            tracing::warn!(
-                                "direct prediction return connection failed: set blocking: {error}"
-                            );
-                            continue;
-                        }
-                        let hub = thread_hub.clone();
-                        thread::spawn(move || {
-                            let _slot = slot;
-                            if let Err(error) = handle_prediction_return_connection(hub, stream) {
-                                tracing::warn!(
-                                    "direct prediction return connection failed: {error:#}"
-                                );
-                            }
-                        });
-                    }
-                    Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                        thread::sleep(Duration::from_millis(50));
-                    }
-                    Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-                    Err(error) => {
-                        tracing::warn!("direct prediction return listener failed: {error}");
-                        break;
-                    }
-                }
-            }
-        });
+        let (attach_tx, attach_rx) = tokio_mpsc::unbounded_channel();
+        {
+            let mut reactor = hub.reactor.lock().unwrap_or_else(PoisonError::into_inner);
+            *reactor = HubReactorState::External(attach_tx);
+        }
+        let thread = spawn_reactor_thread(
+            Some((listener, connection_limit)),
+            Arc::downgrade(&hub),
+            hub.subscribe_shutdown(),
+            attach_rx,
+        )?;
         Ok(Self {
-            shutdown,
             thread: Some(thread),
             hub,
         })
     }
 
+    #[must_use]
     pub fn hub(&self) -> Arc<PredictionReturnHub> {
         self.hub.clone()
     }
+}
+
+fn spawn_reactor_thread(
+    listener: Option<(TcpListener, usize)>,
+    hub: Weak<PredictionReturnHub>,
+    shutdown: ShutdownWatch,
+    attach_rx: tokio_mpsc::UnboundedReceiver<AttachedStreamRequest>,
+) -> Result<JoinHandle<()>> {
+    let (ready_tx, ready_rx) = mpsc::channel::<Result<()>>();
+    let thread = thread::Builder::new()
+        .name("prediction-return-reactor".to_string())
+        .spawn(move || {
+            let runtime = match tokio::runtime::Builder::new_current_thread()
+                .enable_io()
+                .enable_time()
+                .build()
+                .context("build direct prediction return Tokio runtime")
+            {
+                Ok(runtime) => runtime,
+                Err(error) => {
+                    let _ = ready_tx.send(Err(error));
+                    return;
+                }
+            };
+            runtime.block_on(async move {
+                let bound = match listener {
+                    Some((std_listener, limit)) => match TokioTcpListener::from_std(std_listener)
+                        .context("adopt direct prediction return listener into Tokio")
+                    {
+                        Ok(tokio_listener) => Some((tokio_listener, limit)),
+                        Err(error) => {
+                            let _ = ready_tx.send(Err(error));
+                            return;
+                        }
+                    },
+                    None => None,
+                };
+                let _ = ready_tx.send(Ok(()));
+                run_reactor_loop(bound, hub, shutdown, attach_rx).await;
+            });
+        })
+        .context("spawn direct prediction return reactor thread")?;
+    match ready_rx.recv() {
+        Ok(Ok(())) => Ok(thread),
+        Ok(Err(error)) => {
+            let _ = thread.join();
+            Err(error)
+        }
+        Err(_) => {
+            let _ = thread.join();
+            bail!("direct prediction return reactor exited during startup")
+        }
+    }
+}
+
+async fn accept_next(listener: Option<&TokioTcpListener>) -> io::Result<TokioTcpStream> {
+    match listener {
+        Some(listener) => listener.accept().await.map(|(stream, _)| stream),
+        None => std::future::pending().await,
+    }
+}
+
+async fn run_reactor_loop(
+    bound: Option<(TokioTcpListener, usize)>,
+    hub: Weak<PredictionReturnHub>,
+    mut shutdown: ShutdownWatch,
+    mut attach_rx: tokio_mpsc::UnboundedReceiver<AttachedStreamRequest>,
+) {
+    let (listener, connection_limit) = match bound {
+        Some((listener, limit)) => (Some(listener), limit),
+        None => (None, 0),
+    };
+    let active_connections = Arc::new(AtomicUsize::new(0));
+    let mut tasks = JoinSet::new();
+
+    loop {
+        tokio::select! {
+            biased;
+            () = shutdown.wait() => break,
+            Some(_) = tasks.join_next(), if !tasks.is_empty() => {}
+            Some(attached) = attach_rx.recv() => {
+                spawn_attached_stream(&mut tasks, attached, shutdown.clone());
+            }
+            accepted = accept_next(listener.as_ref()), if listener.is_some() => {
+                if matches!(
+                    handle_accept_result(
+                        accepted,
+                        &mut tasks,
+                        &active_connections,
+                        connection_limit,
+                        &hub,
+                        &mut shutdown,
+                    )
+                    .await,
+                    StreamControl::Stop
+                ) {
+                    break;
+                }
+            }
+        }
+    }
+
+    drop(attach_rx);
+    tasks.shutdown().await;
+}
+
+async fn handle_accept_result(
+    accepted: io::Result<TokioTcpStream>,
+    tasks: &mut JoinSet<()>,
+    active_connections: &Arc<AtomicUsize>,
+    connection_limit: usize,
+    hub: &Weak<PredictionReturnHub>,
+    shutdown: &mut ShutdownWatch,
+) -> StreamControl {
+    match accepted {
+        Ok(stream) => {
+            spawn_accepted_connection(
+                tasks,
+                stream,
+                active_connections,
+                connection_limit,
+                hub,
+                shutdown,
+            );
+            StreamControl::Continue
+        }
+        Err(error) if error.kind() == io::ErrorKind::Interrupted => StreamControl::Continue,
+        Err(error) => {
+            tracing::warn!("direct prediction return listener accept failed: {error}");
+            wait_accept_error_backoff(shutdown).await
+        }
+    }
+}
+
+fn spawn_accepted_connection(
+    tasks: &mut JoinSet<()>,
+    stream: TokioTcpStream,
+    active_connections: &Arc<AtomicUsize>,
+    connection_limit: usize,
+    hub: &Weak<PredictionReturnHub>,
+    shutdown: &ShutdownWatch,
+) {
+    let Some(slot) = ConnectionSlot::claim(active_connections, connection_limit) else {
+        return;
+    };
+    let _ = stream.set_nodelay(true);
+    let hub = hub.clone();
+    let task_shutdown = shutdown.clone();
+    tasks.spawn(async move {
+        let _slot = slot;
+        if let Err(error) = handle_prediction_return_connection_async(
+            hub,
+            task_shutdown,
+            stream,
+            PREDICTION_RETURN_OPEN_TIMEOUT,
+        )
+        .await
+        {
+            tracing::warn!("direct prediction return connection failed: {error:#}");
+        }
+    });
+}
+
+async fn wait_accept_error_backoff(shutdown: &mut ShutdownWatch) -> StreamControl {
+    tokio::select! {
+        biased;
+        () = shutdown.wait() => StreamControl::Stop,
+        () = tokio::time::sleep(ACCEPT_ERROR_BACKOFF) => StreamControl::Continue,
+    }
+}
+
+fn spawn_attached_stream(
+    tasks: &mut JoinSet<()>,
+    attached: AttachedStreamRequest,
+    hub_shutdown: ShutdownWatch,
+) {
+    if attached.guard_cancel.is_requested()
+        || attached.waiter_cancel.is_requested()
+        || hub_shutdown.is_requested()
+    {
+        return;
+    }
+    let AttachedStreamRequest {
+        stream,
+        sender,
+        waiter_cancel,
+        guard_cancel,
+        done,
+    } = attached;
+    if let Err(error) = stream.set_nonblocking(true) {
+        tracing::warn!("direct prediction return reader failed: set nonblocking: {error}");
+        return;
+    }
+    let _ = stream.set_nodelay(true);
+    let stream = match TokioTcpStream::from_std(stream) {
+        Ok(stream) => stream,
+        Err(error) => {
+            tracing::warn!("direct prediction return reader failed: adopt Tokio stream: {error}");
+            return;
+        }
+    };
+    tasks.spawn(async move {
+        let _done = done;
+        let mut cancel = CancelSet {
+            hub_shutdown,
+            waiter_cancel,
+            guard_cancel: Some(guard_cancel),
+        };
+        if let Err(error) = serve_speculative_return_stream(stream, &sender, &mut cancel).await {
+            tracing::warn!("direct prediction return reader failed: {error:#}");
+        }
+    });
 }
 
 /// One of the listener's connection slots, released when dropped.
@@ -174,71 +527,96 @@ impl Drop for ConnectionSlot {
 
 impl Drop for PredictionReturnListener {
     fn drop(&mut self) {
-        self.shutdown.store(true, Ordering::SeqCst);
+        self.hub.shutdown();
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
     }
 }
 
-fn handle_prediction_return_connection(
-    hub: Arc<PredictionReturnHub>,
-    stream: TcpStream,
-) -> Result<()> {
-    handle_prediction_return_connection_within(hub, stream, PREDICTION_RETURN_OPEN_TIMEOUT)
+struct CancelSet {
+    hub_shutdown: ShutdownWatch,
+    waiter_cancel: ShutdownWatch,
+    guard_cancel: Option<ShutdownWatch>,
 }
 
-/// Serves one return connection, which must send its open message within
-/// `open_timeout` in total. Replies afterwards may be far apart, so the
-/// deadline is lifted once the connection has identified its request.
-fn handle_prediction_return_connection_within(
-    hub: Arc<PredictionReturnHub>,
-    mut stream: TcpStream,
-    open_timeout: Duration,
-) -> Result<()> {
-    let deadline = Instant::now() + open_timeout;
-    stream
-        .set_read_timeout(Some(open_timeout))
-        .context("set direct prediction return open deadline")?;
-    consume_optional_client_ready_hello(&mut stream)
-        .context("consume optional direct prediction return client ready hello")?;
-    send_ready(&mut stream).context("send direct prediction return ready")?;
-    let open = read_prediction_return_open(&mut stream, deadline)?;
-    stream
-        .set_read_timeout(None)
-        .context("clear direct prediction return open deadline")?;
-    hub.handle_return_connection(open, stream)
+impl CancelSet {
+    #[must_use]
+    fn is_cancelled(&self) -> bool {
+        self.hub_shutdown.is_requested()
+            || self.waiter_cancel.is_requested()
+            || self
+                .guard_cancel
+                .as_ref()
+                .is_some_and(ShutdownWatch::is_requested)
+    }
+
+    async fn cancelled(&mut self) {
+        if self.is_cancelled() {
+            return;
+        }
+        match self.guard_cancel.as_mut() {
+            Some(guard_cancel) => {
+                tokio::select! {
+                    () = self.hub_shutdown.wait() => {}
+                    () = self.waiter_cancel.wait() => {}
+                    () = guard_cancel.wait() => {}
+                }
+            }
+            None => {
+                tokio::select! {
+                    () = self.hub_shutdown.wait() => {}
+                    () = self.waiter_cancel.wait() => {}
+                }
+            }
+        }
+    }
 }
 
-/// Fills `buf` before `deadline`. A read timeout alone restarts for every
-/// read, so a peer sending one byte at a time could otherwise stretch the
-/// open indefinitely.
-fn read_exact_before(stream: &mut TcpStream, buf: &mut [u8], deadline: Instant) -> Result<()> {
-    let mut filled = 0;
-    while filled < buf.len() {
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            bail!("direct prediction return open did not arrive in time");
+async fn consume_optional_client_ready_hello_async(stream: &mut TokioTcpStream) -> Result<()> {
+    if !client_ready_hello_enabled() {
+        return Ok(());
+    }
+    let mut bytes = [0_u8; 4];
+    match tokio::time::timeout(CLIENT_READY_HELLO_OPT_IN_PEEK, stream.peek(&mut bytes)).await {
+        Ok(Ok(4)) if i32::from_le_bytes(bytes) == READY_MAGIC => {
+            let mut consumed = [0_u8; 4];
+            stream
+                .read_exact(&mut consumed)
+                .await
+                .context("consume client ready hello")?;
+            if i32::from_le_bytes(consumed) != READY_MAGIC {
+                bail!("stage ready magic mismatch");
+            }
+            tracing::debug!("binary consumed client ready hello");
         }
-        stream
-            .set_read_timeout(Some(remaining))
-            .context("set direct prediction return open deadline")?;
-        match stream.read(&mut buf[filled..]) {
-            Ok(0) => bail!("direct prediction return closed before its open message"),
-            Ok(read) => filled += read,
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-            Err(error) => return Err(error).context("read direct prediction return open header"),
-        }
+        Ok(Ok(_)) | Err(_) => {}
+        Ok(Err(error)) => return Err(error).context("peek optional client ready hello"),
     }
     Ok(())
 }
 
-fn read_prediction_return_open(
-    stream: &mut TcpStream,
-    deadline: Instant,
+async fn send_ready_async(stream: &mut TokioTcpStream) -> io::Result<()> {
+    stream.write_all(&READY_MAGIC.to_le_bytes()).await
+}
+
+async fn read_prediction_return_open_async(
+    stream: &mut TokioTcpStream,
 ) -> Result<StageWireMessage> {
     let mut header = [0_u8; STAGE_WIRE_FIXED_HEADER_BYTES];
-    read_exact_before(stream, &mut header, deadline)?;
+    match stream.read_exact(&mut header).await {
+        Ok(_) => {}
+        Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => {
+            bail!("direct prediction return closed before its open message");
+        }
+        Err(error) => return Err(error).context("read direct prediction return open header"),
+    }
+    parse_prediction_return_open_header(header)
+}
+
+fn parse_prediction_return_open_header(
+    header: [u8; STAGE_WIRE_FIXED_HEADER_BYTES],
+) -> Result<StageWireMessage> {
     let read_i32 = |offset: usize| {
         let mut bytes = [0_u8; 4];
         bytes.copy_from_slice(&header[offset..offset + 4]);
@@ -268,7 +646,110 @@ fn read_prediction_return_open(
     Ok(open)
 }
 
+async fn handle_prediction_return_connection_async(
+    hub: Weak<PredictionReturnHub>,
+    mut shutdown: ShutdownWatch,
+    mut stream: TokioTcpStream,
+    open_timeout: Duration,
+) -> Result<()> {
+    let open = tokio::select! {
+        biased;
+        () = shutdown.wait() => return Ok(()),
+        result = tokio::time::timeout(open_timeout, async {
+            consume_optional_client_ready_hello_async(&mut stream)
+                .await
+                .context("consume optional direct prediction return client ready hello")?;
+            send_ready_async(&mut stream)
+                .await
+                .context("send direct prediction return ready")?;
+            read_prediction_return_open_async(&mut stream).await
+        }) => match result {
+            Ok(open) => open?,
+            Err(_) => bail!("direct prediction return open did not arrive in time"),
+        }
+    };
+    let Some(hub) = hub.upgrade() else {
+        return Ok(());
+    };
+    let (sender, waiter_cancel) = hub.prepare_active_waiter(&open)?;
+    drop(hub);
+    let mut cancel = CancelSet {
+        hub_shutdown: shutdown,
+        waiter_cancel,
+        guard_cancel: None,
+    };
+    ActiveReturnStream::new(stream)
+        .run(&sender, &mut cancel)
+        .await
+}
+
+#[cfg(test)]
+fn handle_prediction_return_connection(
+    hub: Arc<PredictionReturnHub>,
+    stream: TcpStream,
+) -> Result<()> {
+    handle_prediction_return_connection_within(hub, stream, PREDICTION_RETURN_OPEN_TIMEOUT)
+}
+
+#[cfg(test)]
+fn handle_prediction_return_connection_within(
+    hub: Arc<PredictionReturnHub>,
+    stream: TcpStream,
+    open_timeout: Duration,
+) -> Result<()> {
+    stream
+        .set_nonblocking(true)
+        .context("set direct prediction return stream nonblocking")?;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_io()
+        .enable_time()
+        .build()
+        .context("build direct prediction return Tokio runtime")?;
+    let shutdown_rx = hub.subscribe_shutdown();
+    let weak_hub = Arc::downgrade(&hub);
+    runtime.block_on(async move {
+        let stream = TokioTcpStream::from_std(stream)
+            .context("adopt direct prediction return stream into Tokio")?;
+        handle_prediction_return_connection_async(weak_hub, shutdown_rx, stream, open_timeout).await
+    })
+}
+
 impl PredictionReturnHub {
+    #[must_use]
+    pub fn is_shutdown(&self) -> bool {
+        self.shutdown.is_cancelled()
+    }
+
+    #[must_use]
+    fn subscribe_shutdown(&self) -> ShutdownWatch {
+        self.shutdown.subscribe()
+    }
+
+    pub fn shutdown(&self) {
+        self.shutdown.cancel();
+        let drained = {
+            let mut waiters = self.waiters.lock().unwrap_or_else(PoisonError::into_inner);
+            std::mem::take(&mut *waiters)
+        };
+        for (_, slot) in drained {
+            slot.cancel.cancel();
+        }
+        let owned_thread = {
+            let mut reactor = self.reactor.lock().unwrap_or_else(PoisonError::into_inner);
+            match std::mem::replace(&mut *reactor, HubReactorState::Closed) {
+                HubReactorState::Owned { thread, .. } => Some(thread),
+                HubReactorState::Idle | HubReactorState::External(_) | HubReactorState::Closed => {
+                    None
+                }
+            }
+        };
+        if let Some(thread) = owned_thread
+            && thread.thread().id() != thread::current().id()
+        {
+            let _ = thread.join();
+        }
+    }
+
     pub(crate) fn register(
         self: &Arc<Self>,
         request_id: u64,
@@ -276,73 +757,136 @@ impl PredictionReturnHub {
     ) -> Result<PredictionReturnReceiver> {
         let key = PredictionReturnKey::new(request_id, session_id);
         let (sender, receiver) = mpsc::channel();
-        self.waiters
-            .lock()
-            .map_err(|_| anyhow!("prediction return hub lock poisoned"))?
-            .insert(key, sender);
+        let cancel = StickyCancel::new();
+        let previous = {
+            let mut waiters = self
+                .waiters
+                .lock()
+                .map_err(|_| anyhow!("prediction return hub lock poisoned"))?;
+            if self.is_shutdown() {
+                bail!("prediction return hub is shut down");
+            }
+            waiters.insert(key, WaiterSlot { sender, cancel })
+        };
+        if let Some(previous) = previous {
+            previous.cancel.cancel();
+        }
         Ok(PredictionReturnReceiver {
             key,
             hub: self.clone(),
             receiver: Mutex::new(receiver),
+            attached_readers: Mutex::new(Vec::new()),
         })
     }
 
-    /// Gives the waiter of `key` a new channel and closes the streams read
-    /// for it so far. Their readers keep the old channel, so what they
-    /// report next, such as the end of their stream, reaches nobody.
+    /// Gives the waiter of `key` a new channel and cancels streams read for
+    /// the prior attempt so their close cannot fail the next attempt.
     fn restart_waiter(&self, key: PredictionReturnKey) -> ReturnChannel {
         let (sender, receiver) = mpsc::channel();
-        if let Ok(mut waiters) = self.waiters.lock() {
-            waiters.insert(key, sender);
+        let cancel = StickyCancel::new();
+        let previous = {
+            let mut waiters = self.waiters.lock().unwrap_or_else(PoisonError::into_inner);
+            if self.is_shutdown() {
+                None
+            } else {
+                waiters.insert(key, WaiterSlot { sender, cancel })
+            }
+        };
+        if let Some(previous) = previous {
+            previous.cancel.cancel();
         }
-        self.close_streams(key);
         receiver
     }
 
     pub(crate) fn unregister(&self, key: PredictionReturnKey) {
-        if let Ok(mut waiters) = self.waiters.lock() {
-            waiters.remove(&key);
-        }
-        self.close_streams(key);
-    }
-
-    fn close_streams(&self, key: PredictionReturnKey) {
-        let streams = self
-            .streams
+        let removed = self
+            .waiters
             .lock()
             .ok()
-            .and_then(|mut streams| streams.remove(&key))
-            .unwrap_or_default();
-        for (_, stream) in streams {
-            // Wakes the reader blocked on this stream so it can exit.
-            let _ = stream.shutdown(Shutdown::Both);
+            .and_then(|mut waiters| waiters.remove(&key));
+        if let Some(slot) = removed {
+            slot.cancel.cancel();
         }
     }
 
-    fn has_waiter(&self, key: PredictionReturnKey) -> bool {
-        self.waiters
+    fn prepare_waiter(&self, key: PredictionReturnKey) -> Result<(ReturnSender, ShutdownWatch)> {
+        let waiters = self
+            .waiters
             .lock()
-            .is_ok_and(|waiters| waiters.contains_key(&key))
+            .map_err(|_| anyhow!("prediction return hub lock poisoned"))?;
+        if self.is_shutdown() {
+            bail!("prediction return hub is shut down");
+        }
+        let slot = waiters
+            .get(&key)
+            .ok_or_else(|| anyhow!("no prediction return waiter for request {}", key.request_id))?;
+        Ok((slot.sender.clone(), slot.cancel.subscribe()))
     }
 
-    /// Records a handle to `stream` until the returned guard drops, so that
-    /// [`Self::unregister`] can close it.
-    fn track_stream(
+    fn prepare_active_waiter(
         &self,
-        key: PredictionReturnKey,
-        stream: &TcpStream,
-    ) -> Result<TrackedStream<'_>> {
-        let handle = stream
-            .try_clone()
-            .context("clone direct prediction return stream")?;
-        let id = self.next_stream_id.fetch_add(1, Ordering::Relaxed);
-        self.streams
+        open: &StageWireMessage,
+    ) -> Result<(ReturnSender, ShutdownWatch)> {
+        if open.kind != WireMessageKind::PredictionReturnOpen {
+            bail!("expected prediction return open message");
+        }
+        let key = PredictionReturnKey::new(open.request_id, open.session_id);
+        self.prepare_waiter(key)
+    }
+
+    fn ensure_attach_tx(
+        self: &Arc<Self>,
+    ) -> Result<Option<tokio_mpsc::UnboundedSender<AttachedStreamRequest>>> {
+        let mut reactor = self
+            .reactor
             .lock()
-            .map_err(|_| anyhow!("prediction return hub lock poisoned"))?
-            .entry(key)
-            .or_default()
-            .push((id, handle));
-        Ok(TrackedStream { hub: self, key, id })
+            .map_err(|_| anyhow!("prediction return reactor lock poisoned"))?;
+        match &*reactor {
+            HubReactorState::External(tx) | HubReactorState::Owned { attach_tx: tx, .. } => {
+                return Ok(Some(tx.clone()));
+            }
+            HubReactorState::Closed => return Ok(None),
+            HubReactorState::Idle => {}
+        }
+        if self.is_shutdown() {
+            *reactor = HubReactorState::Closed;
+            return Ok(None);
+        }
+        let (attach_tx, attach_rx) = tokio_mpsc::unbounded_channel();
+        let thread = spawn_reactor_thread(
+            None,
+            Arc::downgrade(self),
+            self.subscribe_shutdown(),
+            attach_rx,
+        )?;
+        let tx = attach_tx.clone();
+        *reactor = HubReactorState::Owned { attach_tx, thread };
+        Ok(Some(tx))
+    }
+
+    fn attach_speculative_stream(
+        self: &Arc<Self>,
+        key: PredictionReturnKey,
+        stream: TcpStream,
+    ) -> Result<Option<ReturnReaderGuard>> {
+        let (sender, waiter_cancel) = self.prepare_waiter(key)?;
+        let Some(attach_tx) = self.ensure_attach_tx()? else {
+            return Ok(None);
+        };
+        let cancel = StickyCancel::new();
+        let guard_cancel = cancel.subscribe();
+        let (done_tx, done_rx) = mpsc::channel();
+        let request = AttachedStreamRequest {
+            stream,
+            sender,
+            waiter_cancel,
+            guard_cancel,
+            done: ReaderCompletion(Some(done_tx)),
+        };
+        if attach_tx.send(request).is_err() {
+            return Ok(None);
+        }
+        Ok(Some(ReturnReaderGuard { cancel, done_rx }))
     }
 
     pub(crate) fn handle_return_connection(
@@ -350,128 +894,316 @@ impl PredictionReturnHub {
         open: StageWireMessage,
         stream: TcpStream,
     ) -> Result<()> {
-        if open.kind != WireMessageKind::PredictionReturnOpen {
-            bail!("expected prediction return open message");
+        let (sender, waiter_cancel) = self.prepare_active_waiter(&open)?;
+        stream
+            .set_nonblocking(true)
+            .context("set direct prediction return stream nonblocking")?;
+        let _ = stream.set_nodelay(true);
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_io()
+            .enable_time()
+            .build()
+            .context("build direct prediction return Tokio runtime")?;
+        let mut cancel = CancelSet {
+            hub_shutdown: self.subscribe_shutdown(),
+            waiter_cancel,
+            guard_cancel: None,
+        };
+        runtime.block_on(async move {
+            let stream = TokioTcpStream::from_std(stream)
+                .context("adopt direct prediction return stream into Tokio")?;
+            ActiveReturnStream::new(stream)
+                .run(&sender, &mut cancel)
+                .await
+        })
+    }
+}
+
+async fn read_exact_append(
+    stream: &mut TokioTcpStream,
+    buf: &mut Vec<u8>,
+    count: usize,
+) -> io::Result<()> {
+    let start = buf.len();
+    buf.resize(start + count, 0);
+    stream.read_exact(&mut buf[start..]).await?;
+    Ok(())
+}
+
+fn read_le_i32(slice: &[u8]) -> i32 {
+    let mut bytes = [0_u8; 4];
+    bytes.copy_from_slice(slice);
+    i32::from_le_bytes(bytes)
+}
+
+fn checked_reply_count(
+    value: i32,
+    max: usize,
+    negative_message: &'static str,
+    too_large_message: &'static str,
+) -> io::Result<usize> {
+    let count = usize::try_from(value)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, negative_message))?;
+    if count > max {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            too_large_message,
+        ));
+    }
+    Ok(count)
+}
+
+struct InFlightReplyHeader {
+    header: [u8; REPLY_FIXED_HEADER_BYTES],
+    read: NonZeroUsize,
+}
+
+enum FrameStart {
+    Started(InFlightReplyHeader),
+    ClosedBeforeFrame,
+    Cancelled,
+}
+
+enum FinishedFrame {
+    Reply(Box<StageReply>),
+    Cancelled,
+}
+
+enum StreamControl {
+    Continue,
+    Stop,
+}
+
+async fn read_reply_frame_after_first_read(
+    stream: &mut TokioTcpStream,
+    in_flight: InFlightReplyHeader,
+) -> io::Result<StageReply> {
+    let mut header = in_flight.header;
+    let first_read = in_flight.read.get();
+    if first_read < header.len() {
+        stream.read_exact(&mut header[first_read..]).await?;
+    }
+    let kind = WireReplyKind::try_from(read_le_i32(&header[0..4]))?;
+    if kind == WireReplyKind::Receipts {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "a receipts reply is read by recv_receipts_reply",
+        ));
+    }
+    let predicted_count = checked_reply_count(
+        read_le_i32(&header[8..12]),
+        MAX_STAGE_PREDICTED_TOKENS,
+        "negative predicted token count",
+        "predicted token count exceeds maximum",
+    )?;
+    let fixed_tail = predicted_count * 4 + 8;
+    let mut frame = Vec::with_capacity(header.len() + fixed_tail + STAGE_REPLY_STATS_WIRE_BYTES);
+    frame.extend_from_slice(&header);
+    read_exact_append(stream, &mut frame, fixed_tail).await?;
+
+    let draft_marker = read_le_i32(&frame[frame.len() - 4..]) & !REPLY_DRAFT_FOLLOWS_BIT;
+    match draft_marker {
+        0 => {}
+        1 | 2 => {
+            read_exact_append(stream, &mut frame, 4).await?;
+            let draft_tokens = checked_reply_count(
+                read_le_i32(&frame[frame.len() - 4..]),
+                MAX_STAGE_PREDICTED_TOKENS,
+                "negative native MTP draft token count",
+                "native MTP draft token count exceeds maximum",
+            )?;
+            read_exact_append(stream, &mut frame, draft_tokens * 4 + 8).await?;
         }
-        let key = PredictionReturnKey::new(open.request_id, open.session_id);
-        self.handle_return_stream(key, stream)
+        _ => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "unknown native MTP draft reply marker",
+            ));
+        }
     }
 
-    fn handle_return_stream(&self, key: PredictionReturnKey, mut stream: TcpStream) -> Result<()> {
-        let sender = self
-            .waiters
-            .lock()
-            .map_err(|_| anyhow!("prediction return hub lock poisoned"))?
-            .get(&key)
-            .cloned()
-            .ok_or_else(|| anyhow!("no prediction return waiter for request {}", key.request_id))?;
-        let _tracked = self.track_stream(key, &stream)?;
-        // The waiter may have ended between the lookup and tracking the stream.
-        if !self.has_waiter(key) {
-            return Ok(());
+    read_exact_append(stream, &mut frame, STAGE_REPLY_STATS_WIRE_BYTES).await?;
+
+    if kind == WireReplyKind::TokenScores {
+        read_exact_append(stream, &mut frame, 4).await?;
+        let mut count_bytes = [0_u8; 4];
+        count_bytes.copy_from_slice(&frame[frame.len() - 4..]);
+        let score_count = u32::from_le_bytes(count_bytes) as usize;
+        if score_count > MAX_REPLY_READOUT_SCORES {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "invalid readout count",
+            ));
         }
-        loop {
-            match self.wait_for_reply(key, &stream) {
-                // At the end of the stream `recv_reply` reports `UnexpectedEof`.
-                Ok(ReturnWait::Reply | ReturnWait::Closed) => {}
-                Ok(ReturnWait::WaiterEnded) => return Ok(()),
-                Err(error) => {
-                    let _ = sender.send(Err(error.to_string()));
-                    return Err(error).context("wait for direct prediction return");
+        read_exact_append(stream, &mut frame, score_count * 4).await?;
+    }
+
+    let mut cursor = io::Cursor::new(frame.as_slice());
+    let reply = recv_reply(&mut cursor)?;
+    debug_assert_eq!(cursor.position() as usize, frame.len());
+    Ok(reply)
+}
+
+async fn await_frame_start(
+    stream: &mut TokioTcpStream,
+    cancel: &mut CancelSet,
+) -> io::Result<FrameStart> {
+    let mut header = [0_u8; REPLY_FIXED_HEADER_BYTES];
+    tokio::select! {
+        biased;
+        () = cancel.cancelled() => Ok(FrameStart::Cancelled),
+        result = stream.read(&mut header) => match result {
+            Ok(0) => Ok(FrameStart::ClosedBeforeFrame),
+            Ok(read) => {
+                let read = NonZeroUsize::new(read).expect("non-zero first read");
+                Ok(FrameStart::Started(InFlightReplyHeader { header, read }))
+            }
+            Err(_) if cancel.is_cancelled() => Ok(FrameStart::Cancelled),
+            Err(error) if is_peer_disconnect(&error) => Ok(FrameStart::ClosedBeforeFrame),
+            Err(error) => Err(error),
+        },
+    }
+}
+
+async fn serve_speculative_return_stream(
+    stream: TokioTcpStream,
+    sender: &ReturnSender,
+    cancel: &mut CancelSet,
+) -> Result<()> {
+    if let Some((active, first_frame)) = SpeculativeReturnStream::new(stream)
+        .await_first_frame(sender, cancel)
+        .await?
+    {
+        active
+            .run_from_first_frame(first_frame, sender, cancel)
+            .await?;
+    }
+    Ok(())
+}
+
+/// Upstream-opened return stream prior to the first byte of its first reply.
+/// A peer close before byte 0 means the downstream stage declined the
+/// speculative sink (for example, an intermediate stage or a full sink table),
+/// so exiting silently leaves the channel unpoisoned for the reverse fallback.
+struct SpeculativeReturnStream {
+    stream: TokioTcpStream,
+}
+
+impl SpeculativeReturnStream {
+    #[must_use]
+    fn new(stream: TokioTcpStream) -> Self {
+        Self { stream }
+    }
+
+    async fn await_first_frame(
+        mut self,
+        sender: &ReturnSender,
+        cancel: &mut CancelSet,
+    ) -> Result<Option<(ActiveReturnStream, InFlightReplyHeader)>> {
+        match await_frame_start(&mut self.stream, cancel).await {
+            Ok(FrameStart::Started(in_flight)) => {
+                Ok(Some((ActiveReturnStream::new(self.stream), in_flight)))
+            }
+            Ok(FrameStart::ClosedBeforeFrame | FrameStart::Cancelled) => Ok(None),
+            Err(error) => {
+                let _ = sender.send(Err(error.to_string()));
+                Err(error).context("read speculative prediction return")
+            }
+        }
+    }
+}
+
+/// Reverse-connected return stream, or a speculative stream once the first
+/// reply byte has arrived. Once active, any EOF or disconnect fails the waiter.
+struct ActiveReturnStream {
+    stream: TokioTcpStream,
+}
+
+impl ActiveReturnStream {
+    #[must_use]
+    fn new(stream: TokioTcpStream) -> Self {
+        Self { stream }
+    }
+
+    async fn finish_frame(
+        &mut self,
+        in_flight: InFlightReplyHeader,
+        cancel: &mut CancelSet,
+    ) -> io::Result<FinishedFrame> {
+        tokio::select! {
+            biased;
+            () = cancel.cancelled() => Ok(FinishedFrame::Cancelled),
+            result = read_reply_frame_after_first_read(&mut self.stream, in_flight) => match result {
+                Ok(reply) => Ok(FinishedFrame::Reply(Box::new(reply))),
+                Err(_) if cancel.is_cancelled() => Ok(FinishedFrame::Cancelled),
+                Err(error) => Err(error),
+            },
+        }
+    }
+
+    async fn deliver_frame(
+        &mut self,
+        in_flight: InFlightReplyHeader,
+        sender: &ReturnSender,
+        cancel: &mut CancelSet,
+    ) -> Result<StreamControl> {
+        match self.finish_frame(in_flight, cancel).await {
+            Ok(FinishedFrame::Reply(reply)) => {
+                if sender.send(Ok(*reply)).is_ok() {
+                    Ok(StreamControl::Continue)
+                } else {
+                    Ok(StreamControl::Stop)
                 }
             }
-            match recv_reply(&mut stream) {
-                Ok(reply) => {
-                    if sender.send(Ok(reply)).is_err() {
+            Ok(FinishedFrame::Cancelled) => Ok(StreamControl::Stop),
+            Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => {
+                let _ = sender.send(Err(format!(
+                    "direct prediction return closed before the next reply: {error}"
+                )));
+                Ok(StreamControl::Stop)
+            }
+            Err(error) => {
+                let _ = sender.send(Err(error.to_string()));
+                Err(error).context("read direct prediction return")
+            }
+        }
+    }
+
+    async fn run_from_first_frame(
+        mut self,
+        first_frame: InFlightReplyHeader,
+        sender: &ReturnSender,
+        cancel: &mut CancelSet,
+    ) -> Result<()> {
+        match self.deliver_frame(first_frame, sender, cancel).await? {
+            StreamControl::Continue => self.run(sender, cancel).await,
+            StreamControl::Stop => Ok(()),
+        }
+    }
+
+    async fn run(mut self, sender: &ReturnSender, cancel: &mut CancelSet) -> Result<()> {
+        loop {
+            match await_frame_start(&mut self.stream, cancel).await {
+                Ok(FrameStart::Started(in_flight)) => {
+                    if matches!(
+                        self.deliver_frame(in_flight, sender, cancel).await?,
+                        StreamControl::Stop
+                    ) {
                         return Ok(());
                     }
                 }
-                Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof => {
-                    let _ = sender.send(Err(format!(
-                        "direct prediction return closed before the next reply: {error}"
-                    )));
+                Ok(FrameStart::Cancelled) => return Ok(()),
+                Ok(FrameStart::ClosedBeforeFrame) => {
+                    let _ = sender.send(Err(
+                        "direct prediction return closed before the next reply: unexpected end of file"
+                            .to_string(),
+                    ));
                     return Ok(());
                 }
                 Err(error) => {
                     let _ = sender.send(Err(error.to_string()));
                     return Err(error).context("read direct prediction return");
                 }
-            }
-        }
-    }
-
-    /// Waits for the next reply to start. Only the wait between replies is
-    /// polled; a reply that has started is read without a timeout, so no
-    /// partial frame is dropped.
-    fn wait_for_reply(
-        &self,
-        key: PredictionReturnKey,
-        stream: &TcpStream,
-    ) -> io::Result<ReturnWait> {
-        // Darwin refuses any socket option once both directions are shut
-        // down, which `unregister` can do at any point. The waiter is removed
-        // before that shutdown, so a refusal without a waiter is its end.
-        let set_timeout = |timeout| match stream.set_read_timeout(timeout) {
-            Err(error) if self.has_waiter(key) => Err(error),
-            Err(_) => Ok(false),
-            Ok(()) => Ok(true),
-        };
-        if !set_timeout(Some(PREDICTION_RETURN_WAITER_POLL))? {
-            return Ok(ReturnWait::WaiterEnded);
-        }
-        let mut first = [0_u8; 1];
-        loop {
-            match stream.peek(&mut first) {
-                // Leave the timeout set: the read sees the end at once.
-                Ok(0) => return Ok(ReturnWait::Closed),
-                Ok(_) => break,
-                Err(error)
-                    if matches!(
-                        error.kind(),
-                        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
-                    ) =>
-                {
-                    if !self.has_waiter(key) {
-                        return Ok(ReturnWait::WaiterEnded);
-                    }
-                }
-                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-                Err(error) => return Err(error),
-            }
-        }
-        Ok(if set_timeout(None)? {
-            ReturnWait::Reply
-        } else {
-            ReturnWait::WaiterEnded
-        })
-    }
-}
-
-/// What [`PredictionReturnHub::wait_for_reply`] found before the next reply.
-enum ReturnWait {
-    /// A reply has started and the read timeout is cleared for `recv_reply`.
-    Reply,
-    /// The peer, or `unregister`, closed the stream.
-    Closed,
-    /// The waiter ended while the stream was idle.
-    WaiterEnded,
-}
-
-/// Removes a stream handle recorded by [`PredictionReturnHub::track_stream`].
-struct TrackedStream<'a> {
-    hub: &'a PredictionReturnHub,
-    key: PredictionReturnKey,
-    id: u64,
-}
-
-impl Drop for TrackedStream<'_> {
-    fn drop(&mut self) {
-        if let Ok(mut streams) = self.hub.streams.lock()
-            && let Some(handles) = streams.get_mut(&self.key)
-        {
-            handles.retain(|(id, _)| *id != self.id);
-            if handles.is_empty() {
-                streams.remove(&self.key);
             }
         }
     }
@@ -483,19 +1215,36 @@ pub(crate) struct PredictionReturnReceiver {
     /// Replaced by [`Self::restart`], which the request's own thread calls
     /// between its waits.
     receiver: Mutex<ReturnChannel>,
+    attached_readers: Mutex<Vec<ReturnReaderGuard>>,
 }
 
 type ReturnChannel = mpsc::Receiver<Result<StageReply, String>>;
 
 impl PredictionReturnReceiver {
-    pub(crate) fn attach_opened_stream(&self, stream: TcpStream) {
-        let hub = self.hub.clone();
-        let key = self.key;
-        thread::spawn(move || {
-            if let Err(error) = hub.handle_return_stream(key, stream) {
-                tracing::warn!("direct prediction return reader failed: {error:#}");
+    /// Whether this stage opened a stream for the replies of the current attempt.
+    pub(crate) fn opened(&self) -> bool {
+        !self
+            .attached_readers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_empty()
+    }
+
+    pub(crate) fn attach_opened_stream(&self, stream: TcpStream) -> bool {
+        match self.hub.attach_speculative_stream(self.key, stream) {
+            Ok(Some(guard)) => {
+                self.attached_readers
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .push(guard);
+                true
             }
-        });
+            Ok(None) => false,
+            Err(error) => {
+                tracing::warn!("direct prediction return reader failed: {error:#}");
+                false
+            }
+        }
     }
 
     /// Starts the request's replies over, after a stop ended an attempt that
@@ -506,10 +1255,14 @@ impl PredictionReturnReceiver {
     /// end of a stream the stop closed cannot fail them.
     pub(crate) fn restart(&self) {
         let receiver = self.hub.restart_waiter(self.key);
-        *self
-            .receiver
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = receiver;
+        *self.receiver.lock().unwrap_or_else(PoisonError::into_inner) = receiver;
+        let old_readers = std::mem::take(
+            &mut *self
+                .attached_readers
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner),
+        );
+        drop(old_readers);
     }
 
     fn recv_timeout(&self, timeout: Duration) -> Result<Option<StageReply>> {
@@ -566,6 +1319,13 @@ fn validate_expected_reply(reply: StageReply, expected: &[WireReplyKind]) -> Res
 impl Drop for PredictionReturnReceiver {
     fn drop(&mut self) {
         self.hub.unregister(self.key);
+        let guards = std::mem::take(
+            &mut *self
+                .attached_readers
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner),
+        );
+        drop(guards);
     }
 }
 
@@ -583,10 +1343,11 @@ impl PredictionReturnSinks {
             .streams
             .lock()
             .map_err(|_| anyhow!("prediction return sinks lock poisoned"))?;
+        streams.retain(|_, sink| sink.is_peer_alive());
         if !streams.contains_key(&key) && streams.len() >= MAX_PENDING_PREDICTION_RETURN_SINKS {
             bail!("too many pending prediction return sinks");
         }
-        streams.insert(key, stream);
+        streams.insert(key, PendingReturnSink::new(stream));
         Ok(())
     }
 
@@ -599,13 +1360,13 @@ impl PredictionReturnSinks {
         let key = PredictionReturnKey::new(request_id, session_id);
         let started = std::time::Instant::now();
         loop {
-            if let Some(stream) = self
+            if let Some(sink) = self
                 .streams
                 .lock()
                 .map_err(|_| anyhow!("prediction return sinks lock poisoned"))?
                 .remove(&key)
             {
-                return Ok(Some(stream));
+                return Ok(Some(sink.into_stream()));
             }
             if started.elapsed() >= timeout {
                 return Ok(None);
@@ -614,10 +1375,9 @@ impl PredictionReturnSinks {
         }
     }
 
-    pub(crate) fn remove(&self, request_id: u64, session_id: u64) {
-        let key = PredictionReturnKey::new(request_id, session_id);
+    pub(crate) fn remove_session(&self, session_id: u64) {
         if let Ok(mut streams) = self.streams.lock() {
-            streams.remove(&key);
+            streams.retain(|key, _| key.session_id() != session_id);
         }
     }
 }
@@ -788,7 +1548,9 @@ mod tests {
         recv_ready, recv_reply, send_reply_ack_with_stats, send_reply_predicted_with_stats,
         state_flags,
     };
-    use std::io::Write;
+    use std::io::{Read, Write};
+    use std::net::Shutdown;
+    use std::time::Instant;
 
     #[test]
     fn handle_return_connection_delivers_reply_to_registered_waiter() {
@@ -1054,6 +1816,21 @@ mod tests {
         retry_reader.join().unwrap().unwrap();
     }
 
+    #[test]
+    fn a_restart_forgets_the_return_stream_opened_for_the_attempt() {
+        let hub = Arc::new(PredictionReturnHub::default());
+        let receiver = hub.register(79, 83).unwrap();
+        assert!(!receiver.opened());
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let stream = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        assert!(receiver.attach_opened_stream(stream));
+        assert!(receiver.opened());
+
+        receiver.restart();
+        assert!(!receiver.opened());
+    }
+
     /// Direct-return transport preserves typed native MTP draft evidence.
     #[test]
     fn direct_prediction_return_preserves_typed_native_mtp_draft() {
@@ -1120,67 +1897,475 @@ mod tests {
     }
 
     #[test]
-    fn prediction_return_sinks_enforce_and_release_the_pending_limit() {
+    fn prediction_return_sinks_enforce_limit_for_live_peers_and_reap_closed_peers() {
         let sinks = PredictionReturnSinks::default();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut live_clients = Vec::with_capacity(MAX_PENDING_PREDICTION_RETURN_SINKS);
 
         for request_id in 0..MAX_PENDING_PREDICTION_RETURN_SINKS as u64 {
             let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
             let (server, _) = listener.accept().unwrap();
             sinks
-                .insert_opened_sink(prediction_return_open_message(request_id, 1), server)
+                .insert_opened_sink(
+                    prediction_return_open_message(request_id, request_id + 1),
+                    server,
+                )
                 .unwrap();
-            drop(client);
+            live_clients.push(client);
         }
 
-        let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let extra_client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
         let (server, _) = listener.accept().unwrap();
         let error = sinks
-            .insert_opened_sink(prediction_return_open_message(u64::MAX, 1), server)
-            .expect_err("pending prediction return sink limit must be enforced");
+            .insert_opened_sink(prediction_return_open_message(u64::MAX, u64::MAX), server)
+            .expect_err("64 live pending sinks must still hit the cap");
         assert!(error.to_string().contains("too many pending"));
         assert_eq!(
             sinks.streams.lock().unwrap().len(),
             MAX_PENDING_PREDICTION_RETURN_SINKS
         );
-        drop(client);
+        drop(extra_client);
 
-        sinks.remove(0, 1);
-        let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        // Close half of the peers: mixed live + dead reaps only the closed half.
+        let half = MAX_PENDING_PREDICTION_RETURN_SINKS / 2;
+        for client in live_clients.drain(..half) {
+            let _ = client.shutdown(Shutdown::Both);
+            drop(client);
+        }
+        let mixed_client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
         let (server, _) = listener.accept().unwrap();
         sinks
-            .insert_opened_sink(prediction_return_open_message(u64::MAX, 1), server)
-            .expect("released capacity must admit the next sink");
+            .insert_opened_sink(prediction_return_open_message(1000, 1000), server)
+            .expect("reaping closed peers must admit a new sink");
         assert_eq!(
             sinks.streams.lock().unwrap().len(),
-            MAX_PENDING_PREDICTION_RETURN_SINKS
+            MAX_PENDING_PREDICTION_RETURN_SINKS - half + 1
         );
+        assert!(
+            sinks
+                .take_wait(half as u64, half as u64 + 1, Duration::from_millis(1))
+                .unwrap()
+                .is_some(),
+            "live pending sinks must survive sweeping closed peers"
+        );
+        drop(mixed_client);
+
+        // Close all remaining peers and verify 64 closed sinks are all reaped on the 65th open.
+        for client in live_clients.drain(..) {
+            let _ = client.shutdown(Shutdown::Both);
+            drop(client);
+        }
+        let sinks = PredictionReturnSinks::default();
+        for request_id in 0..MAX_PENDING_PREDICTION_RETURN_SINKS as u64 {
+            let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+            let (server, _) = listener.accept().unwrap();
+            sinks
+                .insert_opened_sink(
+                    prediction_return_open_message(request_id, request_id + 1),
+                    server,
+                )
+                .unwrap();
+            let _ = client.shutdown(Shutdown::Both);
+            drop(client);
+        }
+        let sixty_fifth = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (server, _) = listener.accept().unwrap();
+        sinks
+            .insert_opened_sink(prediction_return_open_message(9999, 9999), server)
+            .expect("64 peer-closed sinks must be reaped when the 65th opens");
+        assert_eq!(sinks.streams.lock().unwrap().len(), 1);
+        drop(sixty_fifth);
+    }
+
+    #[test]
+    fn prediction_return_sinks_remove_session_drops_only_matching_session() {
+        let sinks = PredictionReturnSinks::default();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let client_a = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (server_a, _) = listener.accept().unwrap();
+        let client_b = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (server_b, _) = listener.accept().unwrap();
+
+        sinks
+            .insert_opened_sink(prediction_return_open_message(41, 43), server_a)
+            .unwrap();
+        sinks
+            .insert_opened_sink(prediction_return_open_message(42, 44), server_b)
+            .unwrap();
+        sinks.remove_session(43);
+
+        assert!(
+            sinks
+                .take_wait(41, 43, Duration::from_millis(1))
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            sinks
+                .take_wait(42, 44, Duration::from_millis(1))
+                .unwrap()
+                .is_some()
+        );
+        drop((client_a, client_b));
+    }
+
+    #[test]
+    fn speculative_stream_closed_before_first_reply_allows_reverse_fallback() {
+        let hub = Arc::new(PredictionReturnHub::default());
+        let request_id = 51;
+        let session_id = 53;
+        let receiver = hub.register(request_id, session_id).unwrap();
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let speculative_client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (speculative_server, _) = listener.accept().unwrap();
+        receiver.attach_opened_stream(speculative_client);
+
+        // Simulate intermediate stage or full sink table rejecting the open.
+        let _ = speculative_server.shutdown(Shutdown::Both);
+        drop(speculative_server);
+
+        assert!(
+            receiver
+                .recv_expected_timeout(WireReplyKind::PredictedToken, Duration::from_millis(50))
+                .expect("closing an unused speculative stream must not poison the receiver")
+                .is_none()
+        );
+
+        let mut reverse_client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (reverse_server, _) = listener.accept().unwrap();
+        let reverse_hub = hub.clone();
+        let reverse_reader = thread::spawn(move || {
+            reverse_hub
+                .handle_return_connection(
+                    prediction_return_open_message(request_id, session_id),
+                    reverse_server,
+                )
+                .unwrap();
+        });
+
+        let expected = StageReply {
+            kind: WireReplyKind::PredictedToken,
+            predicted: 77,
+            predicted_tokens: vec![77],
+            log_probabilities: Vec::new(),
+            native_mtp_draft: None,
+            window: Default::default(),
+            stats: Default::default(),
+        };
+        send_direct_prediction_return(&mut reverse_client, expected.clone()).unwrap();
+
+        let received = receiver
+            .recv_expected_timeout(WireReplyKind::PredictedToken, Duration::from_secs(1))
+            .unwrap()
+            .expect("reverse-connected fallback must deliver reply cleanly");
+        assert_eq!(received.predicted, expected.predicted);
+
+        drop(receiver);
+        drop(reverse_client);
+        reverse_reader.join().unwrap();
+    }
+
+    #[test]
+    fn speculative_stream_closed_after_first_reply_reports_eof_error() {
+        let hub = Arc::new(PredictionReturnHub::default());
+        let request_id = 61;
+        let session_id = 63;
+        let receiver = hub.register(request_id, session_id).unwrap();
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let speculative_client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (mut speculative_server, _) = listener.accept().unwrap();
+        receiver.attach_opened_stream(speculative_client);
+
+        send_direct_prediction_return(
+            &mut speculative_server,
+            StageReply {
+                kind: WireReplyKind::PredictedToken,
+                predicted: 88,
+                predicted_tokens: vec![88],
+                log_probabilities: Vec::new(),
+                native_mtp_draft: None,
+                window: Default::default(),
+                stats: Default::default(),
+            },
+        )
+        .unwrap();
+
+        let first = receiver
+            .recv_expected_timeout(WireReplyKind::PredictedToken, Duration::from_secs(1))
+            .unwrap()
+            .expect("first reply must arrive and activate the stream");
+        assert_eq!(first.predicted, 88);
+
+        let _ = speculative_server.shutdown(Shutdown::Both);
+        drop(speculative_server);
+
+        let error = receiver
+            .recv_expected_timeout(WireReplyKind::PredictedToken, Duration::from_secs(1))
+            .expect_err("EOF after first reply must fail the waiter");
+        assert!(error.to_string().contains("closed"));
+    }
+
+    #[test]
+    fn hub_shutdown_wakes_waiters_and_rejects_new_operations() {
+        let hub = Arc::new(PredictionReturnHub::default());
+        let receiver = hub.register(81, 83).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (server, _) = listener.accept().unwrap();
+        let open = prediction_return_open_message(81, 83);
+        let (done_tx, done_rx) = mpsc::channel();
+        let reader = {
+            let hub = hub.clone();
+            thread::spawn(move || {
+                let _ = done_tx.send(hub.handle_return_connection(open, server));
+            })
+        };
+        thread::sleep(Duration::from_millis(50));
+
+        hub.shutdown();
+        assert!(hub.is_shutdown());
+        done_rx
+            .recv_timeout(Duration::from_secs(1))
+            .expect("hub shutdown must wake blocked return reader")
+            .expect("shutdown exits reader cleanly");
+        reader.join().unwrap();
+
+        let err = receiver
+            .recv_expected_timeout(WireReplyKind::PredictedToken, Duration::from_secs(1))
+            .expect_err("hub shutdown must disconnect blocked waiters");
+        assert!(err.to_string().contains("disconnected"));
+        assert!(hub.register(84, 85).is_err());
+
+        let extra_client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (extra_server, _) = listener.accept().unwrap();
+        assert!(
+            hub.handle_return_connection(prediction_return_open_message(84, 85), extra_server)
+                .is_err()
+        );
+        assert!(!receiver.attach_opened_stream(extra_client));
         drop(client);
     }
 
     #[test]
-    fn prediction_return_sinks_remove_abandoned_streams() {
-        let request_id = 41;
-        let session_id = 43;
-        let sinks = PredictionReturnSinks::default();
+    fn dropping_listener_cancels_idle_connections_promptly() {
+        let probe = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = probe.local_addr().unwrap();
+        drop(probe);
+        let listener = PredictionReturnListener::start(addr).unwrap();
+        let hub = listener.hub();
+        let _receiver = hub.register(91, 93).unwrap();
+
+        let mut pre_open_peer = TcpStream::connect(addr).unwrap();
+        recv_ready(&mut pre_open_peer).unwrap();
+
+        let mut active_peer = TcpStream::connect(addr).unwrap();
+        recv_ready(&mut active_peer).unwrap();
+        write_stage_message(&mut active_peer, &prediction_return_open_message(91, 93)).unwrap();
+        active_peer.flush().unwrap();
+        thread::sleep(Duration::from_millis(50));
+
+        let started = Instant::now();
+        drop(listener);
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "dropping listener with idle peers must not block"
+        );
+
+        for peer in [&mut pre_open_peer, &mut active_peer] {
+            peer.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+            let mut byte = [0_u8; 1];
+            assert_eq!(peer.read(&mut byte).unwrap(), 0);
+        }
+    }
+
+    #[test]
+    fn dropping_receiver_reaps_attached_speculative_reader() {
+        let hub = Arc::new(PredictionReturnHub::default());
+        let receiver = hub.register(101, 103).unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
-        let (server, _) = listener.accept().unwrap();
+        let (mut server, _) = listener.accept().unwrap();
+        receiver.attach_opened_stream(client);
+        thread::sleep(Duration::from_millis(50));
 
-        sinks
-            .insert_opened_sink(
-                prediction_return_open_message(request_id, session_id),
-                server,
-            )
-            .unwrap();
-        sinks.remove(request_id, session_id);
-
+        let started = Instant::now();
+        drop(receiver);
         assert!(
-            sinks
-                .take_wait(request_id, session_id, Duration::from_millis(1))
-                .unwrap()
-                .is_none()
+            started.elapsed() < Duration::from_secs(1),
+            "dropping receiver must reap attached reader promptly"
         );
-        drop(client);
+
+        server
+            .set_read_timeout(Some(Duration::from_secs(1)))
+            .unwrap();
+        let mut byte = [0_u8; 1];
+        assert_eq!(
+            server.read(&mut byte).unwrap(),
+            0,
+            "reaped reader must close its socket"
+        );
+    }
+
+    #[test]
+    fn upstream_return_target_resolves_by_topology_and_downstream() {
+        let stage_peer = |stage_index: u32| skippy_protocol::PeerConfig {
+            stage_id: format!("stage-{stage_index}"),
+            stage_index,
+            endpoint: format!("tcp://127.0.0.1:{}", 9000 + stage_index),
+            persistent_lane_marker: false,
+        };
+        let topology_for = |count: u32| StageTopology {
+            topology_id: format!("topo-{count}"),
+            model_id: "test-model".to_string(),
+            stages: (0..count)
+                .map(|stage_index| skippy_protocol::StageTopologyEntry {
+                    stage_id: format!("stage-{stage_index}"),
+                    stage_index,
+                    host: None,
+                    endpoint: format!("tcp://127.0.0.1:{}", 9000 + stage_index),
+                    layer_start: stage_index * 4,
+                    layer_end: (stage_index + 1) * 4,
+                    load_mode: skippy_protocol::LoadMode::RuntimeSlice,
+                })
+                .collect(),
+        };
+
+        let cases = [
+            (
+                "unsplit without topology",
+                StageConfig {
+                    downstream: None,
+                    ..StageConfig::default()
+                },
+                None,
+                UpstreamReturnTarget::ReverseOnly,
+            ),
+            (
+                "unsplit with topology",
+                StageConfig {
+                    downstream: None,
+                    ..StageConfig::default()
+                },
+                Some(topology_for(1)),
+                UpstreamReturnTarget::ReverseOnly,
+            ),
+            (
+                "2-stage with topology",
+                StageConfig {
+                    downstream: Some(stage_peer(1)),
+                    ..StageConfig::default()
+                },
+                Some(topology_for(2)),
+                UpstreamReturnTarget::DirectToFinal,
+            ),
+            (
+                "3-stage with topology",
+                StageConfig {
+                    downstream: Some(stage_peer(1)),
+                    ..StageConfig::default()
+                },
+                Some(topology_for(3)),
+                UpstreamReturnTarget::ReverseOnly,
+            ),
+            (
+                "2-stage without topology",
+                StageConfig {
+                    downstream: Some(stage_peer(1)),
+                    ..StageConfig::default()
+                },
+                None,
+                UpstreamReturnTarget::DirectToFinal,
+            ),
+        ];
+
+        for (label, config, topology, expected) in cases {
+            assert_eq!(
+                UpstreamReturnTarget::resolve(&config, topology.as_ref()),
+                expected,
+                "{label}"
+            );
+        }
+    }
+
+    #[test]
+    fn shutdown_with_zero_subscribers_stays_cancelled_and_never_hangs_concurrent_attach() {
+        let idle_hub = Arc::new(PredictionReturnHub::default());
+        idle_hub.shutdown();
+        assert!(idle_hub.is_shutdown());
+        let late_watch = idle_hub.subscribe_shutdown();
+        assert!(
+            late_watch.is_requested(),
+            "shutdown with zero subscribers must remain observable for later subscribers"
+        );
+        let (_attach_tx, attach_rx) = tokio_mpsc::unbounded_channel();
+        let late_reactor =
+            spawn_reactor_thread(None, Arc::downgrade(&idle_hub), late_watch, attach_rx).unwrap();
+        let (late_done_tx, late_done_rx) = mpsc::sync_channel(1);
+        thread::spawn(move || {
+            let _ = late_reactor.join();
+            let _ = late_done_tx.send(());
+        });
+        late_done_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("reactor subscribed after zero-subscriber shutdown must exit immediately");
+
+        for _ in 0..8 {
+            let hub = Arc::new(PredictionReturnHub::default());
+            let receiver = hub.register(111, 113).unwrap();
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+            let (_server, _) = listener.accept().unwrap();
+
+            let barrier = Arc::new(std::sync::Barrier::new(2));
+            let shutdown_hub = hub.clone();
+            let shutdown_barrier = barrier.clone();
+            let (done_tx, done_rx) = mpsc::sync_channel(1);
+            let shutdown_thread = thread::spawn(move || {
+                shutdown_barrier.wait();
+                shutdown_hub.shutdown();
+                let _ = done_tx.send(());
+            });
+
+            barrier.wait();
+            receiver.attach_opened_stream(client);
+            drop(receiver);
+
+            done_rx
+                .recv_timeout(Duration::from_secs(2))
+                .expect("concurrent shutdown while attaching reactor must not hang");
+            shutdown_thread.join().unwrap();
+            assert!(hub.subscribe_shutdown().is_requested());
+        }
+    }
+
+    #[test]
+    fn speculative_stream_truncated_first_reply_fails_immediately() {
+        let hub = Arc::new(PredictionReturnHub::default());
+        let receiver = hub.register(121, 123).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (mut server, _) = listener.accept().unwrap();
+        assert!(receiver.attach_opened_stream(client));
+
+        server.write_all(&[1_u8, 0, 0, 0]).unwrap();
+        server.flush().unwrap();
+        let _ = server.shutdown(Shutdown::Both);
+        drop(server);
+
+        let started = Instant::now();
+        let error = receiver
+            .recv_expected_timeout(WireReplyKind::PredictedToken, Duration::from_secs(5))
+            .expect_err("truncated first reply on a speculative stream must fail the waiter");
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "truncated first reply must fail immediately, took {:?}",
+            started.elapsed()
+        );
+        assert!(
+            error.to_string().contains("closed before the next reply"),
+            "unexpected error: {error:#}"
+        );
     }
 }

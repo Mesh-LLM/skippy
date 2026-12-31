@@ -43,6 +43,7 @@ pub const FEATURE_SPEECH_RECOGNITION: u64 =
 pub const FEATURE_CLEF_DECISIONS: u64 = bindings::skippy::skippy_ffi_bridge_feature_clef_decisions;
 /// Native span and GPU command timing callbacks (`skippy/tracing.h`).
 pub const FEATURE_NATIVE_TRACING: u64 = bindings::skippy::skippy_ffi_bridge_feature_native_tracing;
+pub const FEATURE_TURBO4_KV: u64 = bindings::skippy::skippy_ffi_bridge_feature_turbo4_kv;
 
 pub const NATIVE_SPAN_V1_ABI_VERSION: u32 = 1;
 /// Set in every native span id, so span ids never collide with caller tags.
@@ -93,6 +94,7 @@ impl Default for WorkloadInfoV1 {
 }
 
 pub type IterationRequest = bindings::skippy::skippy_iteration_request;
+pub type VerifyRequest = bindings::skippy::skippy_verify_request;
 pub type TokenScoreRequest = bindings::skippy::skippy_token_score_request;
 pub type SystemOneSlot = bindings::skippy::skippy_system_one_slot;
 pub type LayaInfoV1 = bindings::skippy::skippy_laya_info_v1;
@@ -384,6 +386,7 @@ pub type ClefModel = bindings::skippy::skippy_clef_model;
 pub type AsrModel = bindings::skippy::skippy_asr_model;
 pub type AsrResult = bindings::skippy::skippy_asr_result;
 pub type NgramCache = bindings::skippy::skippy_ngram_cache;
+pub type OutputHeadProjector = bindings::skippy::skippy_output_head_projector;
 pub type Session = bindings::skippy::skippy_session;
 pub type ModelInfo = bindings::skippy::skippy_model_info;
 
@@ -414,6 +417,34 @@ pub type SkippySessionExportResidentFullStateFn = unsafe extern "C" fn(
     output: *mut c_void,
     output_capacity: usize,
     out_bytes: *mut usize,
+    out_error: *mut *mut Error,
+) -> Status;
+
+pub type SkippyVerifyBatchSampledFn = unsafe extern "C" fn(
+    requests: *const VerifyRequest,
+    request_count: usize,
+    out_error: *mut *mut Error,
+) -> Status;
+
+pub type SkippyModelLlamaContextFn =
+    unsafe extern "C" fn(model: *const Model) -> *const bindings::skippy::llama_context;
+
+pub type SkippyOutputHeadProjectorCreateFn = unsafe extern "C" fn(
+    target_ctx: *const bindings::skippy::llama_context,
+    out_projector: *mut *mut OutputHeadProjector,
+    out_error: *mut *mut Error,
+) -> Status;
+
+pub type SkippyOutputHeadProjectorFreeFn =
+    unsafe extern "C" fn(projector: *mut OutputHeadProjector);
+
+pub type SkippyOutputHeadProjectorArgmaxFn = unsafe extern "C" fn(
+    projector: *mut OutputHeadProjector,
+    hidden_states: *const f32,
+    row_count: usize,
+    hidden_width: usize,
+    out_tokens: *mut i32,
+    out_token_capacity: usize,
     out_error: *mut *mut Error,
 ) -> Status;
 
