@@ -32,6 +32,10 @@ Model commands support `recommended`, `installed`, `search`, `show`, `download`,
 Each accepts `--json`; standalone Skippy also honors its global `--output` modes.
 Deletion, cleanup, and pruning preview their scope unless `--yes` is supplied.
 
+`show`, `download`, `installed` and `delete` also accept one exact NInfer file,
+such as `owner/repo@revision:model.ninfer`. Such a file needs a separately
+installed engine, so `show` gives no estimate of whether it fits this machine.
+
 Existing JSON consumers retain the legacy `mesh_managed`, `mesh_cache_dir`,
 and `mesh_managed_only` field spellings. These are compatibility keys for
 Skippy-owned usage records; they do not select another product's cache or code.

@@ -1,9 +1,9 @@
 use super::formatters::{
     ConsoleFormatter, DownloadRenderInput, DownloadStats, InstalledRow, ModelsFormatter,
     SearchFormatter, catalog_model_capabilities, filter_label, fit_hint_for_size_label,
-    format_count, format_installed_size, format_relative_timestamp, format_source_label,
-    huggingface_cache_dir, huggingface_repo_url, installed_model_kind, model_kind_code, sort_label,
-    variant_selector_label,
+    fit_size_label, format_count, format_generates_text, format_installed_size,
+    format_relative_timestamp, format_source_label, huggingface_cache_dir, huggingface_repo_url,
+    installed_model_kind, model_kind_code, sort_label, variant_selector_label,
 };
 use crate::models::storage::{
     DeleteResult as CliDeleteResult, ResolvedModel as CliResolvedModel, remote_catalog,
@@ -98,6 +98,7 @@ fn styled_label(value: &str, colors: bool) -> String {
 fn plain_model_kind(kind: &str) -> &'static str {
     match model_kind_code(kind) {
         "gguf" => "GGUF",
+        "ninfer" => "NInfer",
         _ => "unknown",
     }
 }
@@ -426,7 +427,7 @@ impl ModelsFormatter for ConsoleFormatter {
                 writeln!(&mut output, "   last used: {}", label)?;
             }
             let mut caps = Vec::new();
-            if row.format == skippy_model_artifact::ModelFormat::Gguf {
+            if format_generates_text(row.format) {
                 caps.push("💬 text".to_string());
             }
             if row.capabilities.multimodal_label().is_some() {
@@ -488,7 +489,7 @@ impl ModelsFormatter for ConsoleFormatter {
         writeln!(out, "Source: {}", format_source_label(details.source))?;
         if let Some(size) = details.size_label.as_deref() {
             writeln!(out, "Size: {size}")?;
-            if let Some(fit) = fit_hint_for_size_label(size) {
+            if let Some(fit) = fit_size_label(details).and_then(fit_hint_for_size_label) {
                 writeln!(out, "Fit: {}", fit)?;
             }
         }

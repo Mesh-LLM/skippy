@@ -141,7 +141,8 @@ Responses truncation must preserve the complete input; `"auto"` is rejected.
 The separate `/v1/responses/compact` operation is explicit and does not inherit
 that marker.
 
-From 90% of the context limit, compaction removes old retry messages, then tool
+Compaction is off by default. `--compact`, or `"mesh_compact": true` in a request,
+turns it on. From 90% of the context limit, it removes old retry messages, then tool
 results from the oldest on, until the estimate is at 80%. The results that the
 model has not answered yet, those of a last assistant message with `tool_calls`,
 are never removed: a result that is too large on its own reaches the backend,

@@ -1,0 +1,14 @@
+NInfer
+
+This engine contains GPU kernels derived from NInfer by the NInfer
+contributors, https://github.com/Neroued/ninfer, licensed under the Apache
+License, Version 2.0. The license text is the one above.
+
+Revisions used:
+  d44ab58408aa389728cd8b1ee50179527e1f3e0d
+  dc60e8e94c3562386389b3ded024223e7000ffd1
+  e31bc99b13f517c8aae70b997b7c4a49b4dcdc5d
+
+The kernels were modified: they were ported from CUDA C++ to Rust and adapted
+to this engine. In the Skippy source, each derived file under
+crates/skippy-specialize/kernels names its original path and its changes.

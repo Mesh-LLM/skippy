@@ -84,6 +84,19 @@ test('runtime and packaging changes still select hardware, including mixed PRs',
   }
 });
 
+test('engine registry, recipes and packaging scripts select the engine products job', () => {
+  for (const file of [
+    'ci/engines.json', 'ci/engines.just', 'ci/specialize.just', 'scripts/engine.py',
+    'scripts/lib/engine_release.py', 'scripts/ci-engine-products.sh', 'scripts/specialize-ptx.sh',
+    'crates/skippy-engine-ninfer/fixtures/descriptor.json',
+  ]) {
+    const selected = route([file]);
+    assert.equal(selected.automation, true, file);
+    assert.equal(selected.code, true, file);
+    assert.deepEqual([...expectedWorkflows([{ filename: file }]).keys()].includes('.github/workflows/ci.yml'), true, file);
+  }
+});
+
 test('recent PR snapshots distinguish reporting from real package inputs', () => {
   const pr = number => snapshots.find(pr => pr.number === number).files;
   assert.deepEqual(route(pr(165)), { automation: true, code: false, packages: false, inference: true });

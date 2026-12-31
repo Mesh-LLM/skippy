@@ -226,7 +226,7 @@ fn tokenize_media(
     let mut decoded = DecodedMediaBudget::default();
     for item in media {
         if item.bytes.is_empty() {
-            return Err(anyhow!("media item must not be empty"));
+            return Err(MediaRejected::new("media item must not be empty").into());
         }
         check_declared_media_size(&item.bytes)?;
         let wrapper = unsafe {
@@ -244,8 +244,15 @@ fn tokenize_media(
             raw: wrapper.bitmap,
             video: wrapper.video_ctx,
         };
+        // A null bitmap is about the media sent, not about this host. The
+        // projector has not run yet, and `build-llama.sh` turns `MTMD_VIDEO`
+        // off, so WebP and video never depend on an ffmpeg installed here.
         if bitmap.raw.is_null() {
-            return Err(anyhow!("failed to decode media item for projector"));
+            return Err(MediaRejected::new(
+                "media item could not be decoded; send a JPEG, PNG, BMP or GIF image, \
+                 or WAV, MP3 or FLAC audio if the model takes audio",
+            )
+            .into());
         }
         decoded.charge(unsafe { skippy_ffi::mtmd_bitmap_get_n_bytes(bitmap.raw) })?;
         bitmaps.push(bitmap);

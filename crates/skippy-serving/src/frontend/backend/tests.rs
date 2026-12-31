@@ -397,6 +397,28 @@ pub(super) fn hooks_test_backend(
     }
 }
 
+#[test]
+fn text_with_a_nul_character_is_the_clients_error() {
+    let backend = hooks_test_backend(None);
+    let error = backend.tokenize("a\0b").unwrap_err();
+    assert_eq!(
+        error.status(),
+        axum::http::StatusCode::BAD_REQUEST,
+        "{error}"
+    );
+
+    for (input, param) in [(json!("a\0b"), "input"), (json!(["a\0b"]), "input[0]")] {
+        let request = serde_json::from_value(json!({"model": "m", "input": input})).unwrap();
+        let error = backend.prepare_embedding_inputs(request).unwrap_err();
+        assert_eq!(
+            error.status(),
+            axum::http::StatusCode::BAD_REQUEST,
+            "{error}"
+        );
+        assert_eq!(error.body().error.param.as_deref(), Some(param));
+    }
+}
+
 /// Construct a stage-zero embedded topology for non-chat admission tests.
 fn embedded_non_chat_test_mode(config: skippy_protocol::StageConfig) -> InferenceBackendMode {
     let upstream_return_target =

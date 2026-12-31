@@ -8,7 +8,9 @@ export MACOSX_DEPLOYMENT_TARGET := if macos_target == "" { trim(read(justfile_di
 default: build
 
 import "ci/automation.just"
+import "ci/engines.just"
 import "ci/inference.just"
+import "ci/specialize.just"
 
 docs-install:
     @npm ci --prefix docs-site
@@ -672,7 +674,12 @@ ci-gpu-image-smoke backend arch="amd64":
       test -s /etc/skippy-ci-image-id
       test "$(id -u)" = 1001
       test "$SKIPPY_CI_BACKEND" = "{{ backend }}"
+      ldd --version | head -n 1 | grep -F "2.35"
       case "$SKIPPY_CI_BACKEND" in
+        runtime)
+          test ! -e /usr/local/cuda
+          test ! -e /opt/rocm
+          ;;
         cuda13)
           test -s /usr/local/cuda/EULA.txt
           /usr/local/cuda-13.1/bin/nvcc --version | grep -F "release 13.1,"
@@ -755,6 +762,11 @@ release-prepare-candidate tag input_dir:
 [positional-arguments]
 release-verify directory="dist/release":
     @"{{ automation_python }}" scripts/ci-release.py verify "$@"
+
+# Add each packaged engine's device qualification status to a release body.
+[positional-arguments]
+release-engine-notes directory body:
+    @"{{ automation_python }}" scripts/ci-release.py engine-notes "$@"
 
 [positional-arguments]
 release-select tag index:

@@ -2,9 +2,9 @@
 //!
 //! Memory-only placement fills the largest node first, which on a
 //! heterogeneous split leaves the pipeline paced by whichever stage is slowest
-//! while the faster stages idle. Under concurrent load a pipeline runs at the
-//! rate of its slowest stage, so the throughput-optimal cut is the one that
-//! minimises the maximum per-stage decode time.
+//! while the faster stages idle. At saturation the slowest stage sets the
+//! cycle time. With fewer independent requests than stages, the total work
+//! per token divided by the available lanes also bounds the cycle time.
 //!
 //! Decode is weight-bandwidth bound: a stage's per-token time is approximately
 //! the weight bytes it holds divided by the rate its node streams weights. That
@@ -15,13 +15,9 @@
 //!
 //! # Two objectives, because throughput and latency do not want the same cut
 //!
-//! Minimising the *maximum* stage time is right for aggregate throughput: at
-//! saturation the pipeline emits a token per lane every bottleneck period, so
-//! levelling the stages is what raises the fleet rate.
-//!
 //! A single in-flight request is not paced by the bottleneck. Its stages run
 //! serialised per token, so its decode time is the *sum* over stages of
-//! `bytes_i / rate_i` — the hop term is `(S-1)·2·RTT`, which is the same for
+//! `bytes_i / rate_i` — the ring's network cost is the same for
 //! every cut over a fixed node set and therefore does not affect the choice.
 //! Minimising a sum, not a maximum, means packing the fastest node to its
 //! memory limit and spilling only what will not fit. That is a different cut:
@@ -39,7 +35,7 @@ const NANOS_PER_SECOND: u128 = 1_000_000_000;
 /// What a placement is being optimised for.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum PlacementObjective {
-    /// Minimise the slowest stage, so the saturated pipeline cycles faster.
+    /// Minimise the pipeline cycle given its bottleneck and available lanes.
     #[default]
     Throughput,
     /// Minimise total serial decode time for one in-flight request.
@@ -66,9 +62,9 @@ impl PlacementObjective {
         // Saturating throughout because `UNREACHABLE` is `u128::MAX`; a sum
         // that overflowed would otherwise wrap into a cheap-looking cut.
         match self {
-            // Primary: the bottleneck. The secondary stays zero so ordering is
-            // decided entirely by the primary and the existing later-start tie
-            // break, keeping shipped `--auto-balance` placements identical.
+            // First minimise the bottleneck. A later stage can erase the
+            // advantage of a lower prefix maximum, so comparing serial time
+            // here would discard potentially better prefixes.
             Self::Throughput => (before.0.max(stage), 0),
             // Primary: total serial time. Secondary: the bottleneck, so the
             // flattest of the latency-optimal cuts wins.
@@ -93,16 +89,29 @@ pub struct StageDecodeEstimate {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ThroughputEstimate {
     pub stages: Vec<StageDecodeEstimate>,
-    /// The largest per-stage time. At saturation the pipeline emits one token
-    /// per lane every `bottleneck_decode_nanos`.
+    /// Largest per-stage time, the compute cycle at saturation.
     pub bottleneck_decode_nanos: u64,
 }
 
 impl ThroughputEstimate {
+    /// Compute time per token at the requested concurrency, excluding links.
+    /// Below saturation the serial work per lane can dominate the slowest stage.
+    #[must_use]
+    pub fn cycle_nanos(&self, lanes: std::num::NonZeroUsize) -> u128 {
+        let serial = self.stages.iter().map(|s| u128::from(s.decode_nanos)).sum();
+        cycle_nanos(serial, self.bottleneck_decode_nanos.into(), lanes.get())
+    }
+
     /// Fraction of the pipeline cycle each stage spends idle waiting for the
     /// bottleneck, in basis points (0 = never idle, 10_000 = always idle).
     pub fn idle_basis_points(&self) -> Vec<u32> {
-        let bottleneck = u128::from(self.bottleneck_decode_nanos.max(1));
+        self.idle_basis_points_for_lanes(std::num::NonZeroUsize::MAX)
+    }
+
+    /// Share of the compute cycle spent idle, including finite lane count.
+    #[must_use]
+    pub fn idle_basis_points_for_lanes(&self, lanes: std::num::NonZeroUsize) -> Vec<u32> {
+        let bottleneck = self.cycle_nanos(lanes).max(1);
         self.stages
             .iter()
             .map(|stage| {
@@ -125,7 +134,8 @@ pub(super) fn estimate_throughput(
     let mut estimates = Vec::with_capacity(stages.len());
     for stage in stages {
         let speed = node_speed(nodes, &stage.node_id)?;
-        let bytes = sum_u64(&layer_weights[stage.layer_start as usize..stage.layer_end as usize]);
+        let bytes =
+            sum_u64(layer_weights.get(stage.layer_start as usize..stage.layer_end as usize)?);
         estimates.push(StageDecodeEstimate {
             stage_index: stage.stage_index,
             node_id: stage.node_id.clone(),
@@ -148,103 +158,211 @@ pub(super) fn estimate_throughput(
 /// Re-cut the layer boundaries of `stages` for `objective`, keeping the node
 /// order (and so stage 0) and each node's memory limit.
 ///
-/// `Throughput` makes the slowest stage as fast as possible; `Latency`
+/// `Throughput` minimises the estimated cycle time; `Latency`
 /// minimises the total serial decode time of one request. Returns `None` when a
 /// node lacks a speed estimate or no feasible cut exists; callers keep the
 /// memory-only placement in that case. The result is exact for either
-/// objective: a dynamic program over contiguous partitions,
-/// `O(stages · layers²)`.
-#[allow(
-    clippy::needless_range_loop,
-    reason = "the dynamic program indexes the cost, cut and prefix tables by the same layer boundary"
-)]
+/// objective. Each partition pass is `O(stages · layers²)`.
 pub(super) fn balance_stages(
     stages: &[TopologyStagePlan],
     nodes: &[UsableNode],
     layer_weights: &[u64],
     layer_required_bytes: &[u64],
     objective: PlacementObjective,
+    lanes: usize,
+    admits: super::StageAdmission<'_>,
+) -> Option<Vec<TopologyStagePlan>> {
+    let order = stages
+        .iter()
+        .map(|stage| nodes.iter().find(|node| node.node_id == stage.node_id))
+        .collect::<Option<Vec<_>>>()?;
+    let mut balanced = place_order(
+        &order,
+        layer_weights,
+        layer_required_bytes,
+        objective,
+        lanes,
+        admits,
+    )?;
+    for (new, current) in balanced.iter_mut().zip(stages) {
+        new.stage_id.clone_from(&current.stage_id);
+        new.stage_index = current.stage_index;
+    }
+    Some(balanced)
+}
+
+/// Solve a candidate order directly. Greedily filling an earlier stage can
+/// strand a large layer on a small worker even when a legal partition exists.
+pub(super) fn place_order(
+    order: &[&UsableNode],
+    layer_weights: &[u64],
+    layer_required_bytes: &[u64],
+    objective: PlacementObjective,
+    lanes: usize,
+    admits: super::StageAdmission<'_>,
 ) -> Option<Vec<TopologyStagePlan>> {
     let layer_count = layer_weights.len();
-    let stage_count = stages.len();
+    let stage_count = order.len();
     if stage_count == 0 || stage_count > layer_count || layer_required_bytes.len() != layer_count {
         return None;
     }
     let mut speeds = Vec::with_capacity(stage_count);
     let mut capacities = Vec::with_capacity(stage_count);
-    for stage in stages {
-        let node = nodes.iter().find(|node| node.node_id == stage.node_id)?;
+    for node in order {
         speeds.push(node.decode_bytes_per_second.filter(|speed| *speed > 0)?);
         capacities.push(node.usable_vram_bytes);
     }
+    // Equal rates make the serial cost constant. Rounding each stage up
+    // separately can otherwise prefer an 11/1 cut over 6/6 by one ns.
+    let uniform = speeds.iter().all(|&speed| speed == speeds[0]);
+    let objective = if uniform {
+        PlacementObjective::Throughput
+    } else {
+        objective
+    };
 
     let weight_prefix = prefix_sums(layer_weights);
     let required_prefix = prefix_sums(layer_required_bytes);
-    let range_weight = |start: usize, end: usize| weight_prefix[end] - weight_prefix[start];
-    let range_required = |start: usize, end: usize| required_prefix[end] - required_prefix[start];
-
-    // best[s][end]: minimal objective cost placing layers 0..end on stages
-    // 0..=s, with stage s ending at `end` — the bottleneck under `Throughput`,
-    // the running total under `Latency`. `cut[s][end]` records where stage s
-    // starts.
-    let mut best = vec![vec![UNREACHABLE; layer_count + 1]; stage_count];
-    let mut cut = vec![vec![0usize; layer_count + 1]; stage_count];
-    for end in 1..=layer_count - (stage_count - 1) {
-        if range_required(0, end) <= u128::from(capacities[0]) {
-            best[0][end] =
-                objective.accumulate((0, 0), stage_nanos(range_weight(0, end), speeds[0]));
-        }
-    }
-    for stage in 1..stage_count {
-        let later_stages = stage_count - 1 - stage;
-        for end in stage + 1..=layer_count - later_stages {
-            for start in stage..end {
-                let previous = best[stage - 1][start];
-                if previous == UNREACHABLE {
-                    continue;
-                }
-                if range_required(start, end) > u128::from(capacities[stage]) {
-                    continue;
-                }
-                let cost = objective.accumulate(
-                    previous,
-                    stage_nanos(range_weight(start, end), speeds[stage]),
-                );
-                // Ties go to the later start, which gives earlier stages more
-                // layers; deterministic, and stable when stages are balanced.
-                if cost <= best[stage][end] {
-                    best[stage][end] = cost;
-                    cut[stage][end] = start;
-                }
-            }
-        }
-    }
-    if best[stage_count - 1][layer_count] == UNREACHABLE {
-        return None;
-    }
-
-    let mut ends = vec![0usize; stage_count];
-    let mut end = layer_count;
-    for stage in (0..stage_count).rev() {
-        ends[stage] = end;
-        end = if stage == 0 { 0 } else { cut[stage][end] };
-    }
+    let solve = |objective, limit| {
+        partition(
+            &weight_prefix,
+            &required_prefix,
+            &speeds,
+            &capacities,
+            objective,
+            limit,
+            |stage, start, end| {
+                admits.is_none_or(|admit| {
+                    admit(
+                        &order[stage].node_id,
+                        start,
+                        &layer_required_bytes[start..end],
+                    )
+                })
+            },
+        )
+    };
+    let ends = if uniform || objective == PlacementObjective::Latency {
+        solve(objective, None)?.1
+    } else {
+        throughput_cut(lanes, stage_count, solve)?
+    };
     let mut start = 0usize;
-    let balanced = stages
+    let balanced = order
         .iter()
         .zip(ends)
-        .map(|(stage, end)| {
+        .enumerate()
+        .map(|(index, (node, end))| {
             let plan = TopologyStagePlan {
+                stage_id: format!("stage-{index}"),
+                stage_index: index as u32,
+                node_id: node.node_id.clone(),
                 layer_start: start as u32,
                 layer_end: end as u32,
-                parameter_bytes: range_weight(start, end) as u64,
-                ..stage.clone()
+                parameter_bytes: (weight_prefix[end] - weight_prefix[start]) as u64,
             };
             start = end;
             plan
         })
         .collect();
     Some(balanced)
+}
+
+pub(super) fn cycle_nanos(serial: u128, bottleneck: u128, lanes: usize) -> u128 {
+    bottleneck.max(serial.div_ceil(lanes as u128))
+}
+
+/// A cycle of T ns is possible exactly when every stage takes at most T
+/// and the least serial work under that cap fits in lanes * T. The predicate
+/// is monotone. Only search between the saturated and serial optima when
+/// neither alone reaches the bound. Retain the fastest serial cut on ties.
+fn throughput_cut(
+    lanes: usize,
+    stages: usize,
+    solve: impl Fn(PlacementObjective, Option<u128>) -> Option<(Cost, Vec<usize>)>,
+) -> Option<Vec<usize>> {
+    use PlacementObjective::{Latency, Throughput};
+    if lanes == 1 {
+        return Some(solve(Latency, None)?.1);
+    }
+    let peak = solve(Throughput, None)?.0.0;
+    let ((work, _), balanced) = solve(Latency, Some(peak))?;
+    if lanes >= stages || cycle_nanos(work, peak, lanes) == peak {
+        return Some(balanced);
+    }
+    let ((serial, slowest), fastest) = solve(Latency, None)?;
+    let mut low = cycle_nanos(serial, peak, lanes);
+    if slowest <= low {
+        return Some(fastest);
+    }
+    let mut high = slowest.min(cycle_nanos(work, peak, lanes));
+    while low < high {
+        let mid = low + (high - low) / 2;
+        let ((total, _), _) = solve(Latency, Some(mid))?;
+        if total.div_ceil(lanes as u128) <= mid {
+            high = mid;
+        } else {
+            low = mid + 1;
+        }
+    }
+    Some(solve(Latency, Some(low))?.1)
+}
+
+/// Each row holds the minimum cost of placing a prefix ending at a given
+/// layer boundary. Only the previous row and the chosen starts are needed
+/// for the next row and reconstruction respectively.
+#[must_use]
+fn partition(
+    weights: &[u128],
+    required: &[u128],
+    speeds: &[u64],
+    capacities: &[u64],
+    objective: PlacementObjective,
+    limit: Option<u128>,
+    admits: impl Fn(usize, usize, usize) -> bool,
+) -> Option<(Cost, Vec<usize>)> {
+    let layers = weights.len() - 1;
+    let mut previous = vec![UNREACHABLE; layers + 1];
+    previous[0] = (0, 0);
+    let mut cuts = vec![vec![0; layers + 1]; speeds.len()];
+    for (stage, starts) in cuts.iter_mut().enumerate() {
+        let mut current = vec![UNREACHABLE; layers + 1];
+        let remaining = speeds.len() - stage - 1;
+        let first_end = if remaining == 0 { layers } else { stage + 1 };
+        for end in first_end..=layers - remaining {
+            let last_start = if stage == 0 { 0 } else { end - 1 };
+            // A longer suffix cannot reduce memory or compute cost. On
+            // exact ties retain the later start for deterministic cuts.
+            for start in (stage..=last_start).rev() {
+                if required[end] - required[start] > u128::from(capacities[stage]) {
+                    break;
+                }
+                if previous[start] == UNREACHABLE || !admits(stage, start, end) {
+                    continue;
+                }
+                let time = stage_nanos(weights[end] - weights[start], speeds[stage]);
+                if limit.is_some_and(|max| time > max) {
+                    break;
+                }
+                let cost = objective.accumulate(previous[start], time);
+                if cost < current[end] {
+                    current[end] = cost;
+                    starts[end] = start;
+                }
+            }
+        }
+        previous = current;
+    }
+    if previous[layers] == UNREACHABLE {
+        return None;
+    }
+    let mut end = layers;
+    let mut ends = vec![0; speeds.len()];
+    for (slot, starts) in ends.iter_mut().zip(cuts).rev() {
+        *slot = end;
+        end = starts[end];
+    }
+    Some((previous[layers], ends))
 }
 
 fn node_speed(nodes: &[UsableNode], node_id: &str) -> Option<u64> {
@@ -259,7 +377,7 @@ fn decode_nanos(bytes: u64, bytes_per_second: u64) -> u64 {
     stage_nanos(u128::from(bytes), bytes_per_second).min(u128::from(u64::MAX)) as u64
 }
 
-fn stage_nanos(bytes: u128, bytes_per_second: u64) -> u128 {
+pub(super) fn stage_nanos(bytes: u128, bytes_per_second: u64) -> u128 {
     (bytes * NANOS_PER_SECOND).div_ceil(u128::from(bytes_per_second))
 }
 
@@ -284,6 +402,7 @@ mod tests {
             node_id: id.to_string(),
             usable_vram_bytes: usable,
             stage_transfer_latency_ms: None,
+            probe_imputed: false,
             decode_bytes_per_second: speed,
         }
     }
@@ -297,6 +416,45 @@ mod tests {
             layer_end: end,
             parameter_bytes: 0,
         }
+    }
+
+    #[test]
+    fn idle_time_includes_the_wait_for_the_next_lane() {
+        let nodes = [
+            node("a", 100, Some(1000)),
+            node("b", 100, Some(1000)),
+            node("c", 100, Some(1000)),
+        ];
+        let stages = [
+            stage(0, "a", 0, 1),
+            stage(1, "b", 1, 2),
+            stage(2, "c", 2, 3),
+        ];
+        let estimate = estimate_throughput(&stages, &nodes, &[1, 1, 1]).unwrap();
+        assert_eq!(estimate.idle_basis_points(), [0; 3]);
+        assert_eq!(
+            estimate.idle_basis_points_for_lanes(std::num::NonZeroUsize::new(2).unwrap()),
+            [3333; 3],
+        );
+    }
+
+    #[test]
+    fn rebalance_keeps_searching_when_the_fastest_cut_exceeds_a_device_limit() {
+        let weights = [100; 6];
+        let nodes = [node("fast", 1000, Some(800)), node("slow", 1000, Some(100))];
+        let stages = [stage(0, "fast", 0, 1), stage(1, "slow", 1, 6)];
+        let balanced = balance_stages(
+            &stages,
+            &nodes,
+            &weights,
+            &weights,
+            PlacementObjective::Throughput,
+            2,
+            Some(&|id, start, costs| id == "fast" || (start == 2 && costs.len() == 4)),
+        )
+        .unwrap();
+        assert_eq!(balanced[0].layer_end, 2);
+        assert_eq!(balanced[1].layer_start, 2);
     }
 
     #[test]
@@ -316,6 +474,8 @@ mod tests {
             &weights,
             &required,
             PlacementObjective::Throughput,
+            stages.len(),
+            None,
         )
         .unwrap();
 
@@ -325,6 +485,14 @@ mod tests {
         let before = estimate_throughput(&stages, &nodes, &weights).unwrap();
         let after = estimate_throughput(&balanced, &nodes, &weights).unwrap();
         assert!(after.bottleneck_decode_nanos < before.bottleneck_decode_nanos);
+        assert_eq!(
+            after.cycle_nanos(std::num::NonZeroUsize::MIN),
+            u128::from(after.stages[0].decode_nanos) + u128::from(after.stages[1].decode_nanos)
+        );
+        assert_eq!(
+            after.cycle_nanos(std::num::NonZeroUsize::new(2).unwrap()),
+            u128::from(after.bottleneck_decode_nanos)
+        );
     }
 
     #[test]
@@ -342,6 +510,8 @@ mod tests {
             &weights,
             &weights,
             PlacementObjective::Throughput,
+            stages.len(),
+            None,
         )
         .unwrap();
 
@@ -370,6 +540,8 @@ mod tests {
             &weights,
             &required,
             PlacementObjective::Throughput,
+            stages.len(),
+            None,
         )
         .unwrap();
         let latency = balance_stages(
@@ -378,6 +550,8 @@ mod tests {
             &weights,
             &required,
             PlacementObjective::Latency,
+            stages.len(),
+            None,
         )
         .unwrap();
 
@@ -412,6 +586,8 @@ mod tests {
             &weights,
             &weights,
             PlacementObjective::Latency,
+            stages.len(),
+            None,
         )
         .unwrap();
 
@@ -437,7 +613,16 @@ mod tests {
         let stages = [stage(0, "a", 0, 9), stage(1, "b", 9, 10)];
 
         for objective in [PlacementObjective::Throughput, PlacementObjective::Latency] {
-            let balanced = balance_stages(&stages, &nodes, &weights, &weights, objective).unwrap();
+            let balanced = balance_stages(
+                &stages,
+                &nodes,
+                &weights,
+                &weights,
+                objective,
+                stages.len(),
+                None,
+            )
+            .unwrap();
             assert_eq!(balanced[0].layer_end, 5, "{objective:?}");
         }
     }
@@ -457,7 +642,9 @@ mod tests {
                 &nodes,
                 &weights,
                 &weights,
-                PlacementObjective::Latency
+                PlacementObjective::Latency,
+                stages.len(),
+                None,
             )
             .is_none()
         );
@@ -467,7 +654,9 @@ mod tests {
                 &nodes,
                 &weights,
                 &weights,
-                PlacementObjective::Throughput
+                PlacementObjective::Throughput,
+                stages.len(),
+                None,
             )
             .is_none()
         );
@@ -489,6 +678,8 @@ mod tests {
             &weights,
             &weights,
             PlacementObjective::Throughput,
+            stages.len(),
+            None,
         )
         .unwrap();
 
@@ -512,6 +703,8 @@ mod tests {
             &weights,
             &weights,
             PlacementObjective::Throughput,
+            stages.len(),
+            None,
         )
         .unwrap();
 
@@ -533,7 +726,9 @@ mod tests {
                 &nodes,
                 &weights,
                 &weights,
-                PlacementObjective::Throughput
+                PlacementObjective::Throughput,
+                stages.len(),
+                None,
             )
             .is_none()
         );
@@ -552,7 +747,9 @@ mod tests {
                 &nodes,
                 &weights,
                 &weights,
-                PlacementObjective::Throughput
+                PlacementObjective::Throughput,
+                stages.len(),
+                None,
             )
             .is_none()
         );
@@ -578,6 +775,8 @@ mod tests {
             &weights,
             &weights,
             PlacementObjective::Throughput,
+            stages.len(),
+            None,
         )
         .unwrap();
 

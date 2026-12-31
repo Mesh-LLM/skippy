@@ -469,6 +469,26 @@ pub fn realize_stage_admissions(
     graph_configuration_id: &str,
     backend_id: &str,
 ) -> anyhow::Result<Vec<skippy_protocol::StageAdmissionDescriptor>> {
+    realize_stage_admissions_with_limits(
+        package_dir,
+        ranges,
+        profiles,
+        graph_configuration_id,
+        backend_id,
+        None,
+    )
+}
+
+/// Like [`realize_stage_admissions`], with optional per-stage model tensor
+/// budgets after reserving runtime state, KV and any draft model.
+pub fn realize_stage_admissions_with_limits(
+    package_dir: &Path,
+    ranges: &[(u32, u32)],
+    profiles: &[StagePlannerProfile],
+    graph_configuration_id: &str,
+    backend_id: &str,
+    weight_limits: Option<&[u64]>,
+) -> anyhow::Result<Vec<skippy_protocol::StageAdmissionDescriptor>> {
     crate::native_runtime::ensure_native_runtime_available()?;
     let manifest_bytes = std::fs::read(package_dir.join("model-package.json"))
         .context("read package-v2 manifest for sidecar assignment")?;
@@ -522,15 +542,7 @@ pub fn realize_stage_admissions(
         planned_manifest.package_id == realized_manifest.package_id,
         "package identity changed between native planning and realization"
     );
-    planned
-        .iter()
-        .zip(&realized)
-        .map(|(planned, realized)| {
-            admit_stage_plan(planned, realized, &realized_manifest)
-                .context("admit independently realized native stage plan")?;
-            Ok(skippy_protocol::StageAdmissionDescriptor::from(planned))
-        })
-        .collect()
+    admit_chain(&planned, &realized, &realized_manifest, weight_limits)
 }
 
 /// Realize and admit a direct GGUF chain from an in-memory source-complete
@@ -543,6 +555,28 @@ pub fn realize_direct_gguf_stage_admissions(
     profiles: &[StagePlannerProfile],
     graph_configuration_id: &str,
     backend_id: &str,
+) -> anyhow::Result<Vec<skippy_protocol::StageAdmissionDescriptor>> {
+    realize_direct_gguf_stage_admissions_with_limits(
+        model_id,
+        identity,
+        ranges,
+        profiles,
+        graph_configuration_id,
+        backend_id,
+        None,
+    )
+}
+
+/// Like [`realize_direct_gguf_stage_admissions`], with optional per-stage model tensor
+/// budgets after reserving runtime state, KV and any draft model.
+pub fn realize_direct_gguf_stage_admissions_with_limits(
+    model_id: &str,
+    identity: &crate::package::SkippyPackageIdentity,
+    ranges: &[(u32, u32)],
+    profiles: &[StagePlannerProfile],
+    graph_configuration_id: &str,
+    backend_id: &str,
+    weight_limits: Option<&[u64]>,
 ) -> anyhow::Result<Vec<skippy_protocol::StageAdmissionDescriptor>> {
     crate::native_runtime::ensure_native_runtime_available()?;
     let (manifest, shard_paths) =
@@ -582,15 +616,32 @@ pub fn realize_direct_gguf_stage_admissions(
         planned_manifest.package_id == realized_manifest.package_id,
         "direct GGUF planning identity changed between native passes"
     );
-    planned
-        .iter()
-        .zip(&realized)
-        .map(|(planned, realized)| {
-            admit_stage_plan(planned, realized, &realized_manifest)
-                .context("admit independently realized direct GGUF stage plan")?;
-            Ok(skippy_protocol::StageAdmissionDescriptor::from(planned))
-        })
-        .collect()
+    admit_chain(&planned, &realized, &realized_manifest, weight_limits)
+}
+
+fn admit_chain(
+    planned: &[PlannedStageAdmission],
+    realized: &[RealizedStagePlan],
+    manifest: &PackageManifest,
+    weight_limits: Option<&[u64]>,
+) -> anyhow::Result<Vec<skippy_protocol::StageAdmissionDescriptor>> {
+    anyhow::ensure!(
+        planned.len() == realized.len()
+            && weight_limits.is_none_or(|limits| limits.len() == planned.len()),
+        "stage count differs between planned, realized and budgeted stages"
+    );
+    planned.iter().zip(realized).enumerate().map(|(index, (plan, stage))| {
+        let (_, bytes) = admit_and_measure(plan, stage, manifest)
+            .with_context(|| format!("admit independently realized stage {index}"))?;
+        if let Some(limits) = weight_limits {
+            anyhow::ensure!(
+                bytes <= limits[index],
+                "stage {index} needs {bytes} resident tensor bytes, exceeding its model budget of {}",
+                limits[index]
+            );
+        }
+        Ok(skippy_protocol::StageAdmissionDescriptor::from(plan))
+    }).collect()
 }
 
 fn ensure_strictly_sorted(
@@ -675,6 +726,14 @@ pub fn admit_stage_plan(
     realized: &RealizedStagePlan,
     manifest: &PackageManifest,
 ) -> Result<AdmittedStage, StagePlanAdmissionError> {
+    admit_and_measure(planned, realized, manifest).map(|(stage, _)| stage)
+}
+
+fn admit_and_measure(
+    planned: &PlannedStageAdmission,
+    realized: &RealizedStagePlan,
+    manifest: &PackageManifest,
+) -> Result<(AdmittedStage, u64), StagePlanAdmissionError> {
     ensure_strictly_sorted(&planned.resident_tensor_ids, |index, previous, current| {
         StagePlanAdmissionError::PlannedTensorIdsNotStrictlySorted {
             index,
@@ -738,7 +797,7 @@ pub fn admit_stage_plan(
     // Full package admission resolution: recomputes the package id from
     // manifest content, binds every resident tensor through the v2 catalog,
     // and resolves typed sidecar references. Fails closed on any mismatch.
-    manifest
+    let resolution = manifest
         .resolve_stage_admission(
             &skippy_package_format::stage_admission::StageAdmissionDescriptor {
                 package_id: realized.package_id.clone(),
@@ -748,14 +807,17 @@ pub fn admit_stage_plan(
         )
         .map_err(StagePlanAdmissionError::ManifestResolution)?;
 
-    Ok(AdmittedStage {
-        package_id: realized.package_id.clone(),
-        plan_id: realized.plan_id.clone(),
-        execution_contract: realized.execution_contract.clone(),
-        layer_start: realized.layer_start,
-        layer_end: realized.layer_end,
-        resident_tensor_ids: realized.resident_tensor_ids.clone(),
-    })
+    Ok((
+        AdmittedStage {
+            package_id: realized.package_id.clone(),
+            plan_id: realized.plan_id.clone(),
+            execution_contract: realized.execution_contract.clone(),
+            layer_start: realized.layer_start,
+            layer_end: realized.layer_end,
+            resident_tensor_ids: realized.resident_tensor_ids.clone(),
+        },
+        resolution.distinct_owned_stored_bytes,
+    ))
 }
 
 fn admit_profiles(
