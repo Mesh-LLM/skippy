@@ -16,27 +16,28 @@ impl StageOpenAiBackend {
         }
         let base = self.local_kv_message_base(session_key, request.ids);
         let identities = kv.lookup_identities(request.config, &base, 0, prefill_tokens);
-        let prepared = kv.prepare_exact_state_restore(&identities, true);
+        let prepared = kv.stage_exact_state_restore(
+            &identities,
+            true,
+            skippy_scheduler::step_plan::RestorePolicy::SplitBoundary,
+        );
         let mut restore_stats = StageReplyStats::default();
         let scheduler_kv = Arc::clone(kv);
         let scheduler_session_key = session_key.to_string();
         let scheduler_prefill_tokens = prefill_tokens.to_vec();
         let local_restore = self.iteration_scheduler.execute_global_mutation(
             "embedded-split-prefix-restore",
-            move |runtime| match scheduler_kv
-                .restore_prepared_exact_state(runtime, &scheduler_session_key, &prepared, None)
-                .map_err(openai_backend_error)?
-            {
-                Some(restored) => Ok(Some(restored.token_count)),
-                None => scheduler_kv
-                    .restore_resident_prefix(
+            move |runtime| {
+                scheduler_kv
+                    .restore_staged_exact_or_fallback(
                         runtime,
                         &scheduler_session_key,
-                        prepared.identities(),
+                        prepared,
                         &scheduler_prefill_tokens,
+                        None,
                     )
-                    .map_err(openai_backend_error)
-                    .map(|restored| restored.map(|restored| restored.token_count)),
+                    .map(|outcome| outcome.hit.map(|hit| hit.token_count()))
+                    .map_err(|error| openai_backend_error(error.into_anyhow()))
             },
         )?;
         let Some(local_restore) = local_restore else {

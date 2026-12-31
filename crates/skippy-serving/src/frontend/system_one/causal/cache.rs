@@ -19,23 +19,21 @@ impl DecisionSequence<'_> {
         }
         let base = self.backend.local_kv_message_base(&self.session, self.ids);
         let identities = kv.lookup_identities(&self.backend.config, &base, 0, tokens);
-        let prepared = kv.prepare_exact_state_restore(&identities, true);
+        let prepared = kv.stage_exact_state_restore(
+            &identities,
+            true,
+            skippy_scheduler::step_plan::RestorePolicy::SplitBoundary,
+        );
         let cache = kv.clone();
         let session = self.session.clone();
         let token_ids = tokens.to_vec();
         let restored = self.backend.iteration_scheduler.execute_global_mutation(
             "decision-prefix-restore",
             move |runtime| {
-                if let Some(hit) = cache
-                    .restore_prepared_exact_state(runtime, &session, &prepared, None)
-                    .map_err(openai_backend_error)?
-                {
-                    return Ok(hit.token_count);
-                }
                 cache
-                    .restore_resident_prefix(runtime, &session, prepared.identities(), &token_ids)
-                    .map(|hit| hit.map_or(0, |hit| hit.token_count))
-                    .map_err(openai_backend_error)
+                    .restore_staged_exact_or_fallback(runtime, &session, prepared, &token_ids, None)
+                    .map(|outcome| outcome.hit.map_or(0, |hit| hit.token_count()))
+                    .map_err(|error| openai_backend_error(error.into_anyhow()))
             },
         )?;
         if restored > tokens.len() {

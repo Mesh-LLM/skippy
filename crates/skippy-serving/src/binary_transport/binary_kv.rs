@@ -142,17 +142,17 @@ pub(super) fn binary_message_kv_attrs(
 pub(in crate::binary_transport) fn maybe_prefix_cache_control(
     config: &StageConfig,
     runtime: &mut crate::frontend::iteration_scheduler::GlobalRuntimeMutation<'_>,
-    prepared: Option<&PreparedPrefixControl>,
+    prepared: Option<PreparedPrefixControl>,
     telemetry: &Telemetry,
     session_id: &str,
     message: &StageWireMessage,
     token_ids: &[i32],
 ) -> BinaryPrefixCacheControlResult {
     let mut result = BinaryPrefixCacheControlResult::default();
-    let Some(prepared) = prepared else {
+    let Some(PreparedPrefixControl { kv, exact }) = prepared else {
         return result;
     };
-    let kv = &prepared.kv;
+    let kv = &kv;
     if !kv.should_lookup() || token_ids.is_empty() {
         return result;
     }
@@ -216,9 +216,7 @@ pub(in crate::binary_transport) fn maybe_prefix_cache_control(
         WireMessageKind::RestorePrefill
         | WireMessageKind::TryRestorePrefill
         | WireMessageKind::TryRestorePrefillDecode => {
-            let restore = prepared
-                .exact
-                .as_ref()
+            let restore = exact
                 .context("missing prepared binary exact-state lookup")
                 .and_then(|exact| restore_binary_prefix(kv, runtime, session_id, exact, token_ids));
             match restore {
@@ -291,28 +289,25 @@ fn restore_binary_prefix(
     kv: &KvStageIntegration,
     runtime: &mut crate::frontend::iteration_scheduler::GlobalRuntimeMutation<'_>,
     session_id: &str,
-    prepared: &crate::kv_integration::PreparedExactStateRestore,
+    prepared: crate::kv_integration::PreparedStagedRestore,
     token_ids: &[i32],
 ) -> Result<Option<BinaryRestoredPrefix>> {
-    match kv.restore_prepared_exact_state(runtime, session_id, prepared, None)? {
-        Some(restored) => Ok(Some(BinaryRestoredPrefix::exact(
-            restored.page_id,
-            restored.token_count,
-            restored.entries,
-        ))),
-        None => kv
-            .restore_resident_prefix(runtime, session_id, prepared.identities(), token_ids)
-            .map(|restored| {
-                restored.map(|restored| {
-                    BinaryRestoredPrefix::resident(
-                        restored.page_id,
-                        restored.token_count,
-                        restored.seq_id,
-                        restored.entries,
-                    )
-                })
-            }),
-    }
+    let outcome = kv
+        .restore_staged_exact_or_fallback(runtime, session_id, prepared, token_ids, None)
+        .map_err(crate::kv_integration::StagedRestoreFallbackError::into_anyhow)?;
+    Ok(outcome.hit.map(|hit| match hit {
+        crate::kv_integration::PrefixRestoreHit::Exact(restored) => {
+            BinaryRestoredPrefix::exact(restored.page_id, restored.token_count, restored.entries)
+        }
+        crate::kv_integration::PrefixRestoreHit::Resident(restored) => {
+            BinaryRestoredPrefix::resident(
+                restored.page_id,
+                restored.token_count,
+                restored.seq_id,
+                restored.entries,
+            )
+        }
+    }))
 }
 pub(in crate::binary_transport) fn emit_binary_proactive_eviction(
     telemetry: &Telemetry,
@@ -335,10 +330,16 @@ pub(in crate::binary_transport) fn maybe_lookup_binary_prefill(
     token_ids: &[i32],
 ) -> BinaryKvLookupResult {
     let mut result = BinaryKvLookupResult::default();
-    let Some(prepared) = prepared else {
+    let Some(PreparedBinaryPrefill {
+        kv,
+        identities,
+        activation,
+        exact,
+    }) = prepared
+    else {
         return result;
     };
-    let kv = &prepared.kv;
+    let kv = &kv;
     if !message.kind.is_prefill()
         || message.kind.requires_predicted_reply()
         || !kv.should_lookup()
@@ -348,7 +349,6 @@ pub(in crate::binary_transport) fn maybe_lookup_binary_prefill(
         return result;
     }
     let token_start = message.pos_start.max(0) as u64;
-    let identities = &prepared.identities;
     let mut attrs = binary_message_kv_attrs(config, kv, session_id, message, token_ids.len());
     attrs.insert(
         "skippy.kv.lookup_candidates".to_string(),
@@ -369,7 +369,7 @@ pub(in crate::binary_transport) fn maybe_lookup_binary_prefill(
         return result;
     }
     if config.downstream.is_some() {
-        let Some(activation) = prepared.activation else {
+        let Some(activation) = activation else {
             result.stats.kv_lookup_misses += 1;
             attrs.insert(
                 "skippy.kv.lookup_ms".to_string(),
@@ -382,8 +382,7 @@ pub(in crate::binary_transport) fn maybe_lookup_binary_prefill(
             telemetry.emit("stage.binary_kv_lookup_decision", attrs);
             return result;
         };
-        let prefix_restore =
-            restore_binary_prefix(kv, runtime, session_id, &prepared.exact, token_ids);
+        let prefix_restore = restore_binary_prefix(kv, runtime, session_id, exact, token_ids);
         match prefix_restore {
             Ok(Some(restored)) if restored.token_count >= token_ids.len() => {
                 result.restored_tokens = restored.token_count;
@@ -473,7 +472,7 @@ pub(in crate::binary_transport) fn maybe_lookup_binary_prefill(
             }
         }
     }
-    let prefix_restore = restore_binary_prefix(kv, runtime, session_id, &prepared.exact, token_ids);
+    let prefix_restore = restore_binary_prefix(kv, runtime, session_id, exact, token_ids);
     match prefix_restore {
         Ok(Some(restored)) => {
             result.restored_tokens = restored.token_count;

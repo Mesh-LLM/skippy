@@ -1,8 +1,9 @@
-use super::*;
+use super::super::*;
 use crate::kv_integration::RadixResidentEntry;
 use skippy_cache::{L3CacheManager, StoreLimits};
 use skippy_protocol::{MessageBase, StageConfig, StageKvCacheConfig, StageKvCacheMode};
 use skippy_runtime::{MemoryCacheCapabilities, ModelStateKind};
+use skippy_scheduler::step_plan::RestorePolicy;
 use std::path::Path;
 #[cfg(unix)]
 use {
@@ -93,17 +94,45 @@ fn resident(kv: &KvStageIntegration, identity: &PrefillKvIdentity, count: usize,
 
 #[test]
 fn committed_longer_l3_beats_short_ram_and_equal_ram_keeps_native_ownership() {
+    let _guard = super::super::TEST_HEADROOM_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let root = tempfile::tempdir().unwrap();
     let (kv, identity) = fixture(root.path());
     spill(&kv, &identity);
-    let prepared = kv.prepare_exact_state_restore(std::slice::from_ref(&identity), false);
-    for (count, seq, expected_empty) in [(4, 8, false), (8, 9, true)] {
-        resident(&kv, &identity, count, seq);
-        assert_eq!(
-            kv.ordered_restore_candidates(&prepared).is_empty(),
-            expected_empty
-        );
-    }
+
+    resident(&kv, &identity, 4, 8);
+    let prepared_short = kv.stage_exact_state_restore(
+        std::slice::from_ref(&identity),
+        false,
+        RestorePolicy::SplitBoundary,
+    );
+    assert_eq!(
+        prepared_short
+            .staged_tokens()
+            .map(std::num::NonZeroUsize::get),
+        Some(8),
+        "longer durable prefix must stage when only a shorter resident prefix exists"
+    );
+
+    resident(&kv, &identity, 8, 9);
+    let prepared_equal = kv.stage_exact_state_restore(
+        std::slice::from_ref(&identity),
+        false,
+        RestorePolicy::SplitBoundary,
+    );
+    assert!(
+        prepared_equal.lease().is_none(),
+        "equal resident prefix must prevent staging durable bytes"
+    );
+
+    let mut runtime = RuntimeState::new_modelless_for_test(1);
+    assert!(
+        kv.restore_staged_exact_state(&mut runtime, "target", prepared_short, None)
+            .unwrap()
+            .is_none(),
+        "pre-import recheck must yield to the now-equal resident prefix"
+    );
     assert_eq!(
         kv.radix.lock().unwrap().stats().resident_entries,
         2,
@@ -113,16 +142,24 @@ fn committed_longer_l3_beats_short_ram_and_equal_ram_keeps_native_ownership() {
 
 #[test]
 fn prepared_miss_does_not_probe_a_newly_committed_disk_entry_under_runtime_lock() {
+    let _guard = super::super::TEST_HEADROOM_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let root = tempfile::tempdir().unwrap();
     let (mut kv, identity) = fixture(root.path());
     // Exercise the radix-miss fallback too, not only resident preference.
     kv.payload = StagePrefixCachePayload::KvRecurrent;
-    let prepared = kv.prepare_exact_state_restore(std::slice::from_ref(&identity), false);
+    let prepared = kv.stage_exact_state_restore(
+        std::slice::from_ref(&identity),
+        false,
+        RestorePolicy::SplitBoundary,
+    );
     assert!(prepared.locations[0].is_none());
+    assert!(prepared.lease().is_none());
     spill(&kv, &identity);
     let mut runtime = RuntimeState::new_modelless_for_test(1);
     assert!(
-        kv.restore_prepared_exact_state(&mut runtime, "target", &prepared, None)
+        kv.restore_staged_exact_state(&mut runtime, "target", prepared, None)
             .unwrap()
             .is_none(),
         "the completed miss must not discover/import the new disk entry"
@@ -187,6 +224,9 @@ fn wait_for_lookup_reader(path: &Path) -> std::fs::File {
 #[test]
 #[cfg(unix)]
 fn stalled_disk_lookup_allows_unrelated_runtime_work_and_rechecks_growing_resident() {
+    let _guard = super::super::TEST_HEADROOM_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     use std::{io::Write as _, sync::mpsc, thread};
     let root = tempfile::tempdir().unwrap();
     let (kv, identity) = fixture(root.path());
@@ -199,14 +239,19 @@ fn stalled_disk_lookup_allows_unrelated_runtime_work_and_rechecks_growing_reside
     let scheduler = scheduler();
     let request_scheduler = scheduler.clone();
     let lookup = thread::spawn(move || {
-        let prepared = request_kv.prepare_exact_state_restore(&[request_identity], false);
+        let prepared = request_kv.stage_exact_state_restore(
+            &[request_identity],
+            false,
+            RestorePolicy::SplitBoundary,
+        );
+        let staged_before_recheck = prepared.staged_tokens().map(std::num::NonZeroUsize::get);
         request_scheduler.execute_runtime("restore-after-disk-lookup", move |runtime| {
             let restored = request_kv
-                .restore_prepared_exact_state(runtime, "target", &prepared, None)
+                .restore_staged_exact_state(runtime, "target", prepared, None)
                 .map_err(|error| {
                     skippy_inference_api::InferenceError::backend(error.to_string())
                 })?;
-            Ok((prepared, restored.is_none()))
+            Ok((staged_before_recheck, restored.is_none()))
         })
     });
     // Writer-open succeeds only after locate_longest opens the actual FIFO.
@@ -223,7 +268,7 @@ fn stalled_disk_lookup_allows_unrelated_runtime_work_and_rechecks_growing_reside
     resident(&kv, &identity, 8, 9);
     writer.write_all(&bytes).unwrap();
     drop(writer); // Release the disk reader even when the progress assertion fails.
-    let (prepared, resident_won) = lookup.join().unwrap().unwrap();
+    let (staged_before_recheck, resident_won) = lookup.join().unwrap().unwrap();
     progress.join().unwrap();
     assert_eq!(
         completed.unwrap().unwrap(),
@@ -231,12 +276,12 @@ fn stalled_disk_lookup_allows_unrelated_runtime_work_and_rechecks_growing_reside
         "unrelated scheduler work must complete before disk lookup resumes"
     );
     assert!(
-        kv.ordered_restore_candidates(&prepared).is_empty(),
-        "the now-equal resident prefix must beat the earlier durable metadata"
+        staged_before_recheck.is_some(),
+        "initial off-lock probe saw the 4-token resident prefix and staged the 8-token L3 entry"
     );
     assert!(
         resident_won,
-        "the scheduled transaction must leave the native fallback intact"
+        "the scheduled transaction must recheck the now-equal resident prefix and leave the native fallback intact"
     );
     assert_eq!(kv.radix.lock().unwrap().stats().resident_entries, 2);
 }

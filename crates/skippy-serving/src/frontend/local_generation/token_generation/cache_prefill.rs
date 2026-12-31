@@ -251,29 +251,17 @@ impl StageOpenAiBackend {
             .map(<[i32]>::to_vec);
         let max_tokens = request.max_tokens;
         let identity_timer = PhaseTimer::start();
-        let (lookup_identities, refresh_cache_affinity) = match self.kv.as_ref() {
+        let lookup_identities = match self.kv.as_ref() {
             Some(kv) => {
                 let base = self.local_kv_message_base(session_id, request.ids);
-                let identities = Arc::<[PrefillKvIdentity]>::from(kv.lookup_identities(
+                Arc::<[PrefillKvIdentity]>::from(kv.lookup_identities(
                     &self.config,
                     &base,
                     0,
                     prefill_tokens.as_ref(),
-                ));
-                let kv = kv.clone();
-                let config = self.config.clone();
-                let refresh_identities = Arc::clone(&identities);
-                (
-                    identities,
-                    Box::new(move || kv.peek_cache_affinity(&config, &refresh_identities))
-                        as Box<dyn Fn() -> skippy_scheduler::CacheAffinity + Send>,
-                )
+                ))
             }
-            None => (
-                Arc::<[PrefillKvIdentity]>::from([]),
-                Box::new(skippy_scheduler::CacheAffinity::default)
-                    as Box<dyn Fn() -> skippy_scheduler::CacheAffinity + Send>,
-            ),
+            None => Arc::<[PrefillKvIdentity]>::from([]),
         };
         let kv_identity_ms = identity_timer.elapsed_ms();
         let cache_scheduling = self
@@ -288,18 +276,56 @@ impl StageOpenAiBackend {
         let scheduler_prefill_tokens = Arc::clone(prefill_tokens);
         let mut scheduler_cache_stats = std::mem::take(cache_stats);
         let prefill_deadline = self.prefill_deadline(request.prompt_token_ids.len());
-        // Disk metadata probes must not occupy the iteration worker or runtime.
-        // Keep the original deadline: time spent here still consumes its budget.
+        // Disk metadata probes and payload staging must not occupy the
+        // iteration worker or runtime lock. Keep the original deadline: time
+        // spent staging still consumes its budget.
         if request
             .cancellation
             .is_some_and(skippy_inference_api::CancellationToken::is_cancelled)
         {
             return Err(InferenceError::cancelled("request cancelled"));
         }
-        let prepared_restore = self
-            .kv
+        if prefill_deadline.is_expired_at(Instant::now()) {
+            return Err(InferenceError::timeout(
+                "generation deadline exceeded before cache staging",
+            ));
+        }
+        let prepared_restore = self.kv.as_ref().map(|kv| {
+            kv.stage_exact_state_restore(
+                lookup_identities.as_ref(),
+                false,
+                kv.local_restore_policy(),
+            )
+        });
+        if request
+            .cancellation
+            .is_some_and(skippy_inference_api::CancellationToken::is_cancelled)
+        {
+            drop(prepared_restore);
+            return Err(InferenceError::cancelled("request cancelled"));
+        }
+        if prefill_deadline.is_expired_at(Instant::now()) {
+            drop(prepared_restore);
+            return Err(InferenceError::timeout(
+                "generation deadline exceeded during cache staging",
+            ));
+        }
+        let staged_tokens = prepared_restore
             .as_ref()
-            .map(|kv| kv.prepare_exact_state_restore(lookup_identities.as_ref(), false));
+            .and_then(crate::kv_integration::PreparedStagedRestore::staged_tokens)
+            .map(std::num::NonZeroUsize::get);
+        let refresh_cache_affinity = match self.kv.as_ref() {
+            Some(kv) => {
+                let kv = kv.clone();
+                let config = self.config.clone();
+                let refresh_identities = Arc::clone(&lookup_identities);
+                Box::new(move || {
+                    kv.peek_cache_affinity_with_staged(&config, &refresh_identities, staged_tokens)
+                }) as Box<dyn Fn() -> skippy_scheduler::CacheAffinity + Send>
+            }
+            None => Box::new(skippy_scheduler::CacheAffinity::default)
+                as Box<dyn Fn() -> skippy_scheduler::CacheAffinity + Send>,
+        };
         let outcome = self.iteration_scheduler.execute_cache_aware_runtime_timed(
             "feature-kv-restore-prefill-record",
             crate::frontend::iteration_scheduler::cache_runtime::CacheAwareRuntimeRequest {
@@ -310,16 +336,16 @@ impl StageOpenAiBackend {
                 priority: request.ids.request_tier().priority(),
                 scheduling: cache_scheduling,
                 refresh_affinity: refresh_cache_affinity,
-                prepared: None,
+                prepared: prepared_restore,
             },
-            move |runtime, cache_operation, _prepared| {
+            move |runtime, cache_operation, prepared| {
                 let outcome = scheduler_backend.restore_or_record_kv_on_runtime(
                     runtime,
                     cache_operation,
                     &scheduler_ids,
                     &scheduler_session_id,
                     scheduler_prefill_tokens.as_ref(),
-                    prepared_restore.as_ref(),
+                    prepared,
                     kv_identity_ms,
                     recurrent_cache_prefix_token_ids.as_deref(),
                     max_tokens,
@@ -807,7 +833,7 @@ impl StageOpenAiBackend {
         ids: &InferenceGenerationIds,
         session_id: &str,
         prefill_tokens: &[i32],
-        prepared_restore: Option<&crate::kv_integration::PreparedExactStateRestore>,
+        prepared_restore: Option<crate::kv_integration::PreparedStagedRestore>,
         kv_identity_ms: f64,
         recurrent_cache_prefix_token_ids: Option<&[i32]>,
         max_tokens: u32,

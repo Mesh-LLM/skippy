@@ -1,17 +1,18 @@
-//! Disk metadata preparation before binary work enters the runtime scheduler.
+//! Off-lock restore staging before binary work enters the runtime scheduler.
 use super::*;
-use crate::kv_integration::{PreparedExactStateRestore, ResidentActivationRestore};
+use crate::kv_integration::{PreparedStagedRestore, ResidentActivationRestore};
+use skippy_scheduler::step_plan::RestorePolicy;
 
 pub(in crate::binary_transport) struct PreparedPrefixControl {
     pub(super) kv: Arc<KvStageIntegration>,
-    pub(super) exact: Option<PreparedExactStateRestore>,
+    pub(super) exact: Option<PreparedStagedRestore>,
 }
 
 pub(in crate::binary_transport) struct PreparedBinaryPrefill {
     pub(super) kv: Arc<KvStageIntegration>,
     pub(super) identities: Vec<PrefillKvIdentity>,
     pub(super) activation: Option<ResidentActivationRestore>,
-    pub(super) exact: PreparedExactStateRestore,
+    pub(super) exact: PreparedStagedRestore,
 }
 
 pub(in crate::binary_transport) fn prepare_prefix_cache_control(
@@ -35,7 +36,7 @@ pub(in crate::binary_transport) fn prepare_prefix_cache_control(
         .then(|| {
             let base = binary_message_base(config, session_id, message);
             let identity = kv.prefill_identity(config, &base, 0, tokens);
-            kv.prepare_exact_state_restore(&[identity], false)
+            kv.stage_exact_state_restore(&[identity], false, RestorePolicy::SplitBoundary)
         });
     Some(PreparedPrefixControl {
         kv: Arc::clone(kv),
@@ -68,7 +69,7 @@ pub(in crate::binary_transport) fn prepare_binary_prefill(
     } else {
         &[]
     };
-    let exact = kv.prepare_exact_state_restore(candidates, false);
+    let exact = kv.stage_exact_state_restore(candidates, false, RestorePolicy::SplitBoundary);
     Some(PreparedBinaryPrefill {
         kv: Arc::clone(kv),
         identities,

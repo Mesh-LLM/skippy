@@ -138,51 +138,19 @@ impl ValidatedPayload {
     }
 }
 
-/// Destructured parts of a [`StagingLease`] for callers taking explicit ownership.
-#[derive(Debug)]
-pub(crate) struct StagingLeaseParts {
-    #[allow(dead_code)]
-    pub(crate) index: usize,
-    #[allow(dead_code)]
-    pub(crate) prefix_key: PrefixKey,
-    pub(crate) token_count: NonZeroUsize,
-    #[allow(dead_code)]
-    pub(crate) kv_room_tokens: usize,
-    pub(crate) shape: CacheRestoreShape,
-    pub(crate) source: StagedSource,
-    #[allow(dead_code)]
-    pub(crate) lookup: Duration,
-    pub(crate) fill: Duration,
-    pub(crate) payload: ValidatedPayload,
-    pub(crate) record: ExactStatePayload,
-    pub(crate) l2_key: Option<L2Key>,
-    pub(crate) manifest_key: String,
-    pub(crate) chained: bool,
-    #[allow(dead_code)]
-    pub(crate) reconstruct: CacheBytesReconstructStats,
-    pub(crate) claim: Option<FillClaim>,
-    pub(in crate::kv_integration) reservation: SnapshotReservation,
-}
-
 /// Post-commit handoff returned by [`StagingLease::resolve`] on [`StagingOutcome::Commit`].
 /// The host-RAM [`SnapshotReservation`] has already been released; `claim` remains
 /// RAII-guarded until transferred to the rewarm worker or dropped.
 #[derive(Debug)]
 pub(crate) struct CommittedStaging {
-    #[allow(dead_code)]
-    pub(crate) index: usize,
     pub(crate) token_count: NonZeroUsize,
     pub(crate) shape: CacheRestoreShape,
     pub(crate) source: StagedSource,
-    #[allow(dead_code)]
-    pub(crate) lookup: Duration,
     pub(crate) fill: Duration,
     pub(crate) record: ExactStatePayload,
     pub(crate) kv_desc: Option<RuntimeKvPageDesc>,
     pub(crate) manifest_key: String,
     pub(crate) chained: bool,
-    #[allow(dead_code)]
-    pub(crate) reconstruct: CacheBytesReconstructStats,
     pub(crate) claim: Option<FillClaim>,
 }
 
@@ -216,18 +184,8 @@ impl StagingLease {
         self.index
     }
 
-    #[allow(dead_code)] // Wired in Card 2.4 transfer scheduling.
-    pub(crate) fn prefix_key(&self) -> PrefixKey {
-        self.prefix_key
-    }
-
     pub(crate) fn staged_tokens(&self) -> NonZeroUsize {
         self.token_count
-    }
-
-    #[allow(dead_code)] // Wired in Card 2.4 transfer scheduling.
-    pub(crate) fn kv_room_tokens(&self) -> usize {
-        self.kv_room_tokens
     }
 
     pub(crate) fn shape(&self) -> CacheRestoreShape {
@@ -256,11 +214,6 @@ impl StagingLease {
 
     pub(crate) fn reconstruct(&self) -> CacheBytesReconstructStats {
         self.reconstruct
-    }
-
-    #[allow(dead_code)] // Wired in Card 2.4 transfer scheduling.
-    pub(crate) fn manifest_key(&self) -> &str {
-        &self.manifest_key
     }
 
     pub(crate) fn import_offer(&self, order: u64) -> DeviceImportOffer {
@@ -318,9 +271,7 @@ impl StagingLease {
             policy: RestorePolicy::SplitBoundary,
             identities: Vec::new(),
             locations: Vec::new(),
-            shapes: Vec::new(),
             lease: Some(lease),
-            lookup_time: Duration::ZERO,
             preparation_time: Duration::ZERO,
         }
     }
@@ -330,66 +281,55 @@ impl StagingLease {
         self.reservation.bytes()
     }
 
-    pub(crate) fn into_parts(self) -> StagingLeaseParts {
-        StagingLeaseParts {
-            index: self.index,
-            prefix_key: self.prefix_key,
-            token_count: self.token_count,
-            kv_room_tokens: self.kv_room_tokens,
-            shape: self.shape,
-            source: self.source,
-            lookup: self.lookup,
-            fill: self.fill,
-            payload: self.payload,
-            record: self.record,
-            l2_key: self.l2_key,
-            manifest_key: self.manifest_key,
-            chained: self.chained,
-            reconstruct: self.reconstruct,
-            claim: self.claim,
-            reservation: self.reservation,
-        }
-    }
-
     pub(crate) fn resolve(
         self,
         outcome: StagingOutcome,
         kv: &KvStageIntegration,
     ) -> Option<CommittedStaging> {
-        let parts = self.into_parts();
+        let Self {
+            token_count,
+            shape,
+            source,
+            fill,
+            payload,
+            record,
+            l2_key,
+            manifest_key,
+            chained,
+            claim,
+            reservation,
+            ..
+        } = self;
         match outcome {
             StagingOutcome::Commit => {
-                let kv_desc = parts.payload.kv_desc();
-                drop(parts.reservation);
+                let kv_desc = payload.kv_desc();
+                drop(reservation);
                 Some(CommittedStaging {
-                    index: parts.index,
-                    token_count: parts.token_count,
-                    shape: parts.shape,
-                    source: parts.source,
-                    lookup: parts.lookup,
-                    fill: parts.fill,
-                    record: parts.record,
+                    token_count,
+                    shape,
+                    source,
+                    fill,
+                    record,
                     kv_desc,
-                    manifest_key: parts.manifest_key,
-                    chained: parts.chained,
-                    reconstruct: parts.reconstruct,
-                    claim: parts.claim,
+                    manifest_key,
+                    chained,
+                    claim,
                 })
             }
             StagingOutcome::CorruptPayload => {
                 if let Some(l2) = &kv.l2 {
-                    if let Some(l2_key) = &parts.l2_key {
+                    if let Some(l2_key) = &l2_key {
                         l2.remove(l2_key.as_str());
                     }
-                    l2.invalidate_digest(&parts.manifest_key);
+                    l2.invalidate_digest(&manifest_key);
                 }
-                drop(parts.claim);
-                drop(parts.reservation);
+                drop(claim);
+                drop(reservation);
                 None
             }
             StagingOutcome::TransientAbort => {
-                drop(parts.claim);
-                drop(parts.reservation);
+                drop(claim);
+                drop(reservation);
                 None
             }
         }
@@ -397,19 +337,15 @@ impl StagingLease {
 }
 
 /// Completed off-lock restore preparation, optionally carrying a staged lease.
-#[allow(dead_code)]
 #[derive(Debug)]
 pub(crate) struct PreparedStagedRestore {
     pub(crate) policy: RestorePolicy,
     pub(crate) identities: Vec<PrefillKvIdentity>,
     pub(crate) locations: Vec<Option<L3Location>>,
-    pub(crate) shapes: Vec<Option<L3RestoreShape>>,
     pub(crate) lease: Option<StagingLease>,
-    pub(crate) lookup_time: Duration,
     pub(crate) preparation_time: Duration,
 }
 
-#[allow(dead_code)]
 impl PreparedStagedRestore {
     pub(crate) fn identities(&self) -> &[PrefillKvIdentity] {
         &self.identities
@@ -419,8 +355,12 @@ impl PreparedStagedRestore {
         self.lease.as_ref()
     }
 
-    pub(crate) fn take_lease(&mut self) -> Option<StagingLease> {
-        self.lease.take()
+    pub(crate) fn staged_tokens(&self) -> Option<NonZeroUsize> {
+        self.lease.as_ref().map(StagingLease::staged_tokens)
+    }
+
+    pub(crate) fn preparation_time(&self) -> Duration {
+        self.preparation_time
     }
 }
 
@@ -502,9 +442,17 @@ fn should_invalidate_l2_on_l3_load_error(error: &anyhow::Error) -> bool {
 }
 
 impl KvStageIntegration {
+    pub(crate) fn local_restore_policy(&self) -> RestorePolicy {
+        let stride = usize::try_from(self.checkpoint_policy.stride_tokens)
+            .unwrap_or(usize::MAX)
+            .max(1);
+        RestorePolicy::LocalExtend {
+            stride_tokens: NonZeroUsize::new(stride).expect("stride is at least 1"),
+        }
+    }
+
     /// Probe L3 metadata and stage the best durable candidate into host RAM off
     /// the scheduler's runtime lock.
-    #[allow(dead_code)]
     pub(crate) fn stage_exact_state_restore(
         &self,
         identities: &[PrefillKvIdentity],
@@ -520,9 +468,7 @@ impl KvStageIntegration {
                 policy,
                 identities: identities.to_vec(),
                 locations,
-                shapes,
                 lease: None,
-                lookup_time: Duration::ZERO,
                 preparation_time: prep_started.elapsed(),
             };
         }
@@ -610,9 +556,7 @@ impl KvStageIntegration {
             policy,
             identities: identities.to_vec(),
             locations,
-            shapes,
             lease,
-            lookup_time,
             preparation_time: prep_started.elapsed(),
         }
     }
@@ -648,9 +592,7 @@ impl KvStageIntegration {
             policy,
             identities,
             locations,
-            shapes: _,
             mut lease,
-            lookup_time: _,
             preparation_time: _,
         } = prepared;
 
@@ -1608,6 +1550,9 @@ mod tests {
 
     #[test]
     fn stage_exact_state_restore_respects_local_extend_and_split_boundary_policies() {
+        let _guard = super::super::TEST_HEADROOM_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let root = tempfile::tempdir().unwrap();
         let (kv, config, base) = fixture(root.path());
         let tokens = [1, 2, 3, 4, 5, 6, 7, 8];
@@ -1661,6 +1606,7 @@ mod tests {
         fail_token_history: bool,
         restore_samples: Vec<(CacheRestoreShape, Duration, Duration)>,
         rewarm_resident_calls: usize,
+        resident_fallback: Option<crate::kv_integration::ResidentPrefixRestore>,
     }
 
     impl StagedRestoreRuntime for TestRestoreRuntime {
@@ -1764,11 +1710,120 @@ mod tests {
         }
     }
 
-    static TEST_HEADROOM_LOCK: Mutex<()> = Mutex::new(());
+    impl restore::StagedFallbackRuntime for TestRestoreRuntime {
+        type ExactRuntime = Self;
+
+        fn as_exact_runtime(&mut self) -> &mut Self {
+            self
+        }
+
+        fn restore_resident_prefix(
+            &mut self,
+            _kv: &KvStageIntegration,
+            _session_id: &str,
+            _identities: &[PrefillKvIdentity],
+            _prefill_tokens: &[i32],
+        ) -> Result<Option<crate::kv_integration::ResidentPrefixRestore>> {
+            Ok(self.resident_fallback.take())
+        }
+    }
+
+    #[test]
+    fn split_boundary_clean_rollback_falls_back_instead_of_hard_failing() {
+        let _guard = super::super::TEST_HEADROOM_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let root = tempfile::tempdir().unwrap();
+        let (mut kv, config, base) = fixture(root.path());
+        kv.payload = crate::kv_integration::StagePrefixCachePayload::KvRecurrent;
+        let tokens = [1, 2, 3, 4, 5, 6, 7, 8];
+        let identity = kv.prefill_identity(&config, &base, 0, &tokens);
+        let shared_tokens = kv.durable_exact_lookup_token_ids(&tokens);
+        spill_kv(&kv, &identity, shared_tokens);
+
+        // Clean rollback without resident prefix falls back to cold prefill (Ok(None)).
+        let prepared = kv.stage_exact_state_restore(
+            std::slice::from_ref(&identity),
+            true,
+            RestorePolicy::SplitBoundary,
+        );
+        assert!(prepared.lease().is_some());
+        let mut runtime = TestRestoreRuntime::default();
+        runtime
+            .fail_kv_imports
+            .push_back(Err(anyhow::anyhow!("transient device busy")));
+        let outcome = kv
+            .restore_staged_exact_or_fallback_with(&mut runtime, "split", prepared, &tokens, None)
+            .expect("clean rollback under SplitBoundary must fall back instead of hard-failing");
+        assert!(outcome.hit.is_none());
+        assert!(outcome.recovered_exact_error.is_some());
+        assert_eq!(runtime.rollbacks, 1);
+        assert!(kv.inflight_fills.lock().unwrap().is_empty());
+
+        // Clean rollback with resident prefixes enabled falls back to restore_resident_prefix.
+        kv.payload = crate::kv_integration::StagePrefixCachePayload::ResidentKv;
+        kv.durable_payload = Some(crate::kv_integration::StagePrefixCachePayload::KvRecurrent);
+        kv.loaded_memory_cache = Some(skippy_runtime::MemoryCacheCapabilities {
+            resident: true,
+            resident_checkpoint: true,
+            resident_attention: true,
+            kv_recurrent: true,
+            full_state: true,
+        });
+        let prepared = kv.stage_exact_state_restore(
+            std::slice::from_ref(&identity),
+            true,
+            RestorePolicy::SplitBoundary,
+        );
+        assert!(prepared.lease().is_some());
+        let mut runtime = TestRestoreRuntime {
+            resident_fallback: Some(crate::kv_integration::ResidentPrefixRestore {
+                page_id: "res-4".to_string(),
+                token_count: 4,
+                seq_id: 7,
+                entries: 1,
+            }),
+            ..TestRestoreRuntime::default()
+        };
+        runtime
+            .fail_kv_imports
+            .push_back(Err(anyhow::anyhow!("transient device busy")));
+        let outcome = kv
+            .restore_staged_exact_or_fallback_with(&mut runtime, "split", prepared, &tokens, None)
+            .expect("clean rollback with resident prefix must recover via resident fallback");
+        assert_eq!(
+            outcome
+                .hit
+                .as_ref()
+                .map(restore::PrefixRestoreHit::token_count),
+            Some(4)
+        );
+        assert!(kv.inflight_fills.lock().unwrap().is_empty());
+
+        // Non-zero (dirty) rollback still propagates an exact error.
+        let prepared = kv.stage_exact_state_restore(
+            std::slice::from_ref(&identity),
+            true,
+            RestorePolicy::SplitBoundary,
+        );
+        let mut dirty = TestRestoreRuntime {
+            rollback_position: 4,
+            ..TestRestoreRuntime::default()
+        };
+        dirty
+            .fail_kv_imports
+            .push_back(Err(anyhow::anyhow!("corrupt lane")));
+        let err = kv
+            .restore_staged_exact_or_fallback_with(&mut dirty, "split", prepared, &tokens, None)
+            .err()
+            .expect("dirty rollback must propagate exact error");
+        assert!(matches!(err, restore::StagedRestoreFallbackError::Exact(_)));
+        root.close().unwrap();
+    }
 
     #[test]
     fn pre_import_recheck_supersedes_staged_lease_and_releases_claim_and_reservation() {
-        let _guard = TEST_HEADROOM_LOCK
+        let _guard = super::super::TEST_HEADROOM_LOCK
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let root = tempfile::tempdir().unwrap();
@@ -1807,7 +1862,7 @@ mod tests {
 
     #[test]
     fn finish_restore_failure_rolls_back_without_side_effects() {
-        let _guard = TEST_HEADROOM_LOCK
+        let _guard = super::super::TEST_HEADROOM_LOCK
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let root = tempfile::tempdir().unwrap();
@@ -1871,6 +1926,9 @@ mod tests {
 
     #[test]
     fn deterministic_import_error_evicts_l2_and_falls_through_cross_identity_fallback() {
+        let _guard = super::super::TEST_HEADROOM_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let root = tempfile::tempdir().unwrap();
         let (kv, config, base) = fixture(root.path());
         let tokens = [1, 2, 3, 4, 5, 6, 7, 8];

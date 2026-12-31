@@ -1,8 +1,47 @@
 //! Transaction boundaries and sampler-history completion for every exact tier.
 use skippy_runtime::RuntimeKvPageDesc;
+use skippy_scheduler::step_plan::RestorePolicy;
 
+use super::super::ResidentPrefixRestore;
 use super::staging::PreparedStagedRestore;
 use super::*;
+
+pub(crate) enum PrefixRestoreHit {
+    Exact(ExactStateRestore),
+    Resident(ResidentPrefixRestore),
+}
+
+impl PrefixRestoreHit {
+    pub(crate) fn token_count(&self) -> usize {
+        match self {
+            Self::Exact(restored) => restored.token_count,
+            Self::Resident(restored) => restored.token_count,
+        }
+    }
+}
+
+pub(crate) struct StagedFallbackRestore {
+    pub(crate) hit: Option<PrefixRestoreHit>,
+    pub(crate) recovered_exact_error: Option<anyhow::Error>,
+    pub(crate) identities: Vec<PrefillKvIdentity>,
+}
+
+#[derive(Debug)]
+pub(crate) enum StagedRestoreFallbackError {
+    Exact(anyhow::Error),
+    Resident {
+        error: anyhow::Error,
+        recovered_exact_error: Option<anyhow::Error>,
+    },
+}
+
+impl StagedRestoreFallbackError {
+    pub(crate) fn into_anyhow(self) -> anyhow::Error {
+        match self {
+            Self::Exact(error) | Self::Resident { error, .. } => error,
+        }
+    }
+}
 
 pub(super) trait StagedRestoreRuntime {
     fn restore_transaction<T>(
@@ -61,6 +100,20 @@ pub(super) trait StagedRestoreRuntime {
         identity: &PrefillKvIdentity,
         tokens: &[i32],
     ) -> Result<()>;
+}
+
+pub(super) trait StagedFallbackRuntime {
+    type ExactRuntime: StagedRestoreRuntime + ?Sized;
+
+    fn as_exact_runtime(&mut self) -> &mut Self::ExactRuntime;
+
+    fn restore_resident_prefix(
+        &mut self,
+        kv: &KvStageIntegration,
+        session_id: &str,
+        identities: &[PrefillKvIdentity],
+        prefill_tokens: &[i32],
+    ) -> Result<Option<ResidentPrefixRestore>>;
 }
 
 impl StagedRestoreRuntime for RuntimeState {
@@ -144,9 +197,28 @@ impl StagedRestoreRuntime for RuntimeState {
     }
 }
 
+impl StagedFallbackRuntime for crate::frontend::iteration_scheduler::GlobalRuntimeMutation<'_> {
+    type ExactRuntime = RuntimeState;
+
+    fn as_exact_runtime(&mut self) -> &mut RuntimeState {
+        self
+    }
+
+    fn restore_resident_prefix(
+        &mut self,
+        kv: &KvStageIntegration,
+        session_id: &str,
+        identities: &[PrefillKvIdentity],
+        prefill_tokens: &[i32],
+    ) -> Result<Option<ResidentPrefixRestore>> {
+        kv.restore_resident_prefix(self, session_id, identities, prefill_tokens)
+    }
+}
+
 impl KvStageIntegration {
-    /// Synchronously locate and restore an exact prefix. Scheduled callers use
-    /// prepared metadata so this lookup does not hold the shared runtime lock.
+    /// Synchronously stage and restore an exact prefix for tests and internal
+    /// callers. Scheduled frontends call [`Self::stage_exact_state_restore`]
+    /// off the runtime lock and [`Self::restore_staged_exact_or_fallback`] on it.
     pub fn restore_exact_state(
         &self,
         runtime: &mut RuntimeState,
@@ -164,29 +236,15 @@ impl KvStageIntegration {
         identities: &[PrefillKvIdentity],
         cold_prefill_cost: Option<f64>,
     ) -> Result<Option<ExactStateRestore>> {
-        let prepared = self.prepare_exact_state_restore(identities, false);
-        self.restore_prepared_exact_state(runtime, session_id, &prepared, cold_prefill_cost)
-    }
-
-    /// Recheck resident preference and import prepared durable metadata within
-    /// the existing rollback transaction; never repeat a completed disk lookup.
-    pub(crate) fn restore_prepared_exact_state(
-        &self,
-        runtime: &mut RuntimeState,
-        session_id: &str,
-        prepared: &PreparedExactStateRestore,
-        cold_prefill_cost: Option<f64>,
-    ) -> Result<Option<ExactStateRestore>> {
-        runtime.restore_transaction(session_id, |runtime| {
-            self.restore_exact_state_inner(runtime, session_id, prepared, cold_prefill_cost)
-        })
+        let prepared =
+            self.stage_exact_state_restore(identities, false, RestorePolicy::SplitBoundary);
+        self.restore_staged_exact_state(runtime, session_id, prepared, cold_prefill_cost)
     }
 
     /// Move-only restore consuming a pre-staged preparation: rechecks live RAM
     /// under `RestorePricingPhase::PreImport`, imports staged bytes without any
     /// disk or L2 I/O under the runtime lock, and falls through ordered RAM
     /// fallbacks across all identities after a verified clean rollback.
-    #[allow(dead_code)] // Migrated across all 4 frontends in Card 2.5.
     pub(crate) fn restore_staged_exact_state(
         &self,
         runtime: &mut RuntimeState,
@@ -195,6 +253,87 @@ impl KvStageIntegration {
         cold_prefill_cost: Option<f64>,
     ) -> Result<Option<ExactStateRestore>> {
         self.restore_staged_exact_state_with(runtime, session_id, prepared, cold_prefill_cost)
+    }
+
+    /// Consume a staged restore preparation and, on miss or verified clean
+    /// rollback (`canonical_session_position == Ok(0)`), fall back to
+    /// `restore_resident_prefix` or cold prefill instead of hard-failing the
+    /// request.
+    pub(crate) fn restore_staged_exact_or_fallback(
+        &self,
+        runtime: &mut crate::frontend::iteration_scheduler::GlobalRuntimeMutation<'_>,
+        session_id: &str,
+        prepared: PreparedStagedRestore,
+        prefill_tokens: &[i32],
+        cold_prefill_cost: Option<f64>,
+    ) -> std::result::Result<StagedFallbackRestore, StagedRestoreFallbackError> {
+        self.restore_staged_exact_or_fallback_with(
+            runtime,
+            session_id,
+            prepared,
+            prefill_tokens,
+            cold_prefill_cost,
+        )
+    }
+
+    pub(super) fn restore_staged_exact_or_fallback_with<R: StagedFallbackRuntime + ?Sized>(
+        &self,
+        runtime: &mut R,
+        session_id: &str,
+        prepared: PreparedStagedRestore,
+        prefill_tokens: &[i32],
+        cold_prefill_cost: Option<f64>,
+    ) -> std::result::Result<StagedFallbackRestore, StagedRestoreFallbackError> {
+        let identities = prepared.identities().to_vec();
+        let recovered_exact_error = match self.restore_staged_exact_state_with(
+            runtime.as_exact_runtime(),
+            session_id,
+            prepared,
+            cold_prefill_cost,
+        ) {
+            Ok(Some(restored)) => {
+                return Ok(StagedFallbackRestore {
+                    hit: Some(PrefixRestoreHit::Exact(restored)),
+                    recovered_exact_error: None,
+                    identities,
+                });
+            }
+            Ok(None) => None,
+            Err(error)
+                if matches!(
+                    runtime
+                        .as_exact_runtime()
+                        .canonical_session_position(session_id),
+                    Ok(0)
+                ) =>
+            {
+                Some(error)
+            }
+            Err(error) => return Err(StagedRestoreFallbackError::Exact(error)),
+        };
+        if self.records_resident_prefixes() {
+            match runtime.restore_resident_prefix(self, session_id, &identities, prefill_tokens) {
+                Ok(Some(restored)) => {
+                    return Ok(StagedFallbackRestore {
+                        hit: Some(PrefixRestoreHit::Resident(restored)),
+                        recovered_exact_error,
+                        identities,
+                    });
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    return Err(StagedRestoreFallbackError::Resident {
+                        error,
+                        recovered_exact_error,
+                    });
+                }
+            }
+        }
+        Ok(StagedFallbackRestore {
+            hit: None,
+            recovered_exact_error,
+            identities,
+        })
     }
 }
 

@@ -1,5 +1,8 @@
 use super::*;
-use crate::kv_integration::{KvLifecycleEvent, ResidentMissDiagnosis, ResidentMissReason};
+use crate::kv_integration::{
+    KvLifecycleEvent, PrefixRestoreHit, PreparedStagedRestore, ResidentMissDiagnosis,
+    ResidentMissReason, StagedFallbackRestore, StagedRestoreFallbackError,
+};
 
 impl StageOpenAiBackend {
     #[allow(clippy::too_many_arguments)]
@@ -10,39 +13,31 @@ impl StageOpenAiBackend {
         session_id: &str,
         ids: &InferenceGenerationIds,
         prefill_tokens: &[i32],
-        prepared: &crate::kv_integration::PreparedExactStateRestore,
+        prepared: PreparedStagedRestore,
         kv_identity_ms: f64,
         cache_stats: &mut GenerationCacheStats,
     ) -> (bool, usize, Option<i32>) {
         let mut restored_prefill = false;
         let mut restored_prefill_tokens = 0usize;
         let mut protected_resident_seq_id = None;
+        let preparation = prepared.preparation_time();
+        let identity_count = prepared.identities().len();
         let kv_restore_started = Instant::now();
-        let kv_restore_timer = self.telemetry.is_debug_enabled().then(PhaseTimer::start);
+        let emit_debug_timing = self.telemetry.is_debug_enabled();
         let estimated_cold_prefill_ms = self
             .generation_service_estimator
             .estimated_prefill_ms(prefill_tokens.len());
-        let exact = kv.restore_prepared_exact_state(
+        match kv.restore_staged_exact_or_fallback(
             runtime,
             session_id,
             prepared,
+            prefill_tokens,
             estimated_cold_prefill_ms,
-        );
-        let exact = match exact {
-            Err(error)
-                if kv.records_resident_prefixes()
-                    && matches!(runtime.canonical_session_position(session_id), Ok(0)) =>
-            {
-                self.emit_kv_restore_error(ids, "exact_error", &error);
-                // Retry only after verifying the native, Rust-session and tracked
-                // positions are all zero. A discarded or unverifiable lane
-                // stays on the existing error path.
-                Ok(None)
-            }
-            result => result,
-        };
-        match exact {
-            Ok(Some(restored)) => {
+        ) {
+            Ok(StagedFallbackRestore {
+                hit: Some(PrefixRestoreHit::Exact(restored)),
+                ..
+            }) => {
                 restored_prefill = true;
                 cache_stats.status = "hit";
                 cache_stats.hit_kind = Some("exact_prefix");
@@ -119,84 +114,93 @@ impl StageOpenAiBackend {
                 self.telemetry
                     .emit("stage.openai_kv_lookup_decision", attrs);
             }
-            Ok(None) => {
-                match kv.restore_resident_prefix(
-                    runtime,
-                    session_id,
-                    prepared.identities(),
-                    prefill_tokens,
-                ) {
-                    Ok(Some(restored)) => {
-                        restored_prefill = true;
-                        cache_stats.status = "hit";
-                        cache_stats.hit_kind = Some("resident_prefix");
-                        let mut attrs = self.openai_attrs(ids);
-                        attrs.insert("skippy.kv.decision".to_string(), json!("resident_hit"));
-                        attrs.insert("skippy.kv.hit_page_id".to_string(), json!(restored.page_id));
-                        attrs.insert(
-                            "skippy.kv.restored_tokens".to_string(),
-                            json!(restored.token_count),
-                        );
-                        attrs.insert(
-                            "skippy.kv.matched_prefix_tokens".to_string(),
-                            json!(restored.token_count),
-                        );
-                        attrs.insert(
-                            "skippy.kv.suffix_prefill_tokens".to_string(),
-                            json!(prefill_tokens.len().saturating_sub(restored.token_count)),
-                        );
-                        restored_prefill_tokens = restored.token_count;
-                        protected_resident_seq_id = Some(restored.seq_id);
-                        cache_stats.cached_prompt_tokens = saturating_u32(restored_prefill_tokens);
-                        attrs.insert(
-                            "skippy.kv.resident_seq_id".to_string(),
-                            json!(restored.seq_id),
-                        );
-                        self.telemetry
-                            .emit("stage.openai_kv_lookup_decision", attrs);
-                        kv.notify_kv_lifecycle(KvLifecycleEvent::CacheLookupHit {
-                            matched_tokens: restored.token_count,
-                            resident_entries: restored.entries,
-                        });
-                    }
-                    Ok(None) => {
-                        let miss = kv.diagnose_resident_miss(prepared.identities());
-                        let mut attrs = self.openai_attrs(ids);
-                        attrs.insert("skippy.kv.decision".to_string(), json!("miss"));
-                        insert_resident_miss_attrs(&mut attrs, prefill_tokens.len(), miss);
-                        self.telemetry
-                            .emit("stage.openai_kv_lookup_decision", attrs);
-                        if miss.reason != ResidentMissReason::LookupOff {
-                            kv.notify_kv_lifecycle(KvLifecycleEvent::CacheLookupMiss);
-                        }
-                    }
-                    Err(error) => {
-                        let mut attrs = self.openai_attrs(ids);
-                        attrs.insert("skippy.kv.decision".to_string(), json!("resident_error"));
-                        attrs.insert(
-                            "skippy.kv.error_class".to_string(),
-                            json!(crate::kv_integration::telemetry_error_class(&error)),
-                        );
-                        self.telemetry
-                            .emit("stage.openai_kv_lookup_decision", attrs);
+            Ok(StagedFallbackRestore {
+                hit: Some(PrefixRestoreHit::Resident(restored)),
+                recovered_exact_error,
+                ..
+            }) => {
+                if let Some(error) = recovered_exact_error.as_ref() {
+                    self.emit_kv_restore_error(ids, "exact_error", error);
+                }
+                restored_prefill = true;
+                cache_stats.status = "hit";
+                cache_stats.hit_kind = Some("resident_prefix");
+                let mut attrs = self.openai_attrs(ids);
+                attrs.insert("skippy.kv.decision".to_string(), json!("resident_hit"));
+                attrs.insert("skippy.kv.hit_page_id".to_string(), json!(restored.page_id));
+                attrs.insert(
+                    "skippy.kv.restored_tokens".to_string(),
+                    json!(restored.token_count),
+                );
+                attrs.insert(
+                    "skippy.kv.matched_prefix_tokens".to_string(),
+                    json!(restored.token_count),
+                );
+                attrs.insert(
+                    "skippy.kv.suffix_prefill_tokens".to_string(),
+                    json!(prefill_tokens.len().saturating_sub(restored.token_count)),
+                );
+                restored_prefill_tokens = restored.token_count;
+                protected_resident_seq_id = Some(restored.seq_id);
+                cache_stats.cached_prompt_tokens = saturating_u32(restored_prefill_tokens);
+                attrs.insert(
+                    "skippy.kv.resident_seq_id".to_string(),
+                    json!(restored.seq_id),
+                );
+                self.telemetry
+                    .emit("stage.openai_kv_lookup_decision", attrs);
+                kv.notify_kv_lifecycle(KvLifecycleEvent::CacheLookupHit {
+                    matched_tokens: restored.token_count,
+                    resident_entries: restored.entries,
+                });
+            }
+            Ok(StagedFallbackRestore {
+                hit: None,
+                recovered_exact_error,
+                identities,
+            }) => {
+                if let Some(error) = recovered_exact_error.as_ref() {
+                    self.emit_kv_restore_error(ids, "exact_error", error);
+                }
+                if recovered_exact_error.is_none() || kv.records_resident_prefixes() {
+                    let miss = kv.diagnose_resident_miss(&identities);
+                    let mut attrs = self.openai_attrs(ids);
+                    attrs.insert("skippy.kv.decision".to_string(), json!("miss"));
+                    insert_resident_miss_attrs(&mut attrs, prefill_tokens.len(), miss);
+                    self.telemetry
+                        .emit("stage.openai_kv_lookup_decision", attrs);
+                    if miss.reason != ResidentMissReason::LookupOff {
+                        kv.notify_kv_lifecycle(KvLifecycleEvent::CacheLookupMiss);
                     }
                 }
             }
-            Err(error) => self.emit_kv_restore_error(ids, "exact_error", &error),
+            Err(StagedRestoreFallbackError::Exact(error)) => {
+                self.emit_kv_restore_error(ids, "exact_error", &error);
+            }
+            Err(StagedRestoreFallbackError::Resident {
+                error,
+                recovered_exact_error,
+            }) => {
+                if let Some(exact_error) = recovered_exact_error.as_ref() {
+                    self.emit_kv_restore_error(ids, "exact_error", exact_error);
+                }
+                self.emit_kv_restore_error(ids, "resident_error", &error);
+            }
         }
+        let restore_elapsed = preparation + kv_restore_started.elapsed();
         if cache_stats.cached_prompt_tokens > 0 {
-            cache_stats.restore_ms = kv_restore_started.elapsed().as_secs_f64() * 1_000.0;
+            cache_stats.restore_ms = restore_elapsed.as_secs_f64() * 1_000.0;
         }
-        if let Some(kv_restore_timer) = kv_restore_timer {
+        if emit_debug_timing {
             let mut attrs = self.openai_attrs(ids);
             attrs.insert("skippy.kv.identity_ms".to_string(), json!(kv_identity_ms));
             attrs.insert(
                 "skippy.kv.restore_ms".to_string(),
-                json!(kv_restore_timer.elapsed_ms()),
+                json!(restore_elapsed.as_secs_f64() * 1_000.0),
             );
             attrs.insert(
                 "skippy.kv.identity_count".to_string(),
-                json!(prepared.identities().len()),
+                json!(identity_count),
             );
             self.telemetry.emit_debug("stage.openai_kv_timing", attrs);
         }
