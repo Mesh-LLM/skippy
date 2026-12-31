@@ -21,7 +21,10 @@ use super::stream::obfuscation::ObfuscationPolicy;
 use super::terminal::{chat_completion_output, malformed_tool_call};
 use super::tools::{ToolOutputViolation, ToolPolicy};
 use super::{continuation::ResponseContinuation, store::StoredResponse};
-use crate::{errors::InferenceError, generation::OrderedJson};
+use crate::{
+    errors::InferenceError,
+    generation::{OrderedJson, ResponseFormat},
+};
 
 #[derive(Debug, Clone)]
 enum TurnKind {
@@ -218,19 +221,20 @@ impl ResponsesTurn {
         })
     }
 
-    /// Keep the schema of the reply in client order. A turn that sends none
-    /// may inherit its format, so it takes the order from its parent too.
-    pub(super) fn with_reply_schema(mut self, schema: Option<OrderedJson>) -> Self {
-        self.reply_schema = schema.or_else(|| {
-            self.parent
-                .as_ref()
-                .and_then(|parent| parent.reply_schema.clone())
-        });
+    /// Give the schema of `format` the order of the client, and keep it for the
+    /// turns that continue this one. A turn that sends no schema may inherit
+    /// its format, so it takes the order from its parent too. A schema that
+    /// `format` does not use is not kept.
+    pub(super) fn with_reply_schema(
+        mut self,
+        sent: Option<OrderedJson>,
+        format: Option<&mut ResponseFormat>,
+    ) -> Self {
+        let inherited = || self.parent.as_ref()?.reply_schema.clone();
+        self.reply_schema = sent
+            .or_else(inherited)
+            .filter(|schema| format.is_some_and(|format| format.order_schema_as(schema)));
         self
-    }
-
-    pub(super) fn reply_schema(&self) -> Option<&OrderedJson> {
-        self.reply_schema.as_ref()
     }
 
     /// Prepare `/v1/responses/compact` as one non-streaming model summary.

@@ -36,12 +36,14 @@ impl ResponseFormat {
 
     /// Order the schema as `client`, if that is this schema in client order.
     /// Responses and Messages requests reach this type through a `Value`.
-    pub(crate) fn order_schema_as(&mut self, client: &OrderedJson) {
-        if self.schema_json.is_some()
-            && self.value["json_schema"]["schema"] == Value::from(client.clone())
-        {
+    /// Returns whether it is this schema.
+    pub(crate) fn order_schema_as(&mut self, client: &OrderedJson) -> bool {
+        let same = self.schema_json.is_some()
+            && self.value["json_schema"]["schema"] == Value::from(client.clone());
+        if same {
             self.schema_json = Some(client.schema_json());
         }
+        same
     }
 }
 

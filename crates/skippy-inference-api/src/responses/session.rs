@@ -182,16 +182,13 @@ impl From<Value> for ClientRequest {
 impl<'de> Deserialize<'de> for ClientRequest {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let body = OrderedJson::deserialize(deserializer)?;
-        let reply_schema = [
-            ["text", "format", "schema"],
-            ["response_format", "json_schema", "schema"],
-        ]
-        .into_iter()
-        .find_map(|path| {
-            path.into_iter()
-                .try_fold(&body, |json, name| json.get(name))
-        })
-        .cloned();
+        // Without a type `text.format` selects nothing: `chat_response_format`.
+        let format = body
+            .get("text")
+            .and_then(|text| text.get("format"))
+            .filter(|format| format.get("type").is_some())
+            .or_else(|| body.get("response_format")?.get("json_schema"));
+        let reply_schema = format.and_then(|format| format.get("schema")).cloned();
         Ok(Self {
             body: body.into(),
             reply_schema,
@@ -321,17 +318,14 @@ pub(crate) fn prepare_request(
         reply_schema,
     } = client;
     let ingress_body = value.clone();
-    let turn =
-        Arc::new(ResponsesTurn::prepare(&mut value, continuation)?.with_reply_schema(reply_schema));
+    let turn = ResponsesTurn::prepare(&mut value, continuation)?;
     let normalization = turn.normalize_backend_request("/v1/responses", &mut value)?;
     let request: ChatCompletionRequest = serde_json::from_value(value).map_err(|error| {
         InferenceError::invalid_request(format!("invalid Responses request: {error}"))
     })?;
     let trusted_agent_session = header_session.is_some();
     let mut request = GenerationRequest::from(request);
-    if let (Some(format), Some(schema)) = (&mut request.response_format, turn.reply_schema()) {
-        format.order_schema_as(schema);
-    }
+    let turn = Arc::new(turn.with_reply_schema(reply_schema, request.response_format.as_mut()));
     let responses_session = normalization
         .agent_session_id
         .map(|id| AgentSessionIdentity::new(id, AgentSessionSource::ResponsesConversation))

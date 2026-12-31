@@ -13,7 +13,7 @@ use skippy_inference_api::{
     FinishReason, InferenceBackend, InferenceFrontendConfig, InferenceRequestContext,
     InferenceResult, ModelObject, Usage,
     generation::{GenerationEvent, GenerationEventStream, GenerationRequest, GenerationResponse},
-    responses::ResponseStore,
+    responses::{CallerScope, ResponseStore},
     router_for_with_config,
 };
 use tower::ServiceExt;
@@ -26,8 +26,9 @@ struct SchemaBackend(Mutex<Vec<String>>);
 
 impl SchemaBackend {
     fn record(&self, request: &GenerationRequest) {
-        let format = request.response_format.as_ref().unwrap();
-        let schema = format.schema_json().unwrap_or("none");
+        let format = request.response_format.as_ref();
+        let schema = format.and_then(|format| format.schema_json());
+        let schema = schema.unwrap_or("none");
         self.0.lock().unwrap().push(schema.into());
     }
 }
@@ -77,9 +78,17 @@ async fn post(app: &Router, path: &str, body: String) -> String {
 }
 
 fn app(backend: &Arc<SchemaBackend>) -> Router {
-    let config =
-        InferenceFrontendConfig::default().with_response_store(Arc::new(ResponseStore::default()));
+    app_with_store(backend, Arc::default())
+}
+
+fn app_with_store(backend: &Arc<SchemaBackend>, store: Arc<ResponseStore>) -> Router {
+    let config = InferenceFrontendConfig::default().with_response_store(store);
     router_for_with_config(backend.clone(), config)
+}
+
+fn response_id(reply: &str) -> String {
+    let reply: Value = serde_json::from_str(reply).unwrap();
+    reply["id"].as_str().unwrap().to_string()
 }
 
 #[tokio::test]
@@ -120,17 +129,11 @@ async fn every_route_keeps_the_order_of_the_schema() {
 async fn a_continuation_that_inherits_the_schema_inherits_its_order() {
     let backend = Arc::new(SchemaBackend::default());
     let app = app(&backend);
-    let id = |reply: String| {
-        serde_json::from_str::<Value>(&reply).unwrap()["id"]
-            .as_str()
-            .unwrap()
-            .to_string()
-    };
     let mut fields =
         format!(r#","text":{{"format":{{"type":"json_schema","name":"a","schema":{SCHEMA}}}}}"#);
     for _ in 0..3 {
         let body = format!(r#"{{"model":"m","input":"hi"{fields}}}"#);
-        let previous = id(post(&app, "/v1/responses", body).await);
+        let previous = response_id(&post(&app, "/v1/responses", body).await);
         fields = format!(r#","previous_response_id":"{previous}""#);
     }
     assert_eq!(*backend.0.lock().unwrap(), [SCHEMA; 3]);
@@ -147,5 +150,52 @@ async fn a_continuation_that_inherits_the_schema_inherits_its_order() {
         let body = format!(r#"{{"model":"m","input":"hi"{fields},"text":{{"format":{format}}}}}"#);
         post(&app, "/v1/responses", body).await;
         assert_eq!(backend.0.lock().unwrap().last().unwrap(), schema);
+    }
+}
+
+/// A `text.format` without a type selects nothing, so `response_format` is the
+/// format of the reply.
+#[tokio::test]
+async fn a_text_format_without_a_type_gives_no_order() {
+    let backend = Arc::new(SchemaBackend::default());
+    let app = app(&backend);
+    // The same schema in another order, and another schema.
+    let reordered = r#"{"required":["steps","answer"],"properties":{"answer":{"type":["string","null"]},"steps":{"type":"array","items":{"properties":{"at":{},"why":{}},"type":"object"}}},"type":"object"}"#;
+    for unused in [reordered, r#"{"type":"object"}"#] {
+        let body = format!(
+            r#"{{"model":"m","input":"hi","text":{{"format":{{"schema":{unused}}}}},"response_format":{{"type":"json_schema","json_schema":{{"name":"a","schema":{SCHEMA}}}}}}}"#
+        );
+        post(&app, "/v1/responses", body).await;
+        assert_eq!(backend.0.lock().unwrap().last().unwrap(), SCHEMA);
+    }
+}
+
+#[tokio::test]
+async fn a_turn_without_the_schema_does_not_store_it() {
+    let store = Arc::new(ResponseStore::default());
+    let app = app_with_store(&Arc::default(), store.clone());
+    let schema = format!(r#"{{"format":{{"type":"json_schema","name":"a","schema":{SCHEMA}}}}}"#);
+    let plain = r#"{"format":{"type":"json_object"}}"#;
+    for own in [
+        plain,
+        r#"{"format":{"type":"text"}}"#,
+        r#"{"format":{"type":"json_schema","name":"a"}}"#,
+        "{}",
+    ] {
+        // What each later turn adds, after a first turn with and without a schema.
+        let mut growth = [Vec::new(), Vec::new()];
+        for (first, growth) in [schema.as_str(), plain].into_iter().zip(&mut growth) {
+            let mut fields = format!(r#""text":{first}"#);
+            let mut before = None;
+            for next in [&format!(r#","text":{own}"#), "", ""] {
+                let body = format!(r#"{{"model":"m","input":"hi",{fields}}}"#);
+                let id = response_id(&post(&app, "/v1/responses", body).await);
+                let stored = store.get(&CallerScope::LocalHost, &id).unwrap();
+                growth.extend(before.map(|before| stored.transcript_bytes - before));
+                before = Some(stored.transcript_bytes);
+                fields = format!(r#""previous_response_id":"{id}"{next}"#);
+            }
+        }
+        assert_eq!(growth[0], growth[1], "text: {own}");
     }
 }
