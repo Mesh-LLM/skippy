@@ -672,7 +672,12 @@ ci-gpu-image-smoke backend arch="amd64":
       test -s /etc/skippy-ci-image-id
       test "$(id -u)" = 1001
       test "$SKIPPY_CI_BACKEND" = "{{ backend }}"
+      ldd --version | head -n 1 | grep -F "2.35"
       case "$SKIPPY_CI_BACKEND" in
+        runtime)
+          test ! -e /usr/local/cuda
+          test ! -e /opt/rocm
+          ;;
         cuda13)
           test -s /usr/local/cuda/EULA.txt
           /usr/local/cuda-13.1/bin/nvcc --version | grep -F "release 13.1,"
