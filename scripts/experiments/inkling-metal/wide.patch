@@ -2818,7 +2818,7 @@ index 9e3a9bfd7..b83114396 100644
      return true;
  }
  
-@@ -4016,6 +4058,133 @@ static void set_input_attn_mask_impl(const args_set_input_attn_mask & args, T *
+@@ -4016,6 +4058,134 @@ static void set_input_attn_mask_impl(const args_set_input_attn_mask & args, T *
      }
  }
  
@@ -2855,7 +2855,8 @@ index 9e3a9bfd7..b83114396 100644
 +bool llama_kv_cache::compact39(const llm_attn_mask & attn, ggml_tensor * bins, const llama_ubatch * batch, uint32_t extent) const {
 +    auto * mask = attn.raw;
 +    // The unfused attention path reads every mask and relative-position entry.
-+    if (getenv("GGML_METAL_FUSION_DISABLE") ||
++    if (key_type == GGML_TYPE_BF16 || value_type == GGML_TYPE_TURBO4_0 ||
++        getenv("GGML_METAL_FUSION_DISABLE") ||
 +        getenv("GGML_METAL_INKLING_V2_OFF") || getenv("GGML_METAL_INKLING_V3_OFF") ||
 +        getenv("GGML_METAL_INKLING_V14_OFF") || getenv("GGML_METAL_INKLING_COMPACT_REL_OFF") ||
 +        !getenv("INKLING2_ORDERED_FAR_BIAS") || strcmp(getenv("INKLING2_ORDERED_FAR_BIAS"),"1") ||
@@ -2952,7 +2953,7 @@ index 9e3a9bfd7..b83114396 100644
  void llama_kv_cache::set_input_attn_mask(const llm_attn_mask & attn_mask, const llama_ubatch * ubatch, bool causal_attn) const {
      // fill the cell rows of each slice
      if (attn_mask.rows && attn_mask.rows->buffer) {
-@@ -4047,7 +4216,7 @@ void llama_kv_cache::set_input_attn_mask(const llm_attn_mask & attn_mask, const
+@@ -4047,7 +4217,7 @@ void llama_kv_cache::set_input_attn_mask(const llm_attn_mask & attn_mask, const
          const int64_t n_kv     = dst->ne[0];
          const int64_t n_stream = dst->ne[3]; // num streams in the current ubatch
  
@@ -2961,7 +2962,7 @@ index 9e3a9bfd7..b83114396 100644
  
          if (rows) {
              GGML_ASSERT(attn_mask.rows->ne[0] == n_kv && attn_mask.rows->ne[1] == n_stream);
-@@ -4293,7 +4462,7 @@ void llama_kv_cache::set_input_relative_pos(ggml_tensor * dst, const llama_ubatc
+@@ -4293,7 +4463,7 @@ void llama_kv_cache::set_input_relative_pos(ggml_tensor * dst, const llama_ubatc
      GGML_ASSERT(dst->type == GGML_TYPE_I32);
      const int64_t n_kv = dst->ne[0];
      if (extent < kv_invalid_position && ggml_is_contiguous(dst) && dst->ne[1] == ubatch->n_tokens &&
@@ -2970,7 +2971,7 @@ index 9e3a9bfd7..b83114396 100644
              kv_single_sequence_prompt(*ubatch)) {
          const auto & cells = v_cells.at(seq_to_stream.at(ubatch->seq_id[0][0]));
          // The mask handles membership. Relative bins include other sequences'
-@@ -4302,13 +4471,13 @@ void llama_kv_cache::set_input_relative_pos(ggml_tensor * dst, const llama_ubatc
+@@ -4302,13 +4472,13 @@ void llama_kv_cache::set_input_relative_pos(ggml_tensor * dst, const llama_ubatc
          for (int64_t j = 0; j < n_kv; ++j) {
              keys[j] = cells.is_empty(j) ? kv_invalid_position : uint32_t(cells.pos_get(j));
          }
@@ -2986,7 +2987,7 @@ index 9e3a9bfd7..b83114396 100644
          return;
      }
      std::vector<int32_t> data(n_kv * ubatch->n_tokens);
-@@ -4705,6 +4874,39 @@ const slot_info_vec_t *   sinfos_in) {
+@@ -4705,6 +4875,39 @@ const slot_info_vec_t *   sinfos_in) {
  void llama_kv_cache::state_write_meta(llama_io_write_i & io, const cell_ranges_t & cr, llama_seq_id seq_id) const {
      const auto & cells = v_cells[cr.strm];
  
