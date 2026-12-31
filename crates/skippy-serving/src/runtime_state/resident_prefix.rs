@@ -759,6 +759,7 @@ mod tests {
         let mut runtime = runtime_with_active_lane();
         let shape = CacheRestoreShape {
             bytes: 1 << 20,
+            staging_bytes: 1 << 20,
             chain_depth: 2,
         };
         for _ in 0..RESTORE_SAMPLES + 3 {

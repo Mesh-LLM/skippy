@@ -417,6 +417,9 @@ impl IterationScheduler {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .take();
         }
+        if outcome.is_err() && control.ensure_active().is_err() {
+            let _ = self.shared.commands.try_send(SchedulerCommand::Wake);
+        }
         outcome
     }
 }

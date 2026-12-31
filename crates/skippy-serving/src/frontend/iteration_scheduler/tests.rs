@@ -187,6 +187,7 @@ fn direct_iteration_rechecks_deadline_after_worker_reply() {
     let (commands, receiver) = std_mpsc::sync_channel(1);
     let scheduler = IterationScheduler {
         shared: Arc::new(IterationSchedulerShared {
+            worker_thread_id: Arc::default(),
             local_execution: Default::default(),
             commands,
             max_direct_iteration_tokens: MAX_NATIVE_ITERATION_TOKENS,
@@ -509,6 +510,7 @@ fn tokens_queued_after_a_stop_are_not_delivered() {
     let (commands, _commands_rx) = std_mpsc::sync_channel(8);
     let scheduler = IterationScheduler {
         shared: Arc::new(IterationSchedulerShared {
+            worker_thread_id: Arc::default(),
             local_execution: Default::default(),
             commands,
             max_direct_iteration_tokens: MAX_NATIVE_ITERATION_TOKENS,
@@ -690,6 +692,7 @@ fn feature_runtime_operations_execute_on_the_scheduler_worker() {
     });
     let scheduler = IterationScheduler {
         shared: Arc::new(IterationSchedulerShared {
+            worker_thread_id: Arc::default(),
             local_execution: Default::default(),
             commands,
             max_direct_iteration_tokens: MAX_NATIVE_ITERATION_TOKENS,
@@ -766,6 +769,7 @@ fn detached_runtime_operation_returns_before_work_completes() {
     });
     let scheduler = IterationScheduler {
         shared: Arc::new(IterationSchedulerShared {
+            worker_thread_id: Arc::default(),
             local_execution: Default::default(),
             commands,
             max_direct_iteration_tokens: MAX_NATIVE_ITERATION_TOKENS,
@@ -1053,6 +1057,7 @@ fn scheduler_with_full_queue() -> (IterationScheduler, std_mpsc::Receiver<Schedu
         .unwrap();
     let scheduler = IterationScheduler {
         shared: Arc::new(IterationSchedulerShared {
+            worker_thread_id: Arc::default(),
             local_execution: Default::default(),
             commands,
             max_direct_iteration_tokens: MAX_NATIVE_ITERATION_TOKENS,
@@ -1128,6 +1133,7 @@ fn withdrawn_cache_request_releases_only_unstarted_staging() {
         };
         cancellation.cancel();
         assert!(request.join().unwrap().is_err());
+        assert!(matches!(receiver.try_recv(), Ok(SchedulerCommand::Wake)));
         assert_eq!(
             kv.inflight_fills.lock().unwrap().len(),
             usize::from(importing)
@@ -1193,6 +1199,7 @@ fn admitted_work_waits_for_room_in_a_full_command_queue() {
             "admitted work gave up on a full queue instead of waiting for room"
         );
         assert!(matches!(receiver.recv(), Ok(SchedulerCommand::Cancel(_))));
+        scheduler.shared.direct_sessions.notify_command_room();
         let Ok(SchedulerCommand::ExecuteRuntime(operation)) =
             receiver.recv_timeout(Duration::from_secs(1))
         else {
@@ -1656,6 +1663,7 @@ fn execute_decode_stream_preserves_stop_completion_when_cancelled_during_drain()
     let (commands, receiver) = std_mpsc::sync_channel(4);
     let scheduler = IterationScheduler {
         shared: Arc::new(IterationSchedulerShared {
+            worker_thread_id: Arc::default(),
             local_execution: Default::default(),
             commands,
             max_direct_iteration_tokens: 8,
@@ -1803,6 +1811,7 @@ fn execute_decode_stream_preserves_stop_on_lookahead_error_and_propagates_earlie
     let (commands, receiver) = std_mpsc::sync_channel(4);
     let scheduler = IterationScheduler {
         shared: Arc::new(IterationSchedulerShared {
+            worker_thread_id: Arc::default(),
             local_execution: Default::default(),
             commands,
             max_direct_iteration_tokens: 8,
@@ -1889,6 +1898,7 @@ fn execute_decode_stream_preserves_stop_on_lookahead_error_and_propagates_earlie
         let (commands, receiver) = std_mpsc::sync_channel(4);
         let scheduler = IterationScheduler {
             shared: Arc::new(IterationSchedulerShared {
+                worker_thread_id: Arc::default(),
                 local_execution: Default::default(),
                 commands,
                 max_direct_iteration_tokens: 8,
@@ -2336,6 +2346,7 @@ fn drop_with_stalled_worker_and_full_command_queue_detaches_within_deadline() {
     });
     let scheduler = IterationScheduler {
         shared: Arc::new(IterationSchedulerShared {
+            worker_thread_id: Arc::default(),
             local_execution: Default::default(),
             commands,
             max_direct_iteration_tokens: MAX_NATIVE_ITERATION_TOKENS,
@@ -2509,6 +2520,7 @@ fn waiting_on_an_operation_the_scheduler_dropped_is_a_backend_error() {
     let (commands, receiver) = std_mpsc::sync_channel(2);
     let scheduler = IterationScheduler {
         shared: Arc::new(IterationSchedulerShared {
+            worker_thread_id: Arc::default(),
             local_execution: Default::default(),
             commands,
             max_direct_iteration_tokens: MAX_NATIVE_ITERATION_TOKENS,

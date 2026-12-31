@@ -193,6 +193,49 @@ mod tests {
     }
 
     #[test]
+    fn reactive_cache_reply_wakes_immediately_on_cancel_and_wake_prunes_queue() {
+        let cancellation = skippy_inference_api::CancellationToken::new();
+        let (_sender, receiver) = cache_reply_channel::<()>();
+        let control = CacheRuntimeContext::new(
+            "reactive-cancel".to_string(),
+            Instant::now() + Duration::from_secs(30),
+            Some(&cancellation),
+        );
+        let cancel_handle = cancellation.clone();
+        let waiter = std::thread::spawn(move || {
+            let started = Instant::now();
+            let result = wait_for_cache_result(receiver, &control, "stopped");
+            (result, started.elapsed())
+        });
+        std::thread::sleep(Duration::from_millis(5));
+        cancel_handle.cancel();
+        let (result, elapsed) = waiter.join().unwrap();
+        assert!(result.is_err());
+        assert!(elapsed < Duration::from_secs(1), "cancel took {elapsed:?}");
+
+        let runtime = Arc::new(Mutex::new(RuntimeState::new_modelless_for_test(4)));
+        let mut worker = worker(runtime, 4);
+        let (operation, _rx, _) = cache_runtime_operation::<()>(
+            "wake-prune",
+            "req-wake".to_string(),
+            Instant::now() + Duration::from_secs(30),
+            Some(&cancellation),
+            |_, _| Ok(()),
+        );
+        worker.cache_runtime_queue.enqueue_with_policy(
+            operation,
+            skippy_scheduler::CacheAffinity::default(),
+            Arc::from([1]),
+            0,
+            CacheSchedulingPolicy::Cooperative,
+            None,
+        );
+        assert!(!worker.cache_runtime_queue.is_empty());
+        worker.handle_command(SchedulerCommand::Wake);
+        assert!(worker.cache_runtime_queue.is_empty());
+    }
+
+    #[test]
     fn local_clock_covers_an_inline_restore_outside_a_work_turn() {
         let mut worker = worker(
             Arc::new(Mutex::new(RuntimeState::new_modelless_for_test(4))),

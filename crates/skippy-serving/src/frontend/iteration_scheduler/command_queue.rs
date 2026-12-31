@@ -4,11 +4,6 @@
 
 use super::*;
 
-/// How often a waiting command retries a full queue. Short beside a decode
-/// step, so a waiting command lands within a millisecond of the worker taking
-/// one off the queue.
-const QUEUE_ROOM_POLL_INTERVAL: Duration = Duration::from_millis(1);
-
 /// What a command does when the scheduler's command queue is full.
 #[derive(Clone, Copy)]
 pub(super) enum WhenQueueFull<'a> {
@@ -40,6 +35,7 @@ impl IterationScheduler {
             {
                 control.ensure_active()?;
             }
+            let observed_pops = self.shared.direct_sessions.command_room_generation();
             match self.shared.commands.try_send(command) {
                 Ok(()) => return Ok(()),
                 Err(std_mpsc::TrySendError::Disconnected(_)) => {
@@ -54,9 +50,12 @@ impl IterationScheduler {
                         deadline,
                         cancellation,
                     } => {
-                        ensure_direct_iteration_active(deadline, cancellation)?;
+                        self.shared.direct_sessions.wait_for_command_room(
+                            observed_pops,
+                            deadline,
+                            cancellation,
+                        )?;
                         command = returned;
-                        thread::sleep(QUEUE_ROOM_POLL_INTERVAL);
                     }
                 },
             }
@@ -66,10 +65,8 @@ impl IterationScheduler {
     /// Whether the calling thread is this scheduler's worker.
     fn on_worker_thread(&self) -> bool {
         self.shared
-            .worker
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .as_ref()
-            .is_some_and(|worker| worker.thread().id() == thread::current().id())
+            .worker_thread_id
+            .get()
+            .is_some_and(|&id| id == thread::current().id())
     }
 }

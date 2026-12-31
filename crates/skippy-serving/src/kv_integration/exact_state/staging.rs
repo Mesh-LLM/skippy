@@ -327,6 +327,7 @@ impl KvStageIntegration {
             &cost,
             &CacheRestoreShape {
                 bytes: shape.bytes,
+                staging_bytes: shape.wire_bytes,
                 chain_depth: shape.chain_depth,
             },
             prefill_tokens,
@@ -376,9 +377,13 @@ impl KvStageIntegration {
             }
             let staging = staged.lookup + staged.fill;
             let import = imported.kv + imported.recurrent;
+            let staging_bytes = candidate
+                .shape
+                .map_or(restored.logical_bytes, |shape| shape.wire_bytes);
             runtime.note_restore(
                 CacheRestoreShape {
                     bytes: restored.logical_bytes,
+                    staging_bytes,
                     chain_depth: disk.chain_depth,
                 },
                 staging,
