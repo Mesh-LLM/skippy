@@ -14,10 +14,16 @@ use super::cost::{CacheRestoreShape, StepCostModel};
 pub enum RestorePolicy {
     /// Local generation may replace a RAM hit with a durable checkpoint when
     /// the extension saves at least `stride_tokens` additional prefill tokens
-    /// and beats prefill in the cost model.
+    /// and beats marginal prefill in the cost model.
     LocalExtend { stride_tokens: NonZeroUsize },
-    /// Split/binary callers keep a warm radix hit and never replace it with disk I/O.
+    /// Split/causal prefix callers keep a full-boundary warm radix hit and
+    /// otherwise probe durable checkpoints that beat marginal prefill.
     SplitBoundary,
+    /// Downstream split/binary callers matching an exact upstream boundary:
+    /// only checkpoints covering the full `prompt_tokens` qualify, and local
+    /// cost rejection is bypassed so heterogeneous stages do not diverge from
+    /// Stage 0's chosen boundary and trigger chain rollback.
+    SplitExactBoundary,
 }
 
 /// Linear outcome reported when a staged restore lease is consumed on the compute lane.
@@ -128,11 +134,12 @@ pub fn plan_durable_probes_with_min_tokens(
     policy: RestorePolicy,
     min_shared_tokens: NonZeroUsize,
 ) -> Vec<DurableProbePlan> {
-    if policy == RestorePolicy::SplitBoundary
-        && candidates.iter().any(|candidate| {
-            candidate.prompt_tokens > 0 && candidate.radix_tokens >= candidate.prompt_tokens
-        })
-    {
+    if matches!(
+        policy,
+        RestorePolicy::SplitBoundary | RestorePolicy::SplitExactBoundary
+    ) && candidates.iter().any(|candidate| {
+        candidate.prompt_tokens > 0 && candidate.radix_tokens >= candidate.prompt_tokens
+    }) {
         return Vec::new();
     }
     let max_ram = candidates
@@ -144,6 +151,12 @@ pub fn plan_durable_probes_with_min_tokens(
     let mut probes = Vec::new();
     for candidate in candidates {
         let min_tokens = match policy {
+            RestorePolicy::SplitExactBoundary => {
+                if candidate.prompt_tokens == 0 || max_ram >= candidate.prompt_tokens {
+                    continue;
+                }
+                candidate.prompt_tokens.max(min_shared_tokens.get())
+            }
             RestorePolicy::SplitBoundary => max_ram.saturating_add(1).max(min_shared_tokens.get()),
             RestorePolicy::LocalExtend { stride_tokens } => {
                 if max_ram > 0 {
@@ -196,7 +209,11 @@ pub fn plan_restore_candidates(
         candidate.prompt_tokens > 0 && candidate.radix_tokens >= candidate.prompt_tokens
     });
 
-    let best_durable = if policy == RestorePolicy::SplitBoundary && has_full_radix_hit {
+    let best_durable = if matches!(
+        policy,
+        RestorePolicy::SplitBoundary | RestorePolicy::SplitExactBoundary
+    ) && has_full_radix_hit
+    {
         None
     } else {
         candidates
@@ -204,6 +221,11 @@ pub fn plan_restore_candidates(
             .filter_map(|candidate| {
                 let durable = candidate.durable?;
                 let baseline = best_ram;
+                if policy == RestorePolicy::SplitExactBoundary
+                    && durable.token_count.get() < candidate.prompt_tokens
+                {
+                    return None;
+                }
                 let saved = durable.token_count.get().checked_sub(baseline)?;
                 let saved_prefill = NonZeroUsize::new(saved)?;
                 if let RestorePolicy::LocalExtend { stride_tokens } = policy
@@ -212,23 +234,56 @@ pub fn plan_restore_candidates(
                 {
                     return None;
                 }
-                let beats_prefill = match phase {
-                    RestorePricingPhase::PreStage => cost.restore_beats_prefill(
-                        &durable.shape,
-                        saved_prefill.get(),
-                        deepest_context,
-                    ),
-                    RestorePricingPhase::PreImport => cost.import_beats_prefill(
-                        &durable.shape,
-                        saved_prefill.get(),
-                        deepest_context,
-                    ),
+                let restore_wall = match phase {
+                    RestorePricingPhase::PreStage => cost.predict_restore(&durable.shape),
+                    RestorePricingPhase::PreImport => cost.predict_import(&durable.shape),
                 };
-                beats_prefill.then_some((durable.token_count, saved_prefill, candidate.index))
+                let net_saved = if policy == RestorePolicy::SplitExactBoundary {
+                    std::time::Duration::MAX.saturating_sub(restore_wall)
+                } else {
+                    let effective_prompt = candidate.prompt_tokens.max(durable.token_count.get());
+                    let baseline_prefill = effective_prompt.saturating_sub(baseline);
+                    let suffix_prefill = effective_prompt.saturating_sub(durable.token_count.get());
+                    let admitted = match phase {
+                        RestorePricingPhase::PreStage => cost.restore_beats_marginal_prefill(
+                            &durable.shape,
+                            baseline_prefill,
+                            suffix_prefill,
+                            deepest_context,
+                        ),
+                        RestorePricingPhase::PreImport => cost.import_beats_marginal_prefill(
+                            &durable.shape,
+                            baseline_prefill,
+                            suffix_prefill,
+                            deepest_context,
+                        ),
+                    };
+                    if !admitted {
+                        return None;
+                    }
+                    let saved_wall = cost.saved_prefill_duration(
+                        baseline_prefill,
+                        suffix_prefill,
+                        deepest_context,
+                    );
+                    saved_wall.saturating_sub(restore_wall)
+                };
+                Some((
+                    net_saved,
+                    durable.token_count,
+                    saved_prefill,
+                    candidate.index,
+                ))
             })
-            .max_by_key(|&(token_count, saved_prefill, index)| {
-                (token_count.get(), saved_prefill.get(), Reverse(index))
+            .max_by_key(|&(net_saved, token_count, saved_prefill, index)| {
+                (
+                    net_saved,
+                    token_count.get(),
+                    saved_prefill.get(),
+                    Reverse(index),
+                )
             })
+            .map(|(_, token_count, saved_prefill, index)| (token_count, saved_prefill, index))
     };
 
     if let Some((token_count, saved_prefill, index)) = best_durable {
@@ -571,6 +626,123 @@ mod tests {
         assert!(
             plan_durable_probes(&mixed_full_radix, RestorePolicy::SplitBoundary).is_empty(),
             "SplitBoundary must suppress durable probes once any candidate covers the full boundary in radix"
+        );
+    }
+
+    #[test]
+    fn marginal_suffix_pricing_excludes_phantom_fixed_overhead_and_split_exact_bypasses_cost() {
+        // Fast tiny-model prefill: 15 ms fixed + 0.01 ms/tok.
+        // Prefilling 512 tokens with a 512-token suffix saves ~5.12 ms (NOT 20.12 ms),
+        // so a 10 ms restore must be rejected when a suffix still prefills, but admitted
+        // when the restore covers the full prompt (eliminating the 15 ms fixed step).
+        let tiny_model = FixedStepCost::linear(
+            StepCostTerms {
+                fixed: 15.0,
+                per_decode_row: 0.2,
+                per_prompt_token: 0.01,
+                per_prompt: 2.0,
+                mixed: 0.0,
+                mixed_per_decode_row: 0.0,
+                mixed_per_prompt_token: 0.0,
+                depth_per_decode_row: 0.0,
+                depth_per_prompt_token: 0.0,
+                per_ubatch: 0.0,
+                per_verify_row: 0.0,
+            },
+            Ubatch::DEFAULT,
+        )
+        .with_cache_io(CacheIoCostTerms::with_restore_split(0.0, 0.0, 1.0, 1.0, 0.0).unwrap());
+
+        let partial = [RestoreCandidateView {
+            index: 0,
+            prompt_tokens: 1_024,
+            radix_tokens: 0,
+            resident_tokens: 0,
+            durable: Some(DurableCandidate {
+                token_count: nz(512),
+                shape: cheap_shape(5), // 10 ms restore
+            }),
+        }];
+        let policy = RestorePolicy::LocalExtend {
+            stride_tokens: nz(128),
+        };
+        assert_eq!(
+            plan_restore_candidates(
+                &partial,
+                policy,
+                RestorePricingPhase::PreStage,
+                1_024,
+                &tiny_model
+            )
+            .primary,
+            None,
+            "10 ms restore must not beat ~5.12 ms marginal prefill when a suffix still prefills"
+        );
+
+        let full = [RestoreCandidateView {
+            prompt_tokens: 512,
+            ..partial[0]
+        }];
+        assert_eq!(
+            plan_restore_candidates(
+                &full,
+                policy,
+                RestorePricingPhase::PreStage,
+                512,
+                &tiny_model
+            )
+            .primary,
+            Some(RestoreChoice::Durable {
+                index: 0,
+                token_count: nz(512),
+                saved_prefill: nz(512),
+            }),
+            "eliminating the entire prefill step saves fixed+per_prompt and beats the 10 ms restore"
+        );
+
+        // SplitExactBoundary probes only exact prompt_tokens, rejects short durable hits,
+        // and honors full-boundary hits even when local restore cost exceeds local prefill.
+        let exact_probes = plan_durable_probes(
+            &[RestoreCandidateView {
+                index: 0,
+                prompt_tokens: 2_048,
+                radix_tokens: 128,
+                resident_tokens: 0,
+                durable: None,
+            }],
+            RestorePolicy::SplitExactBoundary,
+        );
+        assert_eq!(
+            exact_probes,
+            vec![DurableProbePlan {
+                index: 0,
+                min_tokens: nz(2_048),
+            }]
+        );
+        let expensive_exact = [RestoreCandidateView {
+            index: 0,
+            prompt_tokens: 512,
+            radix_tokens: 0,
+            resident_tokens: 0,
+            durable: Some(DurableCandidate {
+                token_count: nz(512),
+                shape: cheap_shape(500), // 1000 ms restore
+            }),
+        }];
+        assert_eq!(
+            plan_restore_candidates(
+                &expensive_exact,
+                RestorePolicy::SplitExactBoundary,
+                RestorePricingPhase::PreStage,
+                512,
+                &tiny_model
+            )
+            .primary,
+            Some(RestoreChoice::Durable {
+                index: 0,
+                token_count: nz(512),
+                saved_prefill: nz(512),
+            })
         );
     }
 }

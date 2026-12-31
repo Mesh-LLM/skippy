@@ -369,17 +369,84 @@ pub trait StepCostModel: Send {
         self.observe_import(shape, import);
     }
     /// Whether restoring `restore` end-to-end is predicted faster than prefilling `prefill_tokens`.
+    /// Marginal prefill wall time saved by reducing a prompt's remaining prefill
+    /// from `baseline_prefill_tokens` down to `suffix_prefill_tokens`.
+    ///
+    /// Eliminating the entire prefill (`suffix_prefill_tokens == 0`) saves
+    /// fixed per-step overhead as well; when a suffix still has to prefill,
+    /// fixed overhead is paid either way and is subtracted out.
+    fn saved_prefill_duration(
+        &self,
+        baseline_prefill_tokens: usize,
+        suffix_prefill_tokens: usize,
+        deepest_context: usize,
+    ) -> Duration {
+        if baseline_prefill_tokens <= suffix_prefill_tokens {
+            return Duration::ZERO;
+        }
+        let baseline = self.predict(&StepShape::prompt_only(
+            baseline_prefill_tokens,
+            1,
+            deepest_context,
+        ));
+        if suffix_prefill_tokens == 0 {
+            baseline
+        } else {
+            let suffix = self.predict(&StepShape::prompt_only(
+                suffix_prefill_tokens,
+                1,
+                deepest_context,
+            ));
+            baseline.saturating_sub(suffix)
+        }
+    }
+    /// Whether restoring `restore` end-to-end is predicted faster than the
+    /// marginal prefill wall time saved (subtracting fixed per-step overhead
+    /// whenever `suffix_prefill_tokens > 0`).
+    fn restore_beats_marginal_prefill(
+        &self,
+        restore: &CacheRestoreShape,
+        baseline_prefill_tokens: usize,
+        suffix_prefill_tokens: usize,
+        deepest_context: usize,
+    ) -> bool {
+        if baseline_prefill_tokens <= suffix_prefill_tokens {
+            return false;
+        }
+        self.predict_restore(restore)
+            < self.saved_prefill_duration(
+                baseline_prefill_tokens,
+                suffix_prefill_tokens,
+                deepest_context,
+            )
+    }
+    /// Whether importing an already-staged `restore` is predicted faster than
+    /// the marginal prefill wall time saved.
+    fn import_beats_marginal_prefill(
+        &self,
+        restore: &CacheRestoreShape,
+        baseline_prefill_tokens: usize,
+        suffix_prefill_tokens: usize,
+        deepest_context: usize,
+    ) -> bool {
+        if baseline_prefill_tokens <= suffix_prefill_tokens {
+            return false;
+        }
+        self.predict_import(restore)
+            < self.saved_prefill_duration(
+                baseline_prefill_tokens,
+                suffix_prefill_tokens,
+                deepest_context,
+            )
+    }
+    /// Whether restoring `restore` end-to-end is predicted faster than prefilling `prefill_tokens`.
     fn restore_beats_prefill(
         &self,
         restore: &CacheRestoreShape,
         prefill_tokens: usize,
         deepest_context: usize,
     ) -> bool {
-        if prefill_tokens == 0 {
-            return false;
-        }
-        self.predict_restore(restore)
-            < self.predict(&StepShape::prompt_only(prefill_tokens, 1, deepest_context))
+        self.restore_beats_marginal_prefill(restore, prefill_tokens, 0, deepest_context)
     }
     /// Whether importing an already-staged `restore` is predicted faster than prefilling `prefill_tokens`.
     fn import_beats_prefill(
@@ -388,11 +455,7 @@ pub trait StepCostModel: Send {
         prefill_tokens: usize,
         deepest_context: usize,
     ) -> bool {
-        if prefill_tokens == 0 {
-            return false;
-        }
-        self.predict_import(restore)
-            < self.predict(&StepShape::prompt_only(prefill_tokens, 1, deepest_context))
+        self.import_beats_marginal_prefill(restore, prefill_tokens, 0, deepest_context)
     }
 }
 
