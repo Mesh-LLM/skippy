@@ -1,16 +1,14 @@
+use super::super::staging::StagingPausePoint;
 use super::super::*;
+use crate::frontend::iteration_scheduler::IterationScheduler;
 use crate::kv_integration::RadixResidentEntry;
+use crate::telemetry::{Telemetry, TelemetryLevel};
 use skippy_cache::{L3CacheManager, StoreLimits};
 use skippy_protocol::{MessageBase, StageConfig, StageKvCacheConfig, StageKvCacheMode};
 use skippy_runtime::{MemoryCacheCapabilities, ModelStateKind};
 use skippy_scheduler::step_plan::RestorePolicy;
 use std::path::Path;
-#[cfg(unix)]
-use {
-    crate::frontend::iteration_scheduler::IterationScheduler,
-    crate::telemetry::{Telemetry, TelemetryLevel},
-    std::{sync::Mutex, time::Duration},
-};
+use std::{sync::Mutex, time::Duration};
 
 fn fixture(root: &Path) -> (KvStageIntegration, PrefillKvIdentity) {
     let manager = L3CacheManager::acquire(root, StoreLimits::new(1 << 20, 0)).unwrap();
@@ -167,7 +165,6 @@ fn prepared_miss_does_not_probe_a_newly_committed_disk_entry_under_runtime_lock(
     assert_eq!(runtime.active_session_count(), 0);
 }
 
-#[cfg(unix)]
 fn scheduler() -> IterationScheduler {
     let config = StageConfig::default();
     let runtime = Arc::new(Mutex::new(RuntimeState::new_modelless_for_test(1)));
@@ -175,64 +172,19 @@ fn scheduler() -> IterationScheduler {
     IterationScheduler::new(runtime, &config, 8, true, None, telemetry).unwrap()
 }
 
-#[cfg(unix)]
-fn paused_prefix_link(root: &Path) -> (std::path::PathBuf, Vec<u8>) {
-    use std::os::unix::ffi::OsStrExt;
-    let namespace = std::fs::read_dir(root.join("prefixes"))
-        .unwrap()
-        .next()
-        .unwrap()
-        .unwrap()
-        .path();
-    let path = std::fs::read_dir(namespace)
-        .unwrap()
-        .next()
-        .unwrap()
-        .unwrap()
-        .path();
-    let bytes = std::fs::read(&path).unwrap();
-    std::fs::remove_file(&path).unwrap();
-    let c_path = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
-    // SAFETY: c_path is a valid NUL-terminated path in this test's private directory.
-    assert_eq!(unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) }, 0);
-    (path, bytes)
-}
-
-#[cfg(unix)]
-fn wait_for_lookup_reader(path: &Path) -> std::fs::File {
-    use std::os::unix::fs::OpenOptionsExt;
-    let deadline = Instant::now() + Duration::from_secs(30);
-    loop {
-        match std::fs::OpenOptions::new()
-            .write(true)
-            .custom_flags(libc::O_NONBLOCK)
-            .open(path)
-        {
-            Ok(writer) => return writer,
-            Err(error) if error.raw_os_error() == Some(libc::ENXIO) => {
-                assert!(
-                    Instant::now() < deadline,
-                    "lookup never opened its disk prefix link"
-                );
-                std::thread::yield_now();
-            }
-            Err(error) => panic!("open paused prefix link: {error}"),
-        }
-    }
-}
-
 #[test]
-#[cfg(unix)]
 fn stalled_disk_lookup_allows_unrelated_runtime_work_and_rechecks_growing_resident() {
     let _guard = super::super::TEST_HEADROOM_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    use std::{io::Write as _, sync::mpsc, thread};
+    use std::{sync::mpsc, thread};
     let root = tempfile::tempdir().unwrap();
     let (kv, identity) = fixture(root.path());
     spill(&kv, &identity);
     resident(&kv, &identity, 4, 8);
-    let (path, bytes) = paused_prefix_link(root.path());
+    let pause = kv
+        .staging_pool
+        .arm_test_pause(StagingPausePoint::BeforeL3Locate);
     let kv = Arc::new(kv);
     let request_kv = Arc::clone(&kv);
     let request_identity = identity.clone();
@@ -254,9 +206,7 @@ fn stalled_disk_lookup_allows_unrelated_runtime_work_and_rechecks_growing_reside
             Ok((staged_before_recheck, restored.is_none()))
         })
     });
-    // Writer-open succeeds only after locate_longest opens the actual FIFO.
-    // Keep it empty: the real fs::read remains blocked, not a simulated sleep.
-    let mut writer = wait_for_lookup_reader(&path);
+    pause.wait_until_entered(Duration::from_secs(30));
     let (progress_tx, progress_rx) = mpsc::channel();
     let progress = thread::spawn(move || {
         let result = scheduler.execute_runtime("unrelated-during-disk-lookup", |runtime| {
@@ -266,8 +216,7 @@ fn stalled_disk_lookup_allows_unrelated_runtime_work_and_rechecks_growing_reside
     });
     let completed = progress_rx.recv_timeout(Duration::from_secs(30));
     resident(&kv, &identity, 8, 9);
-    writer.write_all(&bytes).unwrap();
-    drop(writer); // Release the disk reader even when the progress assertion fails.
+    pause.release();
     let (staged_before_recheck, resident_won) = lookup.join().unwrap().unwrap();
     progress.join().unwrap();
     assert_eq!(

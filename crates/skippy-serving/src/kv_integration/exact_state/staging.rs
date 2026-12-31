@@ -332,10 +332,56 @@ impl WorkerSlot {
 /// Stage-scoped lazy bounded worker pool for off-lock durable staging.
 ///
 /// Dropping `StagingPool` closes every worker channel so workers exit cleanly
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StagingPausePoint {
+    BeforeL3Locate,
+    BeforeL3Load,
+}
+
+#[cfg(test)]
+struct TestStagingGate {
+    point: StagingPausePoint,
+    entered_tx: mpsc::SyncSender<()>,
+    release_rx: mpsc::Receiver<()>,
+}
+
+#[cfg(test)]
+pub(crate) struct TestStagingPauseHandle {
+    entered_rx: mpsc::Receiver<()>,
+    release_tx: Option<mpsc::SyncSender<()>>,
+}
+
+#[cfg(test)]
+impl TestStagingPauseHandle {
+    pub(crate) fn wait_until_entered(&self, timeout: Duration) {
+        self.entered_rx
+            .recv_timeout(timeout)
+            .expect("staging worker never reached test pause point");
+    }
+
+    pub(crate) fn release(mut self) {
+        if let Some(tx) = self.release_tx.take() {
+            let _ = tx.send(());
+        }
+    }
+}
+
+#[cfg(test)]
+impl Drop for TestStagingPauseHandle {
+    fn drop(&mut self) {
+        if let Some(tx) = self.release_tx.take() {
+            let _ = tx.send(());
+        }
+    }
+}
+
 /// on `RecvError` without blocking on a worker holding the last `Arc<KvStageIntegration>`.
 pub(crate) struct StagingPool {
     max_workers: NonZeroUsize,
     slots: Vec<WorkerSlot>,
+    #[cfg(test)]
+    test_pause: std::sync::Mutex<Option<TestStagingGate>>,
 }
 
 impl std::fmt::Debug for StagingPool {
@@ -349,7 +395,49 @@ impl std::fmt::Debug for StagingPool {
 impl StagingPool {
     pub(crate) fn new(max_workers: NonZeroUsize) -> Self {
         let slots = (0..max_workers.get()).map(|_| WorkerSlot::new()).collect();
-        Self { max_workers, slots }
+        Self {
+            max_workers,
+            slots,
+            #[cfg(test)]
+            test_pause: std::sync::Mutex::new(None),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn arm_test_pause(&self, point: StagingPausePoint) -> TestStagingPauseHandle {
+        let (entered_tx, entered_rx) = mpsc::sync_channel(1);
+        let (release_tx, release_rx) = mpsc::sync_channel(1);
+        *self
+            .test_pause
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(TestStagingGate {
+            point,
+            entered_tx,
+            release_rx,
+        });
+        TestStagingPauseHandle {
+            entered_rx,
+            release_tx: Some(release_tx),
+        }
+    }
+
+    #[cfg(test)]
+    fn pause_at(&self, point: StagingPausePoint) {
+        let gate = {
+            let mut guard = self
+                .test_pause
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            guard
+                .as_ref()
+                .is_some_and(|gate| gate.point == point)
+                .then(|| guard.take())
+                .flatten()
+        };
+        if let Some(gate) = gate {
+            let _ = gate.entered_tx.send(());
+            let _ = gate.release_rx.recv();
+        }
     }
 
     pub(crate) fn max_workers(&self) -> NonZeroUsize {
@@ -914,6 +1002,9 @@ impl KvStageIntegration {
             } else {
                 &identity.token_ids
             };
+            #[cfg(test)]
+            self.staging_pool
+                .pause_at(StagingPausePoint::BeforeL3Locate);
             let location = l3
                 .locate_longest_at_least(
                     &identity.namespace,
@@ -1578,6 +1669,8 @@ impl KvStageIntegration {
             )
         });
         let fill_started = Instant::now();
+        #[cfg(test)]
+        self.staging_pool.pause_at(StagingPausePoint::BeforeL3Load);
         let fill_result = l3.load_bounded_for_restore(location, shape.bytes);
         drop(transfer_guard);
         let fill = match fill_result {
@@ -2661,102 +2754,6 @@ mod tests {
         root.close().unwrap();
     }
 
-    #[cfg(unix)]
-    struct PausedRead {
-        path: std::path::PathBuf,
-        original_bytes: Vec<u8>,
-        writer: Option<std::fs::File>,
-        restored: bool,
-    }
-
-    #[cfg(unix)]
-    impl PausedRead {
-        fn new(path: std::path::PathBuf) -> Self {
-            use std::os::unix::ffi::OsStrExt;
-            let original_bytes = std::fs::read(&path).unwrap();
-            std::fs::remove_file(&path).unwrap();
-            let c_path = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
-            // SAFETY: c_path is a valid NUL-terminated path inside this test's tempdir.
-            assert_eq!(unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) }, 0);
-            Self {
-                path,
-                original_bytes,
-                writer: None,
-                restored: false,
-            }
-        }
-
-        fn try_open_writer(&mut self) -> std::io::Result<bool> {
-            use std::os::unix::fs::OpenOptionsExt;
-            if self.writer.is_some() {
-                return Ok(true);
-            }
-            match std::fs::OpenOptions::new()
-                .write(true)
-                .custom_flags(libc::O_NONBLOCK)
-                .open(&self.path)
-            {
-                Ok(file) => {
-                    self.writer = Some(file);
-                    Ok(true)
-                }
-                Err(error) if error.raw_os_error() == Some(libc::ENXIO) => Ok(false),
-                Err(error) => Err(error),
-            }
-        }
-
-        fn wait_for_reader(&mut self, timeout: Duration) {
-            let deadline = Instant::now() + timeout;
-            loop {
-                match self.try_open_writer() {
-                    Ok(true) => return,
-                    Ok(false) => {
-                        assert!(
-                            Instant::now() < deadline,
-                            "staging reader never opened paused FIFO {}",
-                            self.path.display()
-                        );
-                        std::thread::sleep(Duration::from_millis(2));
-                    }
-                    Err(error) => panic!("open paused FIFO {}: {error}", self.path.display()),
-                }
-            }
-        }
-
-        fn finish(mut self, timeout: Duration) {
-            use std::io::Write as _;
-            let deadline = Instant::now() + timeout;
-            while self.writer.is_none() && Instant::now() < deadline {
-                if matches!(self.try_open_writer(), Ok(true) | Err(_)) {
-                    break;
-                }
-                std::thread::sleep(Duration::from_millis(2));
-            }
-            if let Some(mut writer) = self.writer.take() {
-                let _ = writer.write_all(&self.original_bytes);
-                let _ = writer.flush();
-                drop(writer);
-            }
-            let _ = std::fs::remove_file(&self.path);
-            let _ = std::fs::write(&self.path, &self.original_bytes);
-            self.restored = true;
-        }
-    }
-
-    #[cfg(unix)]
-    impl Drop for PausedRead {
-        fn drop(&mut self) {
-            if !self.restored {
-                let _ = self.try_open_writer();
-                drop(self.writer.take());
-                let _ = std::fs::remove_file(&self.path);
-                let _ = std::fs::write(&self.path, &self.original_bytes);
-                self.restored = true;
-            }
-        }
-    }
-
-    #[cfg(unix)]
     fn wait_until(timeout: Duration, mut predicate: impl FnMut() -> bool) -> bool {
         let deadline = Instant::now() + timeout;
         while Instant::now() < deadline {
@@ -2769,7 +2766,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(unix)]
     fn staging_pool_cancel_deadline_and_saturation_preserve_guards_until_io_finishes() {
         let _headroom_guard = super::super::TEST_HEADROOM_LOCK
             .lock()
@@ -2786,12 +2782,6 @@ mod tests {
             .unwrap()
             .unwrap();
         let expected_prefix = prefix_key_of(&loc.prefix_key);
-        let index_path = std::fs::read_dir(root.path().join("pack-indexes"))
-            .unwrap()
-            .next()
-            .unwrap()
-            .unwrap()
-            .path();
         let policy = RestorePolicy::LocalExtend {
             stride_tokens: NonZeroUsize::new(4).unwrap(),
         };
@@ -2799,7 +2789,9 @@ mod tests {
         // 1. Cancellation returns immediately while FillClaim, SnapshotReservation,
         //    and ActiveBusTransfer(L3ToHost) stay live until OS I/O unblocks.
         //    While the single worker is busy, a second request sheds to RAM-only.
-        let mut paused = PausedRead::new(index_path.clone());
+        let pause = kv
+            .staging_pool
+            .arm_test_pause(StagingPausePoint::BeforeL3Load);
         let cancel_token = skippy_inference_api::CancellationToken::new();
         let control = CacheRuntimeContext::new(
             "cancel-req".to_string(),
@@ -2817,7 +2809,7 @@ mod tests {
             )
         });
 
-        paused.wait_for_reader(Duration::from_secs(5));
+        pause.wait_until_entered(Duration::from_secs(5));
         assert_eq!(kv.inflight_fills.len(), 1);
         assert!(snapshot_headroom::reserved_bytes() > 0);
         let mut transfers = Vec::new();
@@ -2855,7 +2847,7 @@ mod tests {
         assert!(snapshot_headroom::reserved_bytes() > 0);
         assert!(!kv.active_transfers().is_empty());
 
-        paused.finish(Duration::from_secs(5));
+        pause.release();
         assert!(
             wait_until(Duration::from_secs(5), || {
                 kv.inflight_fills.is_empty()
@@ -2867,10 +2859,12 @@ mod tests {
         );
 
         // 2. Deadline expiry also returns immediately while guards stay live until I/O finishes.
-        let mut paused = PausedRead::new(index_path);
+        let pause = kv
+            .staging_pool
+            .arm_test_pause(StagingPausePoint::BeforeL3Load);
         let deadline_control = CacheRuntimeContext::new(
             "deadline-req".to_string(),
-            Instant::now() + Duration::from_millis(80),
+            Instant::now() + Duration::from_millis(250),
             None,
         );
         let kv_req = Arc::clone(&kv);
@@ -2884,7 +2878,7 @@ mod tests {
             )
         });
 
-        paused.wait_for_reader(Duration::from_secs(5));
+        pause.wait_until_entered(Duration::from_secs(5));
         let err = handle
             .join()
             .unwrap()
@@ -2897,12 +2891,13 @@ mod tests {
         assert!(snapshot_headroom::reserved_bytes() > 0);
         assert!(!kv.active_transfers().is_empty());
 
-        paused.finish(Duration::from_secs(5));
+        pause.release();
         assert!(
             wait_until(Duration::from_secs(5), || {
                 kv.inflight_fills.is_empty()
                     && kv.active_transfers().is_empty()
                     && snapshot_headroom::reserved_bytes() == 0
+                    && kv.staging_pool.is_idle()
             }),
             "guards must clear cleanly after deadline-expired read unblocks"
         );
