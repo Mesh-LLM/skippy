@@ -18,13 +18,14 @@ const NEXT_PROMPT: [i32; 8] = [1, 2, 3, 4, 5, 6, 7, 8];
 fn queue_paused_prompt_end(
     kv: &crate::kv_integration::KvStageIntegration,
     config: &skippy_protocol::StageConfig,
+    admission: CaptureAdmission,
 ) {
     kv.exact_state_worker_pause.store(true, Ordering::Release);
     let prompt_end = identity(kv, config, &PROMPT_END);
     let mut pending = record(
         &prompt_end.page_id,
         PROMPT_END.to_vec(),
-        acquire(kv, CaptureAdmission::BestEffort).expect("admitted"),
+        acquire(kv, admission).expect("admitted"),
     );
     pending.namespace = prompt_end.namespace;
     assert_eq!(
@@ -50,7 +51,7 @@ fn published_tokens(
 #[test]
 fn the_next_prompt_waits_until_the_prompt_end_record_is_published() {
     let (kv, config) = harness();
-    queue_paused_prompt_end(&kv, &config);
+    queue_paused_prompt_end(&kv, &config, CaptureAdmission::BestEffort);
     assert_eq!(published_tokens(&kv, &config), 0);
     // The worker resumes only once the lookup entered its wait: the budget
     // callback runs after the pending record was found, so settlement cannot
@@ -91,7 +92,7 @@ fn the_next_prompt_waits_until_the_prompt_end_record_is_published() {
 #[test]
 fn a_dropped_record_releases_the_waiting_lookup() {
     let (kv, config) = harness();
-    queue_paused_prompt_end(&kv, &config);
+    queue_paused_prompt_end(&kv, &config, CaptureAdmission::BestEffort);
     // The worker drops the held record once it resumes, which it does only
     // after the lookup entered its wait: the budget callback runs after the
     // pending record was found, so settlement cannot race the entry.
@@ -128,9 +129,9 @@ fn a_dropped_record_releases_the_waiting_lookup() {
 #[test]
 fn a_rejected_rewarm_preserves_the_capture_for_the_same_page() {
     let (kv, config) = harness();
-    queue_paused_prompt_end(&kv, &config);
     let capture = identity(&kv, &config, &PROMPT_END);
     assert!(kv.try_begin_record(&capture.page_id));
+    queue_paused_prompt_end(&kv, &config, CaptureAdmission::Continuation);
     let mut rewarm = record(
         &capture.page_id,
         PROMPT_END[..3].to_vec(),
@@ -163,7 +164,7 @@ fn the_off_policy_never_waits() {
     let (kv, config) = harness();
     let mut kv = std::sync::Arc::into_inner(kv).expect("sole owner");
     kv.pending_record_wait = PendingRecordWait::Off;
-    queue_paused_prompt_end(&kv, &config);
+    queue_paused_prompt_end(&kv, &config, CaptureAdmission::BestEffort);
 
     assert!(
         kv.wait_for_pending_exact_record(
@@ -180,7 +181,7 @@ fn the_off_policy_never_waits() {
 #[test]
 fn a_record_off_the_prompts_path_is_not_waited_for() {
     let (kv, config) = harness();
-    queue_paused_prompt_end(&kv, &config);
+    queue_paused_prompt_end(&kv, &config, CaptureAdmission::BestEffort);
 
     assert!(
         kv.wait_for_pending_exact_record(
@@ -197,7 +198,7 @@ fn a_record_off_the_prompts_path_is_not_waited_for() {
 #[test]
 fn radix_contention_before_the_wait_comes_out_of_the_request_deadline() {
     let (kv, config) = harness();
-    queue_paused_prompt_end(&kv, &config);
+    queue_paused_prompt_end(&kv, &config, CaptureAdmission::BestEffort);
     let (deadline_tx, deadline_rx) = std::sync::mpsc::channel::<Instant>();
     let (held, held_rx) = std::sync::mpsc::channel::<()>();
     let holder = {
