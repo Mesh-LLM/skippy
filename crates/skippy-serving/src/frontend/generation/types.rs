@@ -148,6 +148,17 @@ impl InferenceBackendMode {
             Self::EmbeddedStageZero { .. } => Self::EMBEDDED_STAGE_ZERO_LABEL,
         }
     }
+
+    /// The runtime session a text request fills: a split stage 0 names it by
+    /// the wire session ID its peers use, a whole model by the session label.
+    pub(in crate::frontend) fn runtime_session_key(&self, ids: &InferenceGenerationIds) -> String {
+        match self {
+            Self::EmbeddedStageZero { config, .. } if config.downstream.is_some() => {
+                ids.session_id_string()
+            }
+            _ => ids.session_label.clone(),
+        }
+    }
 }
 
 pub(in crate::frontend) struct PhaseTimer {
