@@ -33,6 +33,16 @@ fn export_resident_full_state_with_session<R>(
 }
 
 impl RuntimeState {
+    /// Both children start with a cold draft. Otherwise the still-live child
+    /// verifies a different batch shape than the child brought back from storage.
+    pub(crate) fn reanchor_branch_draft(&mut self, session_id: &str, position: u64) -> Result<()> {
+        if self.dflash_drafts() {
+            self.session(session_id)?
+                .dflash_on_prefix_restore(usize::try_from(position)?);
+        }
+        Ok(())
+    }
+
     /// Complete an exact-state restore with the tokens belonging to its prefix.
     pub fn restore_token_history(&mut self, session_id: &str, tokens: &[i32]) -> Result<()> {
         self.abandon_session_end_kv_exports(session_id);

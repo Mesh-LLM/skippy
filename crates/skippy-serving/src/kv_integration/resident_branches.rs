@@ -6,13 +6,19 @@ use std::sync::{Arc, Weak};
 use anyhow::{Context, Result, ensure};
 use skippy_cache::{ExactStatePayload, L2Tier, L3CacheManager};
 use skippy_protocol::StageConfig;
+mod execution;
 mod export;
+pub use execution::BranchBlock;
+use execution::BranchRuntime;
 mod storage;
 use storage::Staged;
 pub use storage::{BranchImage, PreparedBranch};
 
 use super::{KvStageIntegration, StagePrefixCachePayload, lock_resident_sequences};
-use crate::runtime_state::{RuntimeState, load_runtime};
+use crate::runtime_state::{
+    RuntimeLaunchOverrides, RuntimeState, load_runtime_with_overrides,
+    runtime_config_from_stage_config,
+};
 
 const SESSION: &str = "resident-branch";
 const PARKED: usize = 2;
@@ -51,8 +57,13 @@ pub enum BranchTier {
 /// A dedicated execution lane for serialized, independent token continuations.
 /// Dropping the lane releases the model and invalidates all outstanding handles.
 pub struct ResidentLane {
-    cache: KvStageIntegration,
-    runtime: RuntimeState,
+    cache: Arc<KvStageIntegration>,
+    runtime: BranchRuntime,
+    vocabulary: usize,
+    verify_limit: usize,
+    verification: execution::Verification,
+    pool_tokens: u64,
+    context: usize,
     slots: Vec<Slot>,
     host: L2Tier,
     export_buffer: Option<Vec<u8>>,
@@ -64,15 +75,29 @@ pub struct ResidentLane {
 impl ResidentLane {
     /// Opens one private stage. Pinned branches never enter the public radix.
     pub fn open(config: &StageConfig) -> Result<Self> {
-        Self::open_with_store(config, None)
+        Self::open_with_store(config, None, execution::Mode::Inline)
     }
 
     /// Enable write-through offload with the configured host mirror budget.
     pub fn open_tiered(config: &StageConfig, manager: L3CacheManager) -> Result<Self> {
-        Self::open_with_store(config, Some(manager))
+        Self::open_with_store(config, Some(manager), execution::Mode::Inline)
     }
 
-    fn open_with_store(config: &StageConfig, manager: Option<L3CacheManager>) -> Result<Self> {
+    /// Execute all native mutations on one iteration worker. A draft, when
+    /// supplied, is attached before creating the first target session.
+    pub fn open_scheduled(
+        config: &StageConfig,
+        manager: Option<L3CacheManager>,
+        draft: Option<&std::path::Path>,
+    ) -> Result<Self> {
+        Self::open_with_store(config, manager, execution::Mode::Scheduled(draft))
+    }
+
+    fn open_with_store(
+        config: &StageConfig,
+        manager: Option<L3CacheManager>,
+        mode: execution::Mode<'_>,
+    ) -> Result<Self> {
         ensure!(
             config.lane_count == 1
                 && config.stage_index == 0
@@ -85,7 +110,9 @@ impl ResidentLane {
                 && !config.native_mtp_enabled,
             "resident branches require one local text lane, unified KV, full SWA and no native MTP"
         );
-        let runtime = load_runtime(config)?.context("missing resident branch model")?;
+        let overrides = mode.overrides();
+        let runtime = load_runtime_with_overrides(config, &overrides, None)?
+            .context("missing resident branch model")?;
         let tiered = manager.is_some();
         let cache =
             KvStageIntegration::from_runtime_with_l3_manager(config, &runtime, manager, None)?
@@ -114,10 +141,24 @@ impl ResidentLane {
                 && !runtime.serves_system_one(),
             "branching requires a complete causal generation model"
         );
+        mode.attach(config, &overrides, &mut runtime)?;
         runtime.ensure_session_active(SESSION)?;
+        let vocabulary = runtime.model.reader().vocabulary_size()? as usize;
+        let pool_tokens = u64::from(runtime.kv_pool_tokens());
+        let context = runtime.context_tokens_per_lane() as usize;
         Ok(Self {
-            cache,
-            runtime,
+            cache: Arc::new(cache),
+            runtime: mode.owner(config, runtime)?,
+            vocabulary,
+            verification: execution::Verification::for_stage(config),
+            verify_limit: config
+                .n_batch
+                .into_iter()
+                .chain(config.n_ubatch)
+                .min()
+                .unwrap_or(u32::MAX) as usize,
+            pool_tokens,
+            context,
             slots: Vec::new(),
             host,
             export_buffer: (tiered && export::cuda_kv(config)).then(Vec::new),
@@ -137,27 +178,24 @@ impl ResidentLane {
     pub fn append(&mut self, suffix: &[i32]) -> Result<i32> {
         self.collect()?;
         ensure!(!suffix.is_empty(), "a continuation requires a new input");
-        let vocabulary = self.runtime.model.reader().vocabulary_size()?;
+        let vocabulary = self.vocabulary;
         ensure!(
             suffix
                 .iter()
                 .all(|&id| id >= 0 && (id as usize) < vocabulary),
             "token outside the model vocabulary"
         );
-        let used = self.runtime.memory_used_cells(SESSION)?;
+        let used = self.runtime.used()?;
         let growth = u64::try_from(suffix.len())?;
         ensure!(
-            used.saturating_add(growth) <= u64::from(self.runtime.kv_pool_tokens())
-                && self.history.len().saturating_add(suffix.len())
-                    <= self.runtime.context_tokens_per_lane() as usize,
+            used.saturating_add(growth) <= self.pool_tokens
+                && self.history.len().saturating_add(suffix.len()) <= self.context,
             "insufficient resident branch capacity"
         );
         self.current = Weak::new();
         // A failed chunked forward can leave a partial native suffix.
         self.failed = true;
-        let predicted = self
-            .runtime
-            .prefill_chunked_sampled(SESSION, suffix, None)?;
+        let predicted = self.runtime.append(suffix)?;
         self.history.extend_from_slice(suffix);
         self.check_position()?;
         self.failed = false;
@@ -169,9 +207,11 @@ impl ResidentLane {
         self.freeze(PARKED)
     }
 
-    fn check_position(&self) -> Result<()> {
+    fn check_position(&mut self) -> Result<()> {
         ensure!(
-            self.runtime.canonical_session_position(SESSION)? == self.history.len() as u64,
+            self.runtime.run("branch-position", |rt| rt
+                .canonical_session_position(SESSION))?
+                == self.history.len() as u64,
             "branch history and native cursor differ"
         );
         Ok(())
@@ -197,43 +237,43 @@ impl ResidentLane {
                 Backing::Stored(_) => 0,
             })
             .sum::<u64>();
-        let recurrent = if self.cache.resident_requires_checkpoint() {
-            self.runtime.recurrent_state_size(SESSION)?
-        } else {
-            0
-        };
-        let available = self
-            .cache
-            .resident_checkpoint_max_bytes
-            .saturating_sub(retained);
-        ensure!(
-            recurrent.saturating_add(count * 8) <= available,
-            "branch checkpoint budget exhausted"
-        );
-        let _reservation = self
-            .cache
-            .reserve_snapshot_host_memory(
-                &mut self.runtime,
-                SESSION,
-                StagePrefixCachePayload::ResidentKv,
-                count,
-                None,
-            )
-            .context("insufficient host memory for branch")?;
+        let cache = self.cache.clone();
+        let available = cache.resident_checkpoint_max_bytes.saturating_sub(retained);
+        let reservation = self.runtime.run("branch-reserve", move |rt| {
+            let recurrent = if cache.resident_requires_checkpoint() {
+                rt.recurrent_state_size(SESSION)?
+            } else {
+                0
+            };
+            ensure!(
+                recurrent.saturating_add(count * 8) <= available,
+                "branch checkpoint budget exhausted"
+            );
+            cache
+                .reserve_snapshot_host_memory(
+                    rt,
+                    SESSION,
+                    StagePrefixCachePayload::ResidentKv,
+                    count,
+                    None,
+                )
+                .context("insufficient host memory for branch")
+        })?;
         let sequence = lock_resident_sequences(&self.cache.resident_sequences).allocate()?;
-        let saved = self
-            .runtime
-            .save_resident_prefix(SESSION, sequence, count)
-            .and_then(|()| self.runtime.resident_prefix_bytes(SESSION, sequence))
-            .and_then(|bytes| {
-                let total = bytes.saturating_add(count * 4);
-                ensure!(
-                    total <= available,
-                    "native checkpoint exceeded branch budget"
-                );
-                Ok(total)
-            });
-        let bytes = match saved {
+        let result = self.runtime.run("branch-pin", move |rt| {
+            let _reservation = reservation;
+            rt.save_resident_prefix(SESSION, sequence, count)?;
+            let bytes = rt
+                .resident_prefix_bytes(SESSION, sequence)?
+                .saturating_add(count * 4);
+            ensure!(
+                bytes <= available,
+                "native checkpoint exceeded branch budget"
+            );
+            rt.reanchor_branch_draft(SESSION, count)?;
+            Ok(bytes)
+        });
+        let bytes = match result {
             Ok(bytes) => bytes,
             Err(error) => {
                 self.release_sequence(sequence)?;
@@ -286,13 +326,16 @@ impl ResidentLane {
         let disk = self.cache.l3.clone().context("no branch store")?;
         let tokens = &branch.0.tokens;
         let count = tokens.len() as u64;
-        let desc = self.runtime.branch_page_desc(SESSION, sequence, count)?;
-        let size = if self.cache.resident_requires_checkpoint() {
-            self.runtime
-                .resident_recurrent_state_bytes(SESSION, sequence)?
-        } else {
-            0
-        };
+        let recurrent = self.cache.resident_requires_checkpoint();
+        let (desc, size) = self.runtime.run("branch-export-size", move |rt| {
+            let desc = rt.branch_page_desc(SESSION, sequence, count)?;
+            let size = if recurrent {
+                rt.resident_recurrent_state_bytes(SESSION, sequence)?
+            } else {
+                0
+            };
+            Ok((desc, size))
+        })?;
         let bytes = usize::try_from(desc.payload_bytes)?;
         ensure!(
             self.cache
@@ -308,20 +351,19 @@ impl ResidentLane {
         }
         let _reservation = reservation?;
         let destination = export::take(bytes, capacity, self.export_buffer.as_mut());
-        let page = self
-            .runtime
-            .export_branch_page(SESSION, sequence, count, destination)?;
-        ensure!(page.payload.len() == bytes, "incomplete branch page");
-        ensure!(page.desc == desc, "branch page changed during capture");
-        let mut recurrent = vec![0; size];
-        if size > 0 {
-            self.runtime
-                .copy_resident_recurrent_range(SESSION, sequence, 0, &mut recurrent)?;
-        }
-        let staged = Staged {
-            desc: page.desc,
-            payload: ExactStatePayload::kv_recurrent(page.payload, recurrent),
-        };
+        let staged = self.runtime.run("branch-export", move |rt| {
+            let page = rt.export_branch_page(SESSION, sequence, count, destination)?;
+            ensure!(page.payload.len() == bytes, "incomplete branch page");
+            ensure!(page.desc == desc, "branch page changed during capture");
+            let mut recurrent = vec![0; size];
+            if size > 0 {
+                rt.copy_resident_recurrent_range(SESSION, sequence, 0, &mut recurrent)?;
+            }
+            Ok(Staged {
+                desc: page.desc,
+                payload: ExactStatePayload::kv_recurrent(page.payload, recurrent),
+            })
+        })?;
         let image = BranchImage::save(disk, tokens.clone(), &staged, &self.host)?;
         self.release_sequence(sequence)?;
         if let Some(spare) = &mut self.export_buffer {
@@ -356,10 +398,7 @@ impl ResidentLane {
             "incompatible branch store or model"
         );
         let tokens = image.tokens();
-        ensure!(
-            tokens.len() <= self.runtime.context_tokens_per_lane() as usize,
-            "branch exceeds context"
-        );
+        ensure!(tokens.len() <= self.context, "branch exceeds context");
         let handle = Arc::new(Boundary { tokens });
         self.slots.push(Slot {
             owner: Arc::downgrade(&handle),
@@ -372,13 +411,9 @@ impl ResidentLane {
         // reset_for_branch releases the live cells. Count them unless rollback
         // already has durable backing and no resident sibling can pin them.
         let reusable = self.resident_count() == 0 && self.current.strong_count() != 0;
-        let held = if reusable {
-            0
-        } else {
-            self.runtime.memory_used_cells(SESSION)?
-        };
+        let held = if reusable { 0 } else { self.runtime.used()? };
         ensure!(
-            held.saturating_add(count as u64) <= u64::from(self.runtime.kv_pool_tokens()),
+            held.saturating_add(count as u64) <= self.pool_tokens,
             "insufficient space for branch import and rollback"
         );
         Ok(())
@@ -486,19 +521,20 @@ impl ResidentLane {
     }
 
     fn restore(&mut self, snapshot: &FrozenBranch, staged: Restore) -> Result<()> {
+        let tokens = snapshot.0.tokens.clone();
+        let cache = self.cache.clone();
+        self.runtime.run("branch-load", move |rt| {
+            match staged {
+                Restore::Resident(sequence) => {
+                    rt.restore_resident_prefix(SESSION, sequence, &tokens)?
+                }
+                Restore::Stored(image, _reservation) => {
+                    cache.import_branch(rt, SESSION, &tokens, &image.payload, image.desc)?
+                }
+            }
+            Ok(())
+        })?;
         let tokens = &snapshot.0.tokens;
-        match staged {
-            Restore::Resident(sequence) => self
-                .runtime
-                .restore_resident_prefix(SESSION, sequence, tokens)?,
-            Restore::Stored(image, _reservation) => self.cache.import_branch(
-                &mut self.runtime,
-                SESSION,
-                tokens,
-                &image.payload,
-                image.desc,
-            )?,
-        }
         self.history.clear();
         self.history.extend_from_slice(tokens);
         self.check_position()?;
@@ -542,9 +578,9 @@ impl ResidentLane {
     }
 
     fn release_sequence(&mut self, sequence: i32) -> Result<()> {
-        let dropped = self
-            .runtime
-            .drop_resident_prefix_sequence(SESSION, sequence);
+        let dropped = self.runtime.run("branch-release", move |rt| {
+            rt.drop_resident_prefix_sequence(SESSION, sequence)
+        });
         let mut pool = lock_resident_sequences(&self.cache.resident_sequences);
         if let Err(error) = dropped {
             self.failed = true;
@@ -608,7 +644,7 @@ mod tests {
         assert_eq!(lane.tokens(), [1, 7, 3, 9, 4, 12, 5, 2, 14, 15]);
         lane.release(parent)?;
         lane.release(other)?;
-        assert_eq!(lane.runtime.memory_used_cells(SESSION)?, 10);
+        assert_eq!(lane.runtime.used()?, 10);
         assert!(lane.slots.is_empty());
         assert!(lane.append(&vec![1; 65536]).is_err());
         lane.append(&[7])?;
@@ -656,7 +692,9 @@ mod tests {
         })
     }
 
+    mod scheduled;
     mod tiered;
+    mod warm;
 
     fn check_failed_switch(lane: &mut ResidentLane) -> Result<()> {
         let mut missing = lane.fork()?;
@@ -670,8 +708,9 @@ mod tests {
         let Restore::Resident(sequence) = lane.stage(&missing)? else {
             unreachable!()
         };
-        lane.runtime
-            .drop_resident_prefix_sequence(SESSION, sequence)?;
+        lane.runtime.run("test-drop", move |rt| {
+            rt.drop_resident_prefix_sequence(SESSION, sequence)
+        })?;
         assert!(lane.switch(&mut missing).is_err());
         assert_eq!(lane.tokens(), expected);
         lane.release(missing)?;

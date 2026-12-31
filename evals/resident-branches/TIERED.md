@@ -289,3 +289,24 @@ xychart-beta
 The first save in both arms needs a fresh allocation. Only the child can reuse it. The first-save variation, concurrent GPU workloads and builds make the small sample unsuitable for attributing a full-save difference to reuse. No runs were removed. The retained allocation occupied 161,480,704 bytes alongside 213,223,720 bytes of L2 segments, for a combined 374,704,424 bytes of the 536,870,912-byte budget. That combined figure exceeds the two images’ logical size of 329,091,368 bytes by 45,613,056 bytes until the spare is dropped. It excludes live KV, other working memory and the OS file cache.
 
 Across the four runs all 44 exact re-exports and 2,048 paired predictions matched. Each run agreed with uninterrupted execution at 495/512 positions and 6/16 full sequences. These are repeated fixed inputs. No result here establishes equivalence to uninterrupted execution or a user-visible response time.
+
+## ROCm cross-check
+
+At `95633601`, a Radeon 8060S (gfx1151) ran the same optimized target-only
+tests. Build with `LLAMA_STAGE_BACKEND=rocm`, `LLAMA_STAGE_AMDGPU_TARGETS=gfx1151`
+and `SKIPPY_LLAMA_BACKEND=rocm`. Both native runs reported ROCm0. Maximum
+absolute vocabulary logit error was zero across 32 steps each for a relocated
+page and both sibling orders. All 512 predictions agreed with both controls
+and all 11 re-exports matched byte for byte.
+
+| 4,096 tokens, five switches per tier | Median ms | Maximum ms |
+|---|---:|---:|
+| Resident | 3.38 | 3.47 |
+| RAM | 34.30 | 36.96 |
+| Disk, mirror trimmed | 130.21 | 141.08 |
+
+At 49,152 tokens, admission refused the pinned exchange. After offload, all
+948,602,004 restored bytes and all 32 predictions matched. Saving took
+1,024.71 ms, preparing the pair took 555.26 ms and committing took 44.59 ms.
+Each phase has one sample with the RAM mirror disabled. The filesystem cache
+may be warm. The [DFlash2 experiment](SCHEDULED.md) tests a different path.

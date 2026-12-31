@@ -34,8 +34,10 @@ pins its rows until explicit offload or release of its last clone. Dropped handl
 on the next operation. Local handles expire with the lane. A failed forward or
 failed rollback requires a new lane and replay from the caller's inputs.
 The [tiered API and results](TIERED.md) cover RAM and disk backing, including
-attachment on another runtime in the same process. There is no process restart
-protocol, transcript merge, speculative decode or server scheduling in this API.
+attachment on another runtime in the same process. The [worker tests](SCHEDULED.md)
+cover an exclusive iteration worker, greedy DFlash2 and fixed-rate arrivals.
+The caller owns transcript merging. Restart and shared server scheduling
+remain outside this API.
 
 The attention cache already supports sharing through sequence ownership.
 The native patch identifies rotation matrices initialized by the KV allocator.

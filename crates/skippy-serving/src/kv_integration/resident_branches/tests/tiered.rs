@@ -24,6 +24,7 @@ fn tiered_branches() -> Result<()> {
     };
     let desc = lane
         .runtime
+        .inline()
         .branch_page_desc(SESSION, sequence, prefix.len() as u64)?;
     assert_eq!(desc.layer_end, 48);
     assert_eq!(
@@ -156,8 +157,9 @@ fn verify_extension(
 fn read_live(lane: &mut ResidentLane) -> Result<Staged> {
     let page = lane
         .runtime
-        .live_branch_page(SESSION, lane.tokens().len() as u64)?;
-    let recurrent = lane.runtime.export_recurrent_state(SESSION)?;
+        .inline()
+        .live_branch_page(SESSION, lane.history.len() as u64)?;
+    let recurrent = lane.runtime.inline().export_recurrent_state(SESSION)?;
     Ok(Staged {
         desc: page.desc,
         payload: ExactStatePayload::kv_recurrent(page.payload, recurrent),
@@ -210,7 +212,7 @@ fn compare_raw_imports(
             Some(lane.fork()?)
         };
         lane.cache.import_branch(
-            &mut lane.runtime,
+            lane.runtime.inline(),
             SESSION,
             prefix,
             &original.payload,
@@ -264,7 +266,7 @@ fn cuda_branch_destinations() -> Result<()> {
             } else {
                 export::destination(expected.len(), arm == "prepared")
             };
-            let page = lane.runtime.export_branch_page(
+            let page = lane.runtime.inline().export_branch_page(
                 SESSION,
                 sequence,
                 prefix.len() as u64,
@@ -335,4 +337,46 @@ fn long_branch_exchange() -> Result<()> {
     assert_eq!(actual, reference);
     lane.release(parent)?;
     lane.release(child)
+}
+
+#[test]
+#[ignore = "requires a 24-layer dense target with no recurrent state"]
+fn dense_worker_exchange() -> Result<()> {
+    skippy_runtime::test_support::require_native_runtime();
+    let mut config = model_config()?;
+    config.ctx_size = 16384;
+    config.source_model_sha256 = Some(std::env::var("SKIPPY_BRANCH_SHA256")?);
+    config.kv_cache.as_mut().unwrap().l2_max_bytes = 256 << 20;
+    let root = tempfile::tempdir()?;
+    let manager = L3CacheManager::acquire(root.path(), StoreLimits::new(1 << 30, 0))?;
+    let mut lane = ResidentLane::open_scheduled(&config, Some(manager), None)?;
+    ensure!(
+        lane.cache.dense_without_recurrent,
+        "expected attention-only target"
+    );
+    let prefix: Vec<_> = (0..4096).map(|i| 1 + (i * 17) % 131).collect();
+    lane.append(&prefix)?;
+    let saved = lane.fork()?;
+    let reference = predictions(&mut lane)?;
+    eprintln!("DENSE live {reference:?}");
+    for tier in [BranchTier::Resident, BranchTier::Host, BranchTier::Disk] {
+        match tier {
+            BranchTier::Resident => {}
+            BranchTier::Host => {
+                lane.offload(&saved)?;
+            }
+            BranchTier::Disk => lane.trim_host(0),
+        }
+        assert_eq!(lane.tier(&saved)?, tier);
+        let mut exchange = saved.clone();
+        lane.switch(&mut exchange)?;
+        lane.release(exchange)?;
+        assert_eq!(lane.tokens(), prefix);
+        let actual = predictions(&mut lane)?;
+        eprintln!("DENSE {tier:?} {actual:?}");
+        assert_eq!(reference, actual);
+    }
+    lane.release(saved)?;
+    assert!(lane.slots.is_empty());
+    Ok(())
 }

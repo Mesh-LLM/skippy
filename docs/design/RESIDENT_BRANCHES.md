@@ -5,10 +5,10 @@
 Draft · prototype baseline `5f1088d6`
 
 The [embedded lane](../../crates/skippy-serving/src/kv_integration/resident_branches.rs)
-implements target-only branching for explicitly supplied tokens. See the
+supports explicit token inputs and greedy DFlash2 blocks. See the
 [reproduction steps and measurements](../../evals/resident-branches/README.md).
-The scheduler, speculative decoding and application integration below describe
-follow-up work.
+A dedicated iteration worker is opt-in. Shared-server scheduling and
+application integration remain proposals.
 
 **Keep the foreground on its lane. When another task actually needs to diverge,
 give it a private continuation backed by Skippy's existing resident prefix.**
@@ -111,7 +111,7 @@ Window cuts align to absolute positions so an advancing window can still reuse
 complete interior segments. Looped models export all executed layer visits.
 The recurrent tail follows KV. Unsupported geometries use ordinary fixed-size
 cuts. A divergent offload still exports and hashes the entire exact image.
-No background worker or scheduler policy is installed by this API.
+The caller chooses the offload point and waits for the initial commit.
 
 When L3 publishes or reads a branch, L2 can use the verified slices directly.
 A disk read still checks the segment and payload digests. The RAM mirror owns
@@ -154,7 +154,39 @@ layouts and backends without the row operation fall back to physical order.
 The [paired controls](../../evals/resident-branches/TIERED.md) compare greedy
 predictions and saved state separately.
 
-## Proposed scheduler integration
+## Dedicated iteration worker
+
+`ResidentLane::open_scheduled(config, store, draft)` loads one runtime, attaches
+an optional DFlash2 draft before opening the session and gives the iteration
+worker exclusive access to native state. Pin, load, export, release and decode
+run at its global mutation fence. The synchronous lane owner holds the private
+sequence pool, admission policy and rollback handles. It performs disk reads
+and publication outside the runtime worker. It never registers branches in
+public prefix lookup or multiplexes independent server sessions.
+
+`decode_block(anchor, limit)` consumes one caller-held prediction and verifies
+up to seven proposals. Its inputs are the committed tokens. Its next prediction
+stays outside KV. The worker accepts the matching prefix and trims rejected
+rows or retires a fully accepted verification checkpoint before returning.
+Admission accounts for physical occupancy, remaining context, batch limits
+and sliding-window rollback space. When only the next token fits, decoding
+falls back to one target step. A failed forward or repair poisons the lane.
+
+The branch API uses batched verification on macOS and for recognized Linux
+CUDA KV placement. Other placements, including ROCm, issue a target step
+for each proposed input up to the first mismatch. This preserves the greedy
+boundary without rollback. It gives up speculative acceleration. The change
+is local to branch decoding. Callers requiring a stop or grammar check after
+every token should use a limit of one.
+
+A new pin resets the live draft at the target position, just as a restore
+does. This gives both children a common starting point without serializing
+draft features. It costs proposal quality until new inputs warm the draft.
+The guarantee concerns the frozen target state. Changing verification shapes
+can change floating-point rounding, so a warm run without a fork can diverge
+from a cold child. Keep pending predictions and output state with the caller.
+
+## Proposed shared-server integration
 
 Use an opaque, process-local handle with a runtime incarnation, slot and
 generation. Bind it to the authorized namespace, admitted model, adapters,
@@ -259,8 +291,7 @@ Keep the existing full-state fallback for supported explicit handoffs.
 
 ## Follow-up criteria
 
-The [measurements](../../evals/resident-branches/README.md) cover target-only
-branches and saves on a dedicated lane. A scheduler integration would add
+The [measurements](../../evals/resident-branches/README.md) cover branches and saves on a dedicated lane. Shared scheduling would add
 switch offers and cost observations in `skippy-scheduler`. Serving would
 supply the view and execute validated plans. Measure turn-end coalescing
 separately from branch switching. A faster save alone cannot predict
