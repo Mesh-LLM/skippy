@@ -99,7 +99,14 @@ fn tiered_branches() -> Result<()> {
     drop(fresh);
     manager.prune_to(0)?;
     assert!(manager.inventory()?.is_empty());
-    compare_raw_imports(&config, &original, &prefix, restored)
+    compare_raw_imports(&config, &original, &prefix, &restored)?;
+    for (i, actual) in restored.iter().enumerate() {
+        assert_eq!(
+            actual, &reference,
+            "restore {i} differs from uninterrupted decode"
+        );
+    }
+    Ok(())
 }
 
 fn verify_extension(
@@ -178,7 +185,7 @@ fn compare_raw_imports(
     config: &StageConfig,
     original: &Staged,
     prefix: &[i32],
-    restored: Vec<Vec<i32>>,
+    restored: &[Vec<i32>],
 ) -> Result<()> {
     let mut lane = ResidentLane::open(config)?;
     lane.append(prefix)?;
@@ -281,4 +288,51 @@ fn cuda_branch_destinations() -> Result<()> {
         }
     }
     lane.release(parent)
+}
+
+#[test]
+#[ignore = "requires SKIPPY_BRANCH_MODEL and SKIPPY_BRANCH_SHA256"]
+fn long_branch_exchange() -> Result<()> {
+    skippy_runtime::test_support::require_native_runtime();
+    let mut config = model_config()?;
+    config.source_model_sha256 = Some(std::env::var("SKIPPY_BRANCH_SHA256")?);
+    config.kv_cache.as_mut().unwrap().l2_max_bytes = 0;
+    let root = tempfile::tempdir()?;
+    let manager = L3CacheManager::acquire(root.path(), StoreLimits::new(4 << 30, 0))?;
+    let mut lane = ResidentLane::open_tiered(&config, manager)?;
+    let prefix: Vec<_> = (0..49152).map(|i| 1 + (i * 17) % 131).collect();
+    lane.append(&prefix)?;
+    let mut parent = lane.fork()?;
+    let original = read_live(&mut lane)?;
+    let start = Instant::now();
+    let image = lane.offload(&parent)?;
+    eprintln!(
+        "LONG_SAVE_NS {} {}",
+        image.size(),
+        start.elapsed().as_nanos()
+    );
+    let reference = predictions(&mut lane)?;
+    eprintln!("LONG_REFERENCE {reference:?}");
+    let child = lane.fork()?;
+    // A retained child cannot share imported rows with its parent.
+    assert!(lane.switch(&mut parent).is_err());
+    assert_eq!(lane.tokens().len(), prefix.len() + 32);
+    let outgoing = lane.offload(&child)?;
+    assert_eq!(lane.tier(&parent)?, BranchTier::Disk);
+    let start = Instant::now();
+    let (target, rollback) =
+        std::thread::spawn(move || -> Result<_> { Ok((image.prepare()?, outgoing.prepare()?)) })
+            .join()
+            .unwrap()?;
+    eprintln!("LONG_PREPARE_PAIR_NS {}", start.elapsed().as_nanos());
+    let start = Instant::now();
+    lane.switch_prepared(&mut parent, target, rollback)?;
+    eprintln!("LONG_COMMIT_NS {}", start.elapsed().as_nanos());
+    assert_eq!(lane.tokens(), prefix);
+    verify_bytes(&mut lane, &original)?;
+    let actual = predictions(&mut lane)?;
+    eprintln!("LONG_ACTUAL {actual:?}");
+    assert_eq!(actual, reference);
+    lane.release(parent)?;
+    lane.release(child)
 }

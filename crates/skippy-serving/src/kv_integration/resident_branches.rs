@@ -8,8 +8,8 @@ use skippy_cache::{ExactStatePayload, L2Tier, L3CacheManager};
 use skippy_protocol::StageConfig;
 mod export;
 mod storage;
-pub use storage::BranchImage;
 use storage::Staged;
+pub use storage::{BranchImage, PreparedBranch};
 
 use super::{KvStageIntegration, StagePrefixCachePayload, lock_resident_sequences};
 use crate::runtime_state::{RuntimeState, load_runtime};
@@ -368,17 +368,28 @@ impl ResidentLane {
         Ok(FrozenBranch(handle))
     }
 
+    fn admit_import(&mut self, count: usize) -> Result<()> {
+        // reset_for_branch releases the live cells. Count them unless rollback
+        // already has durable backing and no resident sibling can pin them.
+        let reusable = self.resident_count() == 0 && self.current.strong_count() != 0;
+        let held = if reusable {
+            0
+        } else {
+            self.runtime.memory_used_cells(SESSION)?
+        };
+        ensure!(
+            held.saturating_add(count as u64) <= u64::from(self.runtime.kv_pool_tokens()),
+            "insufficient space for branch import and rollback"
+        );
+        Ok(())
+    }
+
     fn stage(&mut self, branch: &FrozenBranch) -> Result<Restore> {
         match &self.slots[self.index(branch)?].state {
             Backing::Resident { sequence, .. } => Ok(Restore::Resident(*sequence)),
             Backing::Stored(image) => {
-                // The outgoing lease may retain every live cell until commit.
-                let used = self.runtime.memory_used_cells(SESSION)?;
-                ensure!(
-                    used.saturating_add(branch.0.tokens.len() as u64)
-                        <= u64::from(self.runtime.kv_pool_tokens()),
-                    "insufficient space for branch import and rollback"
-                );
+                let image = image.clone();
+                self.admit_import(branch.0.tokens.len())?;
                 // A disk fill can consume the whole mirror budget.
                 if let Some(spare) = &mut self.export_buffer {
                     *spare = Vec::new();
@@ -420,11 +431,48 @@ impl ResidentLane {
         {
             anyhow::bail!("switch would retain too many resident branches");
         }
+        // Hold an existing boundary through admission even if its last
+        // external handle is dropped concurrently.
+        let _current = self.current.upgrade();
         let staged = self.stage(parked)?;
         let outgoing = self.freeze(PARKED + 1)?;
         // A still-current branch may itself have been offloaded. Validate
         // both images before mutation so rollback never depends on disk I/O.
         let rollback = self.stage(&outgoing)?;
+        self.commit_switch(parked, staged, outgoing, rollback)
+    }
+
+    /// Swap two explicitly offloaded boundaries without reading the store on
+    /// this thread. Keep the live boundary's handle until the exchange commits.
+    pub fn switch_prepared(
+        &mut self,
+        parked: &mut FrozenBranch,
+        incoming: PreparedBranch,
+        rollback: PreparedBranch,
+    ) -> Result<()> {
+        self.collect()?;
+        self.check_position()?;
+        let outgoing = FrozenBranch(self.current.upgrade().context("live branch changed")?);
+        let staged = self.check_prepared(parked, incoming)?;
+        let rollback = self.check_prepared(&outgoing, rollback)?;
+        self.commit_switch(parked, staged, outgoing, rollback)
+    }
+
+    fn check_prepared(&mut self, branch: &FrozenBranch, ready: PreparedBranch) -> Result<Restore> {
+        self.admit_import(branch.0.tokens.len())?;
+        let Backing::Stored(image) = &self.slots[self.index(branch)?].state else {
+            anyhow::bail!("branch is still resident");
+        };
+        ready.checked(image)
+    }
+
+    fn commit_switch(
+        &mut self,
+        parked: &mut FrozenBranch,
+        staged: Restore,
+        outgoing: FrozenBranch,
+        rollback: Restore,
+    ) -> Result<()> {
         self.failed = true;
         if let Err(error) = self.restore(parked, staged) {
             self.restore(&outgoing, rollback)

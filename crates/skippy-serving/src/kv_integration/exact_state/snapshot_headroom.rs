@@ -40,7 +40,7 @@ impl Drop for SnapshotReservation {
 /// Staged fills and exports compete for the same host headroom. Allow for
 /// assembly plus a transient copy during splitting or rewarming. A queued
 /// fill can live across many decode turns, so require a live memory sample.
-pub(super) fn reserve_staging(bytes: u64) -> Option<SnapshotReservation> {
+pub(in crate::kv_integration) fn reserve_staging(bytes: u64) -> Option<SnapshotReservation> {
     reserve_staging_with(&RESERVED_BYTES, bytes, current_host_memory())
 }
 

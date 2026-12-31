@@ -12,6 +12,23 @@ use skippy_runtime::{KvPageComponentRole, RuntimeKvPageDesc};
 #[derive(Clone)]
 pub struct BranchImage(Arc<Image>);
 
+/// Verified cold bytes and their host reservation. Drop to cancel a pending import.
+pub struct PreparedBranch {
+    source: BranchImage,
+    staged: Box<Staged>,
+    reservation: super::super::exact_state::SnapshotReservation,
+}
+
+impl PreparedBranch {
+    pub(super) fn checked(self, image: &BranchImage) -> Result<Restore> {
+        ensure!(
+            Arc::ptr_eq(&self.source.0, &image.0),
+            "wrong prepared branch"
+        );
+        Ok(Restore::Stored(self.staged, self.reservation))
+    }
+}
+
 struct Image {
     _pin: ManifestPin<'static>,
     disk: Arc<L3Tier>,
@@ -31,6 +48,18 @@ impl BranchImage {
     #[must_use]
     pub fn size(&self) -> u64 {
         self.0.size
+    }
+
+    /// Read and verify a pinned image on a caller-owned I/O thread.
+    /// Bypass the lane mirror so cancellation cannot repopulate an evicted entry.
+    pub fn prepare(&self) -> Result<PreparedBranch> {
+        let reservation = super::super::exact_state::reserve_staging(self.size())
+            .context("insufficient host memory to prepare branch")?;
+        Ok(PreparedBranch {
+            source: self.clone(),
+            staged: Box::new(self.stage(&L2Tier::new(0))?),
+            reservation,
+        })
     }
 
     pub(super) fn key(&self) -> &str {
@@ -215,6 +244,32 @@ mod tests {
         std::fs::write(pack, bytes)?;
         assert!(image.stage(&host).is_err());
         assert!(host.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn preparation_binds_to_one_image_and_holds_its_pin() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let manager = L3CacheManager::acquire(root.path(), StoreLimits::new(1 << 24, 0))?;
+        let disk = Arc::new(manager.tier("branch-state".into(), 1024));
+        let host = L2Tier::new(0);
+        let input = snapshot(128);
+        let tokens = Arc::<[i32]>::from([1; 128]);
+        let image = BranchImage::save(disk.clone(), tokens.clone(), &input, &host)?;
+        let other = BranchImage::save(disk, tokens, &input, &host)?;
+        assert!(image.prepare()?.checked(&other).is_err());
+        let alias = image.clone();
+        let Restore::Stored(staged, _reservation) = image.prepare()?.checked(&alias)? else {
+            unreachable!()
+        };
+        assert_eq!(staged.payload.kv_bytes()?, input.payload.kv_bytes()?);
+        let pending = image.prepare()?;
+        drop((image, alias, other));
+        manager.prune_to(0)?;
+        assert_eq!(manager.inventory()?.len(), 1);
+        drop(pending);
+        manager.prune_to(0)?;
+        assert!(manager.inventory()?.is_empty());
         Ok(())
     }
 

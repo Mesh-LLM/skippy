@@ -93,6 +93,8 @@ writer and leaves the saved path unchanged.
 | `tier(&branch)` | Report the fastest backing available to the parked branch. The executing lane can still hold the same tokens. |
 | `trim_host(bytes)` | Release any spare export buffer and shrink the disposable L2 mirror. The last image reference keeps L3 protected against eviction. |
 | `attach(&image)` | Bind the image to a compatible lane on the same managed store without importing KV. |
+| `image.prepare()` | Read and verify one pinned L3 image on a caller-owned thread. The returned object holds a host memory reservation. |
+| `switch_prepared(&mut parked, incoming, rollback)` | Exchange two stored boundaries after checking both image identities and capacity. |
 | `start(&branch)` | Load an attached checkpoint onto an empty lane. Use `switch` on a running lane. |
 
 The disk lease can outlive the exporting runtime. It is a process-local
@@ -123,13 +125,34 @@ The buffer is scratch space and can outweigh the storage saved by sharing
 segments. Call `trim_host` after a burst of saves to release it.
 
 The owner reserves transfer headroom and checks physical KV occupancy before
-a cold exchange. It stages the exact destination before changing the live lane,
-validates the layout and components, resets only the executing sequence, then
-imports KV, recurrent state and token history. A failed restore attempts to
-recover the outgoing boundary. A failed rollback poisons the lane. The first
-offload can block, as can an L3 read. Use explicit offload at a suitable pause.
-See the [paired controls](../../evals/resident-branches/TIERED.md) for the
-difference between exact state and identical greedy decoding after relocation.
+a cold exchange. A resident rollback lease can pin every live cell. Two large
+branches can instead take turns in the same pool when the current boundary is
+already stored and the lane has no resident leases. Reset then frees the live
+sequence before import. Holding the current handle through admission prevents
+another thread dropping the last alias between the check and the switch.
+
+Offload still commits synchronously. The basic `switch` can also block on disk.
+To stage disk reads elsewhere, retain the outgoing boundary, offload both
+branches and move their images to an I/O worker. Call `prepare` on each image.
+This verifies the pinned manifest and payload without filling the lane's L2
+mirror. Dropping a prepared result releases its pin and memory reservation.
+Call `switch_prepared` on the owner with the destination first and the rollback
+image second. An intervening append or a different image invalidates the
+exchange. Validation precedes mutation. An import failure restores the outgoing
+boundary from the staged bytes. A failed rollback poisons the lane.
+
+## Relative attention after relocation
+
+Re-exporting the same bytes does not guarantee the same reduction order.
+A restored key can move to a different cell while retaining its token position.
+On supported unified flash-attention graphs with a single causal sequence,
+relative attention indexes keys by position, masking missing columns and
+padding to the same width as the uninterrupted prefix. Bias indices use those
+same columns. Graph reuse checks both the physical KV extent and logical width.
+Canonical contiguous caches keep the dense path. Duplicate positions, unsupported
+layouts and backends without the row operation fall back to physical order.
+The [paired controls](../../evals/resident-branches/TIERED.md) compare greedy
+predictions and saved state separately.
 
 ## Proposed scheduler integration
 
