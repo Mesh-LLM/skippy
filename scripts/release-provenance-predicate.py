@@ -40,7 +40,7 @@ def build_predicate(
 
     resolved_dependencies = [
         {
-            "uri": f"git+{server_url}/{repository}@refs/tags/{release_tag}",
+            "uri": f"git+{server_url}/{repository}@{source_sha}",
             "digest": {"gitCommit": source_sha},
         }
     ]
@@ -60,7 +60,8 @@ def build_predicate(
                     "ref": ref,
                     "repository": f"{server_url}/{repository}",
                     "path": workflow_path,
-                }
+                },
+                "release_tag": release_tag,
             },
             "internalParameters": {
                 "github": {
@@ -83,7 +84,7 @@ def build_predicate(
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source-sha", required=True, help="Verified candidate commit SHA that built the artifacts")
-    parser.add_argument("--release-tag", required=True, help="Promoted release tag")
+    parser.add_argument("--release-tag", required=True, help="Intended release tag")
     parser.add_argument("--output", required=True, help="Path to write the SLSA v1.0 predicate JSON")
     args = parser.parse_args(argv)
 

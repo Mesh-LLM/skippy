@@ -623,25 +623,17 @@ class ReleaseContract(unittest.TestCase):
         self.assertEqual(self.refs("refs/heads/main", f"refs/tags/{TAG}"),
                          {"refs/heads/main": self.base})
 
-    def test_provenance_predicate_binds_candidate_sha_and_matches_promoted_tag(self):
-        candidate = self.stage()
-        self.assertNotEqual(candidate, self.base)
-        self.release("promote", TAG, self.base, candidate)
-        # Retry promotion is idempotent and keeps the tag at the exact candidate SHA.
-        self.release("promote", TAG, self.base, candidate)
-        tag_ref = f"refs/tags/{TAG}"
-        self.assertEqual(self.refs(tag_ref)[tag_ref], candidate)
-
-        predicate_path = self.root / "slsa-predicate.json"
+    def _generate_predicate(self, candidate: str, *, triggering_sha: str, run_attempt: str = "1") -> dict:
+        predicate_path = self.root / f"slsa-predicate-{run_attempt}.json"
         self.env.update({
             "GITHUB_SERVER_URL": "https://github.com",
             "GITHUB_REPOSITORY": "Mesh-LLM/skippy",
             "GITHUB_WORKFLOW_REF": "Mesh-LLM/skippy/.github/workflows/release.yml@refs/heads/main",
             "GITHUB_REF": "refs/heads/main",
-            "GITHUB_SHA": self.base,
+            "GITHUB_SHA": triggering_sha,
             "GITHUB_EVENT_NAME": "workflow_dispatch",
             "GITHUB_RUN_ID": "42",
-            "GITHUB_RUN_ATTEMPT": "2",
+            "GITHUB_RUN_ATTEMPT": run_attempt,
         })
         self.run_command(
             sys.executable,
@@ -653,16 +645,72 @@ class ReleaseContract(unittest.TestCase):
             "--output",
             str(predicate_path),
         )
-        predicate = json.loads(predicate_path.read_text(encoding="utf-8"))
-        deps = predicate["buildDefinition"]["resolvedDependencies"]
-        self.assertEqual(deps[0]["digest"]["gitCommit"], candidate)
-        self.assertEqual(deps[0]["uri"], f"git+https://github.com/Mesh-LLM/skippy@refs/tags/{TAG}")
-        self.assertEqual(deps[0]["digest"]["gitCommit"], self.refs(tag_ref)[tag_ref])
-        self.assertEqual(deps[1]["digest"]["gitCommit"], self.base)
+        return json.loads(predicate_path.read_text(encoding="utf-8"))
+
+    def test_provenance_predicate_binds_candidate_sha_before_promotion(self):
+        # Workflow order: stage candidate -> generate predicate -> promote.
+        # First attempt: main advances before promotion, so promotion is refused.
+        first_candidate = self.stage()
+        self.assertNotEqual(first_candidate, self.base)
+        first_predicate = self._generate_predicate(
+            first_candidate, triggering_sha=self.base, run_attempt="1"
+        )
+        first_deps = first_predicate["buildDefinition"]["resolvedDependencies"]
+        self.assertEqual(first_deps[0]["digest"]["gitCommit"], first_candidate)
         self.assertEqual(
-            predicate["buildDefinition"]["externalParameters"]["workflow"]["path"],
+            first_deps[0]["uri"],
+            f"git+https://github.com/Mesh-LLM/skippy@{first_candidate}",
+        )
+        self.assertEqual(first_deps[1]["digest"]["gitCommit"], self.base)
+        self.assertEqual(
+            first_predicate["buildDefinition"]["externalParameters"]["release_tag"],
+            TAG,
+        )
+        self.assertEqual(
+            first_predicate["buildDefinition"]["externalParameters"]["workflow"]["path"],
             ".github/workflows/release.yml",
         )
+
+        # Simulate main advancing concurrently; promotion must fail and leave TAG absent.
+        self.git("checkout", "--detach", self.base)
+        self.git("commit", "--allow-empty", "-m", "concurrent change")
+        advanced = self.git("rev-parse", "HEAD")
+        self.git("push", "origin", "HEAD:refs/heads/main")
+        self.git("checkout", "--detach", first_candidate)
+        tag_ref = f"refs/tags/{TAG}"
+        rejected = self.release("promote", TAG, self.base, first_candidate, check=False)
+        self.assertNotEqual(rejected.returncode, 0)
+        self.assertEqual(self.refs("refs/heads/main", tag_ref), {"refs/heads/main": advanced})
+
+        # Second attempt from the new main: stage -> generate predicate -> promote succeeds.
+        self.git("checkout", "--detach", advanced)
+        self.env["GITHUB_SHA"] = advanced
+        second_candidate = self.stage()
+        self.assertNotEqual(second_candidate, first_candidate)
+        second_predicate = self._generate_predicate(
+            second_candidate, triggering_sha=advanced, run_attempt="2"
+        )
+        second_deps = second_predicate["buildDefinition"]["resolvedDependencies"]
+        self.assertEqual(second_deps[0]["digest"]["gitCommit"], second_candidate)
+        self.assertEqual(
+            second_deps[0]["uri"],
+            f"git+https://github.com/Mesh-LLM/skippy@{second_candidate}",
+        )
+        self.assertNotEqual(first_deps[0]["uri"], second_deps[0]["uri"])
+        self.assertEqual(second_deps[1]["digest"]["gitCommit"], advanced)
+        self.assertEqual(
+            second_predicate["buildDefinition"]["externalParameters"]["release_tag"],
+            TAG,
+        )
+
+        self.release("promote", TAG, advanced, second_candidate)
+        # Retry promotion is idempotent and keeps the tag at the exact candidate SHA.
+        self.release("promote", TAG, advanced, second_candidate)
+        self.assertEqual(
+            self.refs("refs/heads/main", tag_ref),
+            {"refs/heads/main": second_candidate, tag_ref: second_candidate},
+        )
+        self.assertEqual(second_deps[0]["digest"]["gitCommit"], self.refs(tag_ref)[tag_ref])
 
 
 if __name__ == "__main__":
