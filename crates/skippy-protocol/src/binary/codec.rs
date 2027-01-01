@@ -375,6 +375,9 @@ pub fn write_stage_message_view(
 fn validate_stage_message_view<'a>(
     message: &StageMessageWriteView<'a>,
 ) -> io::Result<(StageStateHeader, i32, &'a [u8])> {
+    if message.pos_start < 0 || message.token_count < 0 {
+        return Err(invalid_input("negative wire position or count"));
+    }
     if message.kind == WireMessageKind::PrefillReadout {
         if message.sampling.is_some()
             || message.chat_sampling_metadata.is_some()
@@ -594,6 +597,9 @@ fn read_stage_message_inner(
     let token_count = read_i32(&mut reader)?;
     let token_sideband_count = read_i32(&mut reader)?;
     let position_sideband_count = read_i32(&mut reader)?;
+    if pos_start < 0 || token_count < 0 || token_sideband_count < 0 || position_sideband_count < 0 {
+        return Err(invalid_data("negative wire position or count"));
+    }
     let state = read_state_header(&mut reader)?;
     if state.version != STAGE_STATE_VERSION {
         return Err(invalid_data("unsupported stage state version"));
@@ -669,7 +675,6 @@ fn read_stage_message_inner(
     let readout_tokens = if kind == WireMessageKind::PrefillReadout {
         if sampling.is_some()
             || chat_sampling_metadata.is_some()
-            || pos_start < 0
             || token_count <= 0
             || token_sideband_count != token_count
         {
@@ -696,9 +701,6 @@ fn read_stage_message_inner(
             readout_tokens: Vec::new(),
             raw_bytes: Vec::new(),
         });
-    }
-    if token_count < 0 || token_sideband_count < 0 || position_sideband_count < 0 {
-        return Err(invalid_data("negative wire count"));
     }
     let token_sideband_count = checked_i32_len(
         token_sideband_count,

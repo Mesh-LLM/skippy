@@ -64,3 +64,60 @@ fn sampling_lengths_are_rejected_before_their_payload_is_read() {
 
     assert_eq!(result.unwrap_err().kind(), std::io::ErrorKind::InvalidData);
 }
+
+#[test]
+fn negative_stage_wire_positions_and_counts_are_rejected_on_encode_and_decode() {
+    let kinds = [
+        WireMessageKind::PrefillEmbd,
+        WireMessageKind::DecodeEmbd,
+        WireMessageKind::StateImport,
+        WireMessageKind::Stop,
+    ];
+
+    for kind in kinds {
+        let mut valid = StageWireMessage::stop_with_identity(7, 11);
+        valid.kind = kind;
+        valid.state = StageStateHeader::new(kind);
+        valid.pos_start = 0;
+        valid.token_count = 0;
+
+        for (field, mutate) in [
+            (
+                "pos_start",
+                (|m: &mut StageWireMessage| m.pos_start = -1) as fn(&mut StageWireMessage),
+            ),
+            ("token_count", |m: &mut StageWireMessage| m.token_count = -1),
+        ] {
+            let mut invalid = valid.clone();
+            mutate(&mut invalid);
+            let mut out = Vec::new();
+            let err = write_stage_message(&mut out, &invalid)
+                .expect_err("negative wire field must be rejected on encode");
+            assert_eq!(
+                err.kind(),
+                std::io::ErrorKind::InvalidInput,
+                "{kind:?} {field}"
+            );
+            assert!(out.is_empty(), "{kind:?} {field}");
+        }
+
+        let mut encoded = Vec::new();
+        write_stage_message(&mut encoded, &valid).expect("valid baseline encodes");
+        for (field, offset) in [
+            ("pos_start", 4usize),
+            ("token_count", 8usize),
+            ("token_sideband_count", 12usize),
+            ("position_sideband_count", 16usize),
+        ] {
+            let mut mutated = encoded.clone();
+            mutated[offset..offset + 4].copy_from_slice(&(-1_i32).to_le_bytes());
+            let err = read_stage_message(Cursor::new(mutated), 1)
+                .expect_err("negative wire field must be rejected on decode");
+            assert_eq!(
+                err.kind(),
+                std::io::ErrorKind::InvalidData,
+                "{kind:?} {field}"
+            );
+        }
+    }
+}
