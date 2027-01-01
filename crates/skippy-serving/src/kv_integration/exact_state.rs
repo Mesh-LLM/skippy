@@ -110,7 +110,27 @@ fn restore_beats_prefill(
 }
 
 fn l3_fill_claim_key(l3: &skippy_cache::L3Tier, location: &skippy_cache::L3Location) -> String {
-    format!("{}:{}", l3.state_identity(), location.manifest_key)
+    format_l3_fill_claim_key(
+        l3.model_identity(),
+        l3.state_identity(),
+        &location.namespace_key,
+        &location.manifest_key,
+    )
+}
+
+fn format_l3_fill_claim_key(
+    model_id: &str,
+    state_id: &str,
+    namespace_key: &str,
+    manifest_key: &str,
+) -> String {
+    format!(
+        "{}:{model_id}|{}:{state_id}|{}:{namespace_key}|{}:{manifest_key}",
+        model_id.len(),
+        state_id.len(),
+        namespace_key.len(),
+        manifest_key.len(),
+    )
 }
 
 fn preflight_l3_kv_location(
@@ -315,6 +335,82 @@ impl KvStageIntegration {
             .and_then(|l3| l3.benefit_candidate_cost(cold_prefill_cost))
     }
 
+    fn try_import_staged_candidate(
+        &self,
+        runtime: &mut RuntimeState,
+        session_id: &str,
+        policy: RestorePolicy,
+        candidates: &[resident_preference::RestoreCandidate<'_>],
+        staged: staging::ReadyRestore,
+        cold_prefill_cost: Option<f64>,
+    ) -> std::result::Result<Option<ImportedExactState>, (anyhow::Error, Option<RadixRetry>)> {
+        let Some(staged_candidate) = candidates
+            .iter()
+            .find(|candidate| candidate.index == staged.index)
+        else {
+            return Ok(None);
+        };
+        let mut max_radix = 0usize;
+        let mut has_full_radix_hit = false;
+        let mut best_radix_retry: Option<RadixRetry> = None;
+        {
+            let radix = self
+                .radix
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            for candidate in candidates {
+                let Some(hit) = radix
+                    .peek_recurrent(&candidate.identity.namespace, &candidate.identity.token_ids)
+                else {
+                    continue;
+                };
+                let hit_tokens = hit.stored_tokens.len();
+                if hit_tokens > max_radix {
+                    max_radix = hit_tokens;
+                    best_radix_retry = Some(RadixRetry {
+                        index: candidate.index,
+                        token_count: hit_tokens,
+                        page_id: hit.value.page_id.clone(),
+                    });
+                }
+                if !candidate.identity.token_ids.is_empty()
+                    && hit_tokens >= candidate.identity.token_ids.len()
+                {
+                    has_full_radix_hit = true;
+                }
+            }
+        }
+        let allow_staged = match policy {
+            RestorePolicy::LocalExtend { .. } => true,
+            RestorePolicy::SplitBoundary | RestorePolicy::SplitExactBoundary => !has_full_radix_hit,
+        };
+        if !allow_staged
+            || staged_candidate
+                .durable_extension(max_radix, policy)
+                .is_none()
+        {
+            return Ok(None);
+        }
+        let result = self
+            .import_staged(
+                runtime,
+                session_id,
+                staged_candidate,
+                staged,
+                cold_prefill_cost,
+            )
+            .and_then(|hit| match hit {
+                Some(restored) => restore::finish_restore(
+                    runtime,
+                    session_id,
+                    staged_candidate.identity,
+                    restored,
+                ),
+                None => Ok(None),
+            });
+        result.map_err(|error| (error, best_radix_retry))
+    }
+
     fn restore_exact_state_inner(
         &self,
         runtime: &mut RuntimeState,
@@ -328,7 +424,27 @@ impl KvStageIntegration {
         }
         let mut ready = prepared.ready.take();
         let target = retry.take();
-        for candidate in self.ordered_restore_candidates(prepared) {
+        let candidates = self.ordered_restore_candidates(prepared);
+        if target.is_none()
+            && let Some(staged) = ready.take()
+        {
+            match self.try_import_staged_candidate(
+                runtime,
+                session_id,
+                prepared.policy,
+                &candidates,
+                staged,
+                cold_prefill_cost,
+            ) {
+                Ok(Some(restored)) => return Ok(Some(restored)),
+                Ok(None) => {}
+                Err((error, fallback_retry)) => {
+                    *retry = fallback_retry;
+                    return Err(error);
+                }
+            }
+        }
+        for candidate in candidates {
             let identity = candidate.identity;
             let tokens = match &target {
                 Some(target) if target.index != candidate.index => continue,
@@ -369,45 +485,6 @@ impl KvStageIntegration {
                 })
             {
                 return Ok(None);
-            }
-            let matched = fallback
-                .as_ref()
-                .map_or(0, |(hit, _)| hit.stored_tokens.len());
-            let allow_staged = match prepared.policy {
-                RestorePolicy::LocalExtend { .. } => true,
-                RestorePolicy::SplitBoundary => matched == 0,
-                RestorePolicy::SplitExactBoundary => matched < identity.token_ids.len(),
-            };
-            if let Some(staged) = ready.take_if(|staged| {
-                allow_staged
-                    && staged.index == candidate.index
-                    && candidate
-                        .durable_extension(matched, prepared.policy)
-                        .is_some()
-            }) {
-                let result = self
-                    .import_staged(runtime, session_id, &candidate, staged, cold_prefill_cost)
-                    .and_then(|hit| match hit {
-                        Some(restored) => {
-                            restore::finish_restore(runtime, session_id, identity, restored)
-                        }
-                        None => Ok(None),
-                    });
-                match result {
-                    Ok(Some(restored)) => return Ok(Some(restored)),
-                    Ok(None) => {}
-                    Err(error) => {
-                        // Only the coordinates survive the transaction. The
-                        // lease must be dropped before rollback and reacquired
-                        // in the clean lane, even if the entry was evicted.
-                        *retry = fallback.as_ref().map(|(hit, _)| RadixRetry {
-                            index: candidate.index,
-                            token_count: hit.stored_tokens.len(),
-                            page_id: hit.value.page_id.clone(),
-                        });
-                        return Err(error);
-                    }
-                }
             }
             let Some((lookup, lease)) = fallback else {
                 continue;

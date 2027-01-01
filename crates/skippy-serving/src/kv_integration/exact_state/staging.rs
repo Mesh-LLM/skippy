@@ -64,6 +64,7 @@ struct StagingExecutorInner {
 /// Spawns 0 threads until the first staging read is dispatched, caps total
 /// reader threads at [`MAX_STAGING_SLOTS`] process-wide, and never holds its
 /// metadata lock across I/O or foreign calls.
+#[derive(Clone)]
 pub(crate) struct StagingExecutor {
     inner: Arc<StagingExecutorInner>,
 }
@@ -234,6 +235,15 @@ impl StagingExecutor {
     }
 
     #[cfg(test)]
+    pub(super) fn busy_workers(&self) -> usize {
+        self.inner
+            .table
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .busy_workers
+    }
+
+    #[cfg(test)]
     fn spawned_workers(&self) -> usize {
         self.inner
             .table
@@ -268,13 +278,25 @@ pub(super) struct ReadyRestore {
     prefix_key: PrefixKey,
     token_count: NonZeroUsize,
     shape: CacheRestoreShape,
-    lookup: Duration,
+    pub(super) lookup: Duration,
     fill: Duration,
     payload: ValidatedPayload,
     record: ExactStatePayload,
     reconstruction: CacheBytesReconstructStats,
     disk: Option<DiskRestore>,
     reservation: SnapshotReservation,
+}
+
+pub(super) struct PendingInflightWait {
+    pub(super) waiter: skippy_cache::FillWaiter,
+    pub(super) index: usize,
+    pub(super) started: Instant,
+}
+
+pub(super) enum StageOutcome {
+    Ready(Box<ReadyRestore>),
+    WaitInFlight(PendingInflightWait),
+    None,
 }
 
 impl ReadyRestore {
@@ -292,7 +314,6 @@ impl ReadyRestore {
 struct DiskRestore {
     benefit: Option<skippy_cache::L3RestoreBenefit>,
     chain_depth: u16,
-    chained: bool,
     claim: Option<FillLeader>,
     manifest_key: String,
 }
@@ -331,46 +352,83 @@ fn is_deterministic_import_corruption(error: &anyhow::Error) -> bool {
 }
 
 impl KvStageIntegration {
+    #[cfg(test)]
     pub(super) fn stage_restore(
         &self,
         prepared: &PreparedExactStateRestore,
         control: Option<&CacheRuntimeContext>,
     ) -> Option<ReadyRestore> {
-        let l3 = self.l3.as_ref()?;
+        match self.stage_restore_on_executor(prepared, control, StagingExecutor::global()) {
+            StageOutcome::Ready(ready) => Some(*ready),
+            StageOutcome::WaitInFlight(_) | StageOutcome::None => None,
+        }
+    }
+
+    pub(super) fn stage_restore_on_executor(
+        &self,
+        prepared: &PreparedExactStateRestore,
+        control: Option<&CacheRuntimeContext>,
+        executor: &StagingExecutor,
+    ) -> StageOutcome {
+        let Some(l3) = self.l3.as_ref() else {
+            return StageOutcome::None;
+        };
+        let mut max_radix = 0usize;
+        let mut has_full_radix_hit = false;
+        for identity in prepared.identities() {
+            let matched = self.radix_match(identity);
+            max_radix = max_radix.max(matched);
+            if !identity.token_ids.is_empty() && matched >= identity.token_ids.len() {
+                has_full_radix_hit = true;
+            }
+        }
+        if matches!(
+            prepared.policy,
+            RestorePolicy::SplitBoundary | RestorePolicy::SplitExactBoundary
+        ) && has_full_radix_hit
+        {
+            return StageOutcome::None;
+        }
         for candidate in self.ordered_restore_candidates(prepared) {
-            if let Some(control) = control {
-                control.ensure_active().ok()?;
+            if let Some(control) = control
+                && control.ensure_active().is_err()
+            {
+                return StageOutcome::None;
             }
             let identity = candidate.identity;
-            let matched = self.radix_match(identity);
-            match prepared.policy {
-                RestorePolicy::SplitBoundary if matched > 0 => return None,
-                RestorePolicy::SplitExactBoundary if matched >= identity.token_ids.len() => {
-                    return None;
-                }
-                _ => {}
+            let matched = max_radix.max(self.radix_match(identity));
+            if matches!(
+                prepared.policy,
+                RestorePolicy::SplitBoundary | RestorePolicy::SplitExactBoundary
+            ) && !identity.token_ids.is_empty()
+                && matched >= identity.token_ids.len()
+            {
+                return StageOutcome::None;
             }
-            if let Some(lookup) = candidate.durable_extension(matched, prepared.policy)
-                && let Some(mut staged) = self.stage_source(
+            if let Some(lookup) = candidate.durable_extension(matched, prepared.policy) {
+                match self.stage_source(
                     identity,
                     l3,
                     lookup,
                     candidate.index,
                     prepared.policy,
-                    control,
-                )
+                    executor,
+                ) {
+                    StageOutcome::Ready(mut staged) => {
+                        staged.lookup += prepared.lookup_time;
+                        return StageOutcome::Ready(staged);
+                    }
+                    StageOutcome::WaitInFlight(wait) => return StageOutcome::WaitInFlight(wait),
+                    StageOutcome::None => {}
+                }
+            }
+            if let Some(control) = control
+                && control.ensure_active().is_err()
             {
-                staged.lookup += prepared.lookup_time;
-                return Some(staged);
-            }
-            if let Some(control) = control {
-                control.ensure_active().ok()?;
-            }
-            if matched > 0 && prepared.policy != RestorePolicy::SplitExactBoundary {
-                return None;
+                return StageOutcome::None;
             }
         }
-        None
+        StageOutcome::None
     }
 
     fn try_stage_l2(
@@ -433,7 +491,7 @@ impl KvStageIntegration {
         }
     }
 
-    fn wait_for_inflight_fill(
+    pub(super) fn wait_for_inflight_fill(
         &self,
         waiter: skippy_cache::FillWaiter,
         identity: &PrefillKvIdentity,
@@ -479,28 +537,40 @@ impl KvStageIntegration {
         lookup: DurableRestoreLookup<'_>,
         index: usize,
         policy: RestorePolicy,
-        control: Option<&CacheRuntimeContext>,
-    ) -> Option<ReadyRestore> {
+        executor: &StagingExecutor,
+    ) -> StageOutcome {
         let started = Instant::now();
         let location = lookup.location;
         // A resident checkpoint must pass the native capability check
         // before probing any tier. A serialized host copy has its own
         // descriptor and can still be valid when the disk descriptor is bad.
         let native_kv_desc = if self.records_resident_prefixes() {
-            Some(preflight_l3_kv_location(location).ok()?)
+            let Ok(desc) = preflight_l3_kv_location(location) else {
+                return StageOutcome::None;
+            };
+            Some(desc)
         } else {
             None
         };
         if let Some(staged) = self.try_stage_l2(identity, location, index, started) {
-            return Some(staged);
+            return StageOutcome::Ready(Box::new(staged));
         }
         let native_kv_desc = match native_kv_desc {
             Some(desc) => desc,
-            None => preflight_l3_kv_location(location).ok()?,
+            None => match preflight_l3_kv_location(location) {
+                Ok(desc) => desc,
+                Err(_) => return StageOutcome::None,
+            },
         };
-        let shape = lookup.shape?;
-        let location_tokens = usize::try_from(location.token_count).ok()?;
-        let token_count = NonZeroUsize::new(location_tokens)?;
+        let Some(shape) = lookup.shape else {
+            return StageOutcome::None;
+        };
+        let Ok(location_tokens) = usize::try_from(location.token_count) else {
+            return StageOutcome::None;
+        };
+        let Some(token_count) = NonZeroUsize::new(location_tokens) else {
+            return StageOutcome::None;
+        };
         let baseline_ram = location_tokens.saturating_sub(lookup.saved_prefill.get());
         let effective_prompt = identity.token_ids.len().max(location_tokens);
         let baseline_prefill = effective_prompt.saturating_sub(baseline_ram);
@@ -518,25 +588,32 @@ impl KvStageIntegration {
                 tokens = location.token_count,
                 "durable prefix left in place: its prefill is predicted faster than the restore"
             );
-            return None;
+            return StageOutcome::None;
         }
         let claim_key = l3_fill_claim_key(l3, location);
         let leader = match self.inflight_fills.acquire_or_subscribe(&claim_key) {
             FillAcquireOutcome::Claimed(leader) => leader,
             FillAcquireOutcome::InFlight(waiter) => {
-                return self
-                    .wait_for_inflight_fill(waiter, identity, location, index, started, control);
+                return StageOutcome::WaitInFlight(PendingInflightWait {
+                    waiter,
+                    index,
+                    started,
+                });
             }
-            FillAcquireOutcome::Saturated => return None,
+            FillAcquireOutcome::Saturated => return StageOutcome::None,
         };
         let prefix_key = prefix_key_of(&identity.page_id);
         let transfer_bytes = NonZeroU64::new(shape.wire_bytes.max(1)).expect("non-zero");
-        let slot_permit = StagingExecutor::global().try_acquire_slot(
-            transfer_bytes,
-            Some(prefix_key),
-            Some(token_count),
-        )?;
-        let reservation = snapshot_headroom::reserve_staging(shape.bytes.max(shape.wire_bytes))?;
+        let Some(slot_permit) =
+            executor.try_acquire_slot(transfer_bytes, Some(prefix_key), Some(token_count))
+        else {
+            return StageOutcome::None;
+        };
+        let Some(reservation) =
+            snapshot_headroom::reserve_staging(shape.bytes.max(shape.wire_bytes))
+        else {
+            return StageOutcome::None;
+        };
         let fill_started = Instant::now();
         let load_result = l3.load_bounded_for_restore(location, shape.bytes);
         // Clear the L3ToHost slot immediately once the disk read completes;
@@ -548,7 +625,7 @@ impl KvStageIntegration {
                 if error.is::<skippy_cache::L3RestoreInvalidation>() {
                     self.invalidate_corrupt_l3(l3, &location.manifest_key);
                 }
-                return None;
+                return StageOutcome::None;
             }
         };
         if fill.token_count != location.token_count
@@ -557,7 +634,7 @@ impl KvStageIntegration {
             || (native_kv_desc.is_some() && fill.kv_desc_json != location.kv_desc_json)
         {
             self.invalidate_corrupt_l3(l3, &location.manifest_key);
-            return None;
+            return StageOutcome::None;
         }
         let desc = match native_kv_desc {
             Some(desc) => Some(desc),
@@ -570,7 +647,7 @@ impl KvStageIntegration {
                 Ok(desc) => desc,
                 Err(_) => {
                     self.invalidate_corrupt_l3(l3, &location.manifest_key);
-                    return None;
+                    return StageOutcome::None;
                 }
             },
         };
@@ -579,11 +656,11 @@ impl KvStageIntegration {
                 Ok(validated) => validated,
                 Err(PayloadValidationFailure::Corrupt) => {
                     self.invalidate_corrupt_l3(l3, &location.manifest_key);
-                    return None;
+                    return StageOutcome::None;
                 }
-                Err(PayloadValidationFailure::Incompatible) => return None,
+                Err(PayloadValidationFailure::Incompatible) => return StageOutcome::None,
             };
-        Some(ReadyRestore {
+        StageOutcome::Ready(Box::new(ReadyRestore {
             index,
             prefix_key,
             token_count,
@@ -600,12 +677,11 @@ impl KvStageIntegration {
             disk: Some(DiskRestore {
                 benefit: Some(benefit),
                 chain_depth: fill.chain_depth,
-                chained: fill.chained,
                 claim: Some(leader),
                 manifest_key: location.manifest_key.clone(),
             }),
             reservation,
-        })
+        }))
     }
 
     fn validate_payload(
@@ -836,19 +912,14 @@ impl KvStageIntegration {
         if location.kv_archive.is_some() {
             return false;
         }
-        // A chain digest cannot key an L2 entry that verifies a whole payload.
-        let l2_promotion_digest = disk
-            .as_ref()
-            .filter(|disk| !disk.chained)
-            .and(self.l2.as_ref())
-            .and_then(|l2| {
-                l2.consider_l3_fill(
-                    &location.manifest_key,
-                    location.token_count,
-                    record.byte_len(),
-                )
-                .then(|| location.manifest_key.clone())
-            });
+        let l2_promotion_digest = disk.as_ref().and(self.l2.as_ref()).and_then(|l2| {
+            l2.consider_l3_fill(
+                &location.manifest_key,
+                location.token_count,
+                record.byte_len(),
+            )
+            .then(|| location.manifest_key.clone())
+        });
         if self.records_resident_prefixes() && l2_promotion_digest.is_none() {
             return false;
         }

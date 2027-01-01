@@ -557,6 +557,7 @@ fn ensure_direct_iteration_active(
 struct RuntimeOperationMetrics {
     compute: Duration,
     session_counts: Option<(usize, usize)>,
+    restores_prefixes_alone: Option<bool>,
 }
 
 impl RuntimeOperationMetrics {
@@ -565,6 +566,7 @@ impl RuntimeOperationMetrics {
         Self {
             compute,
             session_counts: None,
+            restores_prefixes_alone: None,
         }
     }
 }
@@ -694,7 +696,7 @@ where
             // The compute meter covers lock-held work only: from guard
             // acquisition to the end of the runtime operation, so
             // scheduler-thread lock contention does not count as model time.
-            let (outcome, metered, session_counts) = {
+            let (outcome, metered, session_counts, restores_prefixes_alone) = {
                 let mut runtime = lock_runtime(runtime);
                 let runtime_lock_wait_ms = lock_started.elapsed().as_secs_f64() * 1_000.0;
                 let hold_started = Instant::now();
@@ -711,12 +713,19 @@ where
                     runtime.active_session_count(),
                     runtime.nonempty_active_session_count(),
                 );
-                (result, hold_started.elapsed(), Some(counts))
+                let restores_alone = runtime.restores_prefixes_alone();
+                (
+                    result,
+                    hold_started.elapsed(),
+                    Some(counts),
+                    Some(restores_alone),
+                )
             };
             let _ = reply.send(outcome);
             RuntimeOperationMetrics {
                 compute: metered,
                 session_counts,
+                restores_prefixes_alone,
             }
         }),
     };
@@ -860,6 +869,7 @@ where
             // Compute meter: lock-held work only, as in `runtime_operation`.
             let mut metered = Duration::ZERO;
             let mut session_counts = None;
+            let mut restores_prefixes_alone = None;
             let outcome = worker_control
                 .ensure_active()
                 .map(|()| lock_runtime(runtime));
@@ -869,6 +879,7 @@ where
                         runtime.active_session_count(),
                         runtime.nonempty_active_session_count(),
                     ));
+                    restores_prefixes_alone = Some(runtime.restores_prefixes_alone());
                     return Err(error);
                 }
                 let runtime_lock_wait_ms = lock_started.elapsed().as_secs_f64() * 1_000.0;
@@ -888,12 +899,14 @@ where
                     runtime.active_session_count(),
                     runtime.nonempty_active_session_count(),
                 ));
+                restores_prefixes_alone = Some(runtime.restores_prefixes_alone());
                 result
             });
             reply.send(outcome);
             RuntimeOperationMetrics {
                 compute: metered,
                 session_counts,
+                restores_prefixes_alone,
             }
         }),
     };
@@ -1390,13 +1403,20 @@ impl IterationScheduler {
         planned_pipeline_decode_groups: Option<usize>,
         telemetry: Telemetry,
     ) -> InferenceResult<Self> {
-        let (lane_count, kv_pool_tokens, compute_meter, restores_prefixes_alone) = {
+        let (
+            lane_count,
+            kv_pool_tokens,
+            compute_meter,
+            restores_prefixes_alone,
+            receipts_enabled_flag,
+        ) = {
             let runtime = lock_runtime(&runtime);
             (
                 runtime.lane_count() as usize,
                 runtime.kv_pool_tokens() as usize,
                 runtime.compute_meter(),
                 runtime.restores_prefixes_alone(),
+                runtime.receipts_enabled_flag(),
             )
         };
         let (safe_mode, shared_verify, shared_draft, adaptive_block_mode) =
@@ -1474,6 +1494,7 @@ impl IterationScheduler {
             .min(config.ctx_size as usize);
         let direct_sessions = Arc::new(DirectSessions::default());
         direct_sessions.set_restores_prefixes_alone(restores_prefixes_alone);
+        direct_sessions.attach_runtime_receipts_flag(receipts_enabled_flag);
         let off_primary_batcher = Arc::new(OffPrimaryWaveBatcher::default());
         direct_sessions.attach_off_primary_batcher(Arc::downgrade(&off_primary_batcher));
         let worker_direct_sessions = Arc::clone(&direct_sessions);
@@ -2847,6 +2868,9 @@ impl SchedulerWorker {
         };
         drop(entered);
         self.record_compute(metrics.compute);
+        if let Some(alone) = metrics.restores_prefixes_alone {
+            self.direct_sessions.set_restores_prefixes_alone(alone);
+        }
         if let Some((active, nonempty)) = metrics.session_counts {
             self.active_runtime_sessions = active;
             self.cache_wave_sessions = nonempty;
@@ -3261,6 +3285,8 @@ impl SchedulerWorker {
             SpanLevel::Debug,
         );
         let runtime = lock_runtime(&self.runtime);
+        self.direct_sessions
+            .set_restores_prefixes_alone(runtime.restores_prefixes_alone());
         span.end();
         runtime
     }
@@ -3370,6 +3396,8 @@ impl SchedulerWorker {
     fn drop_runtime_sessions<'a>(&mut self, ids: impl IntoIterator<Item = &'a str>) {
         let active_runtime_sessions = {
             let mut runtime = lock_runtime(&self.runtime);
+            self.direct_sessions
+                .set_restores_prefixes_alone(runtime.restores_prefixes_alone());
             for id in ids {
                 let _turn = self.local_execution.turn();
                 let _ = runtime.drop_session_timed(id);

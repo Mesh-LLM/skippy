@@ -1,8 +1,9 @@
+use crate::binary_transport::wire::read_validated_stage_message_for_codec_policy_with_frame_budget;
 use anyhow::{Context, Result};
 use skippy_inference_api::{CancelWakeGuard, CancellationToken};
 use skippy_protocol::{
     MAX_STAGE_FRAME_BYTES, StageActivationCodec, StageActivationCodecPolicy,
-    binary::{StageWireMessage, read_stage_message_for_codec_policy_with_frame_budget},
+    binary::StageWireMessage,
 };
 use std::io;
 use std::net::{Shutdown, TcpStream};
@@ -253,7 +254,7 @@ pub(super) fn spawn_message_reader(
             // The declared frame lengths are checked against the documented
             // frame budget before the reader commits a same-size buffer;
             // the queue ceilings below still bound the backlog.
-            match read_stage_message_for_codec_policy_with_frame_budget(
+            match read_validated_stage_message_for_codec_policy_with_frame_budget(
                 &mut source,
                 activation_width,
                 activation_codec,

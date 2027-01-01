@@ -355,7 +355,7 @@ fn scheduler() -> IterationScheduler {
 }
 
 #[test]
-fn warm_radix_skips_keep_and_only_stages_a_whole_stride_extension() {
+fn warm_radix_skips_full_split_boundary_and_only_stages_a_whole_stride_extension() {
     let root = tempfile::tempdir().unwrap();
     let (mut kv, identity) = fixture(root.path());
     kv.payload = StagePrefixCachePayload::KvRecurrent;
@@ -365,12 +365,14 @@ fn warm_radix_skips_keep_and_only_stages_a_whole_stride_extension() {
     let identities = std::slice::from_ref(&identity);
     let l3 = kv.l3.as_ref().unwrap();
     let before = l3.activity().hits;
-    let keep = kv.prepare_exact_state_restore(identities, false);
-    assert_eq!(keep.staged_tokens(), None);
-    assert_eq!(l3.activity().hits, before);
+    // Partial radix (6/8) still admits a deeper SplitBoundary durable hit (8/8).
+    let split = kv.prepare_exact_state_restore(identities, false);
+    assert_eq!(split.staged_tokens(), Some(8));
+    assert_eq!(l3.activity().hits, before + 1);
+    drop(split);
+
     let mut prepared = kv.prepare_local_restore(identities);
     assert_eq!(prepared.staged_tokens(), Some(8));
-    assert_eq!(l3.activity().bytes_read, 272);
     let affinity = kv.peek_cache_affinity_with_staged(
         &StageConfig::default(),
         identities,
@@ -379,21 +381,28 @@ fn warm_radix_skips_keep_and_only_stages_a_whole_stride_extension() {
     assert_eq!(affinity.matched_tokens(), 8);
 
     record_ram(&kv, &identity, 7);
-    let short = kv.prepare_local_restore(identities);
+    let hits_before_short = l3.activity().hits;
+    let mut short = kv.prepare_local_restore(identities);
     assert_eq!(short.staged_tokens(), None);
-    assert_eq!(l3.activity().hits, before + 1);
+    assert_eq!(l3.activity().hits, hits_before_short);
     let mut runtime = RuntimeState::new_modelless_for_test(1);
     let error = kv
         .restore_prepared_exact_state(&mut runtime, "target", &mut prepared, None)
         .unwrap_err();
     // The RAM fixture contains a full state, while the staged disk copy
     // contains a KV page. Compare the failing import against a RAM-only hit.
-    let mut ram = kv.prepare_exact_state_restore(identities, false);
     let ram_error = kv
-        .restore_prepared_exact_state(&mut runtime, "target", &mut ram, None)
+        .restore_prepared_exact_state(&mut runtime, "target", &mut short, None)
         .unwrap_err();
     assert_eq!(error.to_string(), ram_error.to_string());
     assert!(kv.inflight_fills.is_empty());
+
+    // Full radix hit (8/8) short-circuits SplitBoundary without probing L3.
+    record_ram(&kv, &identity, 8);
+    let hits_before_full = l3.activity().hits;
+    let full = kv.prepare_exact_state_restore(identities, false);
+    assert_eq!(full.staged_tokens(), None);
+    assert_eq!(l3.activity().hits, hits_before_full);
     drop(kv);
     root.close().unwrap();
 }
@@ -813,6 +822,205 @@ fn check_stalled_read(directory: &str) {
     );
     assert_eq!(kv.radix.lock().unwrap().stats().resident_entries, 2);
     drop(prepared);
+    drop(kv);
+    root.close().unwrap();
+}
+
+#[test]
+fn short_radix_on_first_identity_still_stages_deeper_l3_on_second_identity() {
+    let root = tempfile::tempdir().unwrap();
+    let (mut kv, base_identity) = fixture(root.path());
+    kv.payload = StagePrefixCachePayload::KvRecurrent;
+    kv.checkpoint_policy.stride_tokens = 128;
+
+    let prompt: Vec<i32> = (1..=2048).collect();
+    let mut id0 = base_identity.clone();
+    id0.namespace = "ns-session".into();
+    id0.page_id = "page-session".into();
+    id0.token_ids = prompt.clone();
+
+    let mut id1 = base_identity;
+    id1.namespace = "ns-shared".into();
+    id1.page_id = "page-shared".into();
+    id1.token_ids = prompt;
+
+    record_ram(&kv, &id0, 128);
+    let mut desc = super::super::tests::native_desc();
+    desc.token_count = 2048;
+    desc.payload_bytes = 256;
+    kv.l3
+        .as_ref()
+        .unwrap()
+        .spill(
+            &id1.namespace,
+            &id1.token_ids,
+            &ExactStatePayload::kv_recurrent(vec![1; 256], vec![2; 16]),
+            Some(serde_json::to_string(&desc).unwrap()),
+            None,
+        )
+        .unwrap();
+
+    let identities = [id0, id1];
+    let local = kv.prepare_local_restore(&identities);
+    assert_eq!(local.staged_tokens(), Some(2048));
+    assert_eq!(local.ready.as_ref().map(|ready| ready.index), Some(1));
+    drop(local);
+
+    let split = kv.prepare_exact_state_restore(&identities, false);
+    assert_eq!(split.staged_tokens(), Some(2048));
+    assert_eq!(split.ready.as_ref().map(|ready| ready.index), Some(1));
+    drop(split);
+    drop(kv);
+    root.close().unwrap();
+}
+
+#[test]
+fn l3_fill_claim_key_frames_model_state_namespace_and_manifest_unambiguously() {
+    let a = format_l3_fill_claim_key("model-a", "state:1", "ns:x", "manifest");
+    let b = format_l3_fill_claim_key("model-b", "state:1", "ns:x", "manifest");
+    let c = format_l3_fill_claim_key("model-a", "state:1", "ns:y", "manifest");
+    let d = format_l3_fill_claim_key("model-a", "state", "1|ns:x", "manifest");
+    let e = format_l3_fill_claim_key("model-a:state:1", "", "ns:x", "manifest");
+    for (left, right) in [(&a, &b), (&a, &c), (&a, &d), (&a, &e), (&b, &c)] {
+        assert_ne!(left, right);
+    }
+}
+
+#[test]
+fn inflight_fill_siblings_do_not_starve_staging_executor_slots() {
+    use skippy_cache::FillAcquireOutcome;
+    use skippy_inference_api::CancellationToken;
+    use std::{sync::mpsc, thread};
+
+    let root = tempfile::tempdir().unwrap();
+    let (mut kv, id_a) = fixture(root.path());
+    kv.payload = StagePrefixCachePayload::KvRecurrent;
+    spill(&kv, &id_a);
+
+    // Distinct payload bytes so id_b has its own content-addressed manifest_key.
+    let mut id_b = id_a.clone();
+    id_b.namespace = "unrelated-tenant".into();
+    id_b.page_id = "page-unrelated".into();
+    id_b.token_ids = vec![9, 10, 11, 12, 13, 14, 15, 16];
+    let desc_b = super::super::tests::native_desc();
+    kv.l3
+        .as_ref()
+        .unwrap()
+        .spill(
+            &id_b.namespace,
+            &id_b.token_ids,
+            &ExactStatePayload::kv_recurrent(vec![3; 256], vec![4; 16]),
+            Some(serde_json::to_string(&desc_b).unwrap()),
+            None,
+        )
+        .unwrap();
+
+    let l3 = kv.l3.as_ref().unwrap();
+    let loc_a = l3
+        .locate_longest(&id_a.namespace, &id_a.token_ids, 1)
+        .unwrap()
+        .unwrap();
+    let claim_key_a = l3_fill_claim_key(l3, &loc_a);
+
+    // Hold 1 active StagingExecutor worker + 1 active InflightFillTable leader for prefix A.
+    let kv = Arc::new(kv);
+    let executor = StagingExecutor::new();
+    let (leader_entered_tx, leader_entered_rx) = mpsc::channel();
+    let (release_leader_tx, release_leader_rx) = mpsc::channel();
+    let leader_kv = Arc::clone(&kv);
+    let leader_claim = claim_key_a.clone();
+    executor
+        .try_dispatch_reader(move || {
+            let leader = match leader_kv.inflight_fills.acquire_or_subscribe(&leader_claim) {
+                FillAcquireOutcome::Claimed(leader) => leader,
+                _ => panic!("expected leader claim for prefix A"),
+            };
+            let _ = leader_entered_tx.send(());
+            let _ = release_leader_rx.recv();
+            drop(leader);
+        })
+        .ok()
+        .expect("dispatch simulated leader");
+    leader_entered_rx
+        .recv_timeout(Duration::from_secs(5))
+        .unwrap();
+    assert_eq!(kv.inflight_fills.len(), 1);
+    assert_eq!(executor.busy_workers(), 1);
+
+    // Spawn 5 sibling waiters (> MAX_STAGING_SLOTS = 4) for the same prefix A.
+    let cancel_siblings = CancellationToken::new();
+    let mut siblings = Vec::new();
+    let (started_tx, started_rx) = mpsc::channel();
+    for idx in 0..5 {
+        let sib_kv = Arc::clone(&kv);
+        let sib_id = id_a.clone();
+        let sib_exec = executor.clone();
+        let sib_cancel = cancel_siblings.clone();
+        let tx = started_tx.clone();
+        siblings.push(thread::spawn(move || {
+            let control = CacheRuntimeContext::new(
+                format!("sibling-a-{idx}"),
+                Instant::now() + Duration::from_secs(30),
+                Some(&sib_cancel),
+            );
+            let _ = tx.send(());
+            sib_kv.prepare_exact_state_restore_on_executor(
+                &[sib_id],
+                false,
+                sib_kv.local_restore_policy(),
+                &control,
+                &sib_exec,
+            )
+        }));
+    }
+    for _ in 0..5 {
+        started_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    }
+
+    // Give siblings time to enter wait_for_inflight_fill on their own threads;
+    // only the single leader may occupy a StagingExecutor worker slot.
+    let settle_deadline = Instant::now() + Duration::from_secs(5);
+    while executor.busy_workers() > 1 {
+        assert!(
+            Instant::now() < settle_deadline,
+            "siblings must not hold StagingExecutor worker threads while waiting on InflightFillTable"
+        );
+        thread::sleep(Duration::from_millis(5));
+    }
+
+    // Unrelated prefix B must still stage concurrently without hitting Busy.
+    let control_b = CacheRuntimeContext::new(
+        "unrelated-b".into(),
+        Instant::now() + Duration::from_secs(30),
+        None,
+    );
+    let prepared_b = kv
+        .prepare_exact_state_restore_on_executor(
+            &[id_b],
+            false,
+            kv.local_restore_policy(),
+            &control_b,
+            &executor,
+        )
+        .unwrap();
+    assert_eq!(
+        prepared_b.staged_tokens(),
+        Some(8),
+        "unrelated prefix must not be starved by 5 siblings waiting on prefix A"
+    );
+    drop(prepared_b);
+
+    // Cancel siblings and release leader cleanly.
+    cancel_siblings.cancel();
+    for sibling in siblings {
+        let _ = sibling.join().unwrap();
+    }
+    let _ = release_leader_tx.send(());
+    let cleanup_deadline = Instant::now() + Duration::from_secs(5);
+    while !kv.inflight_fills.is_empty() || executor.busy_workers() > 0 {
+        assert!(Instant::now() < cleanup_deadline, "leader did not release");
+        thread::sleep(Duration::from_millis(5));
+    }
     drop(kv);
     root.close().unwrap();
 }

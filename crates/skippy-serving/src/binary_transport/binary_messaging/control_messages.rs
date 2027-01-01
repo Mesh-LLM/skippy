@@ -224,8 +224,11 @@ pub(super) fn handle_session_control(
     .context("drain deferred replies before session control")?;
     match message.kind {
         WireMessageKind::TrimSession => {
+            let _ = u64::try_from(message.pos_start)
+                .context("trim session position must be non-negative")?;
             let scheduler_session_key = session_key.to_string();
-            let token_count = message.token_count.max(0) as u64;
+            let token_count = u64::try_from(message.token_count)
+                .context("trim session token count must be non-negative")?;
             iteration_scheduler
                 .execute_runtime("binary-session-trim", move |runtime| {
                     runtime

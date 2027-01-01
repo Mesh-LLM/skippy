@@ -10,7 +10,13 @@ use std::{
 };
 
 use anyhow::{Result, bail};
-use skippy_protocol::binary::{StageMessageWriteView, StageWireMessage, write_stage_message_view};
+use skippy_protocol::{
+    StageActivationCodec, StageActivationCodecPolicy,
+    binary::{
+        StageMessageWriteView, StageWireMessage,
+        read_stage_message_for_codec_policy_with_frame_budget, write_stage_message_view,
+    },
+};
 
 const WIRE_SAMPLE_SEED: u64 = 0x9E37_79B9_7F4A_7C15;
 
@@ -241,6 +247,46 @@ fn next_uniform_sample() -> f64 {
     uniform_sample(stream, index)
 }
 
+pub(crate) fn validate_inbound_stage_message(message: &StageWireMessage) -> io::Result<()> {
+    if message.pos_start < 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "negative wire pos_start {} for {:?}",
+                message.pos_start, message.kind
+            ),
+        ));
+    }
+    if message.token_count < 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "negative wire token_count {} for {:?}",
+                message.token_count, message.kind
+            ),
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn read_validated_stage_message_for_codec_policy_with_frame_budget(
+    reader: impl io::Read,
+    n_embd: i32,
+    configured_codec: StageActivationCodec,
+    policy: StageActivationCodecPolicy,
+    frame_budget: usize,
+) -> io::Result<StageWireMessage> {
+    let message = read_stage_message_for_codec_policy_with_frame_budget(
+        reader,
+        n_embd,
+        configured_codec,
+        policy,
+        frame_budget,
+    )?;
+    validate_inbound_stage_message(&message)?;
+    Ok(message)
+}
+
 pub(crate) fn write_stage_message_conditioned(
     writer: impl io::Write,
     message: &StageWireMessage,
@@ -284,6 +330,107 @@ mod tests {
     fn wire_condition_rejects_non_finite_or_negative_delay() {
         for delay_ms in [-1.0, f64::NAN, f64::INFINITY] {
             assert!(WireCondition::new(delay_ms, None).is_err());
+        }
+    }
+
+    #[test]
+    fn inbound_stage_message_validation_rejects_negative_pos_start_and_token_count() {
+        use skippy_protocol::{
+            MAX_STAGE_FRAME_BYTES,
+            binary::{StageStateHeader, WireMessageKind, write_stage_message},
+        };
+
+        let kinds = [
+            WireMessageKind::PrefillEmbd,
+            WireMessageKind::DecodeEmbd,
+            WireMessageKind::TrimSession,
+            WireMessageKind::TryRestorePrefillDecode,
+            WireMessageKind::RetireVerifyWindow,
+            WireMessageKind::Stop,
+            WireMessageKind::PrefillReadout,
+        ];
+        for kind in kinds {
+            for (pos_start, token_count) in
+                [(-1, 0), (i32::MIN, 0), (0, -1), (0, i32::MIN), (-1, -1)]
+            {
+                let state = StageStateHeader {
+                    source_stage_index: -1,
+                    ..Default::default()
+                };
+                let msg = StageWireMessage {
+                    kind,
+                    pos_start,
+                    token_count,
+                    state,
+                    request_id: 1,
+                    session_id: 2,
+                    sampling: None,
+                    chat_sampling_metadata: None,
+                    trace_context: None,
+                    tokens: Vec::new(),
+                    positions: Vec::new(),
+                    activation: Vec::new(),
+                    readout_tokens: Vec::new(),
+                    raw_bytes: Vec::new(),
+                };
+                let err = validate_inbound_stage_message(&msg).unwrap_err();
+                assert_eq!(
+                    err.kind(),
+                    io::ErrorKind::InvalidData,
+                    "expected InvalidData for kind={kind:?} pos_start={pos_start} token_count={token_count}"
+                );
+            }
+        }
+
+        // Verify wire round-trip rejects negative pos_start / token_count before dispatch,
+        // including Stop where skippy-protocol returns early.
+        for (kind, pos_start, token_count) in [
+            (WireMessageKind::Stop, -1, 0),
+            (WireMessageKind::Stop, i32::MIN, 0),
+            (WireMessageKind::Stop, 0, -1),
+            (WireMessageKind::Stop, 0, i32::MIN),
+            (WireMessageKind::TrimSession, -1, 0),
+            (WireMessageKind::TrimSession, 0, -1),
+            (WireMessageKind::PrefillEmbd, -1, 0),
+            (WireMessageKind::DecodeEmbd, i32::MIN, 0),
+            (WireMessageKind::TryRestorePrefillDecode, -1, 0),
+            (WireMessageKind::RetireVerifyWindow, -1, 0),
+        ] {
+            let state = StageStateHeader {
+                source_stage_index: -1,
+                ..Default::default()
+            };
+            let msg = StageWireMessage {
+                kind,
+                pos_start,
+                token_count,
+                state,
+                request_id: 1,
+                session_id: 2,
+                sampling: None,
+                chat_sampling_metadata: None,
+                trace_context: None,
+                tokens: Vec::new(),
+                positions: Vec::new(),
+                activation: Vec::new(),
+                readout_tokens: Vec::new(),
+                raw_bytes: Vec::new(),
+            };
+            let mut encoded = Vec::new();
+            write_stage_message(&mut encoded, &msg).unwrap();
+            let err = read_validated_stage_message_for_codec_policy_with_frame_budget(
+                io::Cursor::new(encoded),
+                0,
+                StageActivationCodec::RawF32V1,
+                StageActivationCodecPolicy::default(),
+                MAX_STAGE_FRAME_BYTES,
+            )
+            .unwrap_err();
+            assert_eq!(
+                err.kind(),
+                io::ErrorKind::InvalidData,
+                "wire decode must reject kind={kind:?} pos_start={pos_start} token_count={token_count}"
+            );
         }
     }
 

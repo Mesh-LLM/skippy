@@ -156,10 +156,20 @@ pub(in crate::binary_transport) fn maybe_prefix_cache_control(
     if !kv.should_lookup() || token_ids.is_empty() {
         return result;
     }
+    let Ok(pos_start) = u64::try_from(message.pos_start) else {
+        result.stats.kv_lookup_misses += 1;
+        let mut attrs = binary_message_kv_attrs(config, kv, session_id, message, token_ids.len());
+        attrs.insert(
+            "skippy.kv.decision".to_string(),
+            json!("negative_token_start_rejected"),
+        );
+        telemetry.emit("stage.binary_kv_lookup_decision", attrs);
+        return result;
+    };
     let token_start = if message.kind == WireMessageKind::TryRestorePrefillDecode {
         0
     } else {
-        message.pos_start.max(0) as u64
+        pos_start
     };
     let base = binary_message_base(config, session_id, message);
     let identity = kv.prefill_identity(config, &base, token_start, token_ids);
@@ -371,7 +381,16 @@ pub(in crate::binary_transport) fn maybe_lookup_binary_prefill(
     {
         return result;
     }
-    let token_start = message.pos_start.max(0) as u64;
+    let Ok(token_start) = u64::try_from(message.pos_start) else {
+        result.stats.kv_lookup_misses += 1;
+        let mut attrs = binary_message_kv_attrs(config, kv, session_id, message, token_ids.len());
+        attrs.insert(
+            "skippy.kv.decision".to_string(),
+            json!("negative_token_start_rejected"),
+        );
+        telemetry.emit("stage.binary_kv_lookup_decision", attrs);
+        return result;
+    };
     let mut attrs = binary_message_kv_attrs(config, kv, session_id, message, token_ids.len());
     attrs.insert(
         "skippy.kv.lookup_candidates".to_string(),
@@ -609,7 +628,15 @@ pub(in crate::binary_transport) fn maybe_record_binary_prefill(
     {
         return result;
     }
-    let token_start = message.pos_start.max(0) as u64;
+    let Ok(token_start) = u64::try_from(message.pos_start) else {
+        let mut attrs = binary_message_kv_attrs(config, kv, session_id, message, token_ids.len());
+        attrs.insert(
+            "skippy.kv.decision".to_string(),
+            json!("negative_token_start_rejected"),
+        );
+        telemetry.emit("stage.binary_kv_record_decision", attrs);
+        return result;
+    };
     let base = binary_message_base(config, session_id, message);
     let identities = kv.record_identities(config, &base, token_start, token_ids);
     let mut attrs = binary_message_kv_attrs(config, kv, session_id, message, token_ids.len());

@@ -122,6 +122,12 @@ impl RuntimeState {
     /// knows.
     pub fn set_receipts(&mut self, receipts: Arc<crate::receipts::StageReceipts>) {
         self.receipts = Some(receipts);
+        self.receipts_enabled
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
+
+    pub(crate) fn receipts_enabled_flag(&self) -> Arc<std::sync::atomic::AtomicBool> {
+        Arc::clone(&self.receipts_enabled)
     }
 
     pub fn receipts(&self) -> Option<&Arc<crate::receipts::StageReceipts>> {

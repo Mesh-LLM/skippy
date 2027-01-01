@@ -203,6 +203,8 @@ fn handle_binary_connection_messages(
         else {
             return Ok(());
         };
+        crate::binary_transport::wire::validate_inbound_stage_message(&message)
+            .context("validate inbound stage wire message")?;
         let recv_end_unix_nanos = now_unix_nanos() as u64;
         let recv_read_ms = elapsed_ms(recv_started);
         let message_start_unix_nanos = now_unix_nanos() as u64;

@@ -155,21 +155,64 @@ impl KvStageIntegration {
         policy: RestorePolicy,
         control: &CacheRuntimeContext,
     ) -> InferenceResult<PreparedExactStateRestore> {
+        self.prepare_exact_state_restore_on_executor(
+            identities,
+            shared_durable_fallback,
+            policy,
+            control,
+            StagingExecutor::global(),
+        )
+    }
+
+    pub(super) fn prepare_exact_state_restore_on_executor(
+        self: &Arc<Self>,
+        identities: &[PrefillKvIdentity],
+        shared_durable_fallback: bool,
+        policy: RestorePolicy,
+        control: &CacheRuntimeContext,
+        executor: &StagingExecutor,
+    ) -> InferenceResult<PreparedExactStateRestore> {
         control.ensure_active()?;
         let started = Instant::now();
         let (mut prepared, probes) = self.plan_restore(identities, shared_durable_fallback, policy);
         if !probes.is_empty() {
             let kv = Arc::clone(self);
             let worker_control = control.clone();
+            let worker_executor = executor.clone();
             let (sender, result) = cache_reply_channel();
             let reader = crate::telemetry::trace_context::propagate(move || {
-                let result = kv.read_restore(prepared, probes, Some(&worker_control));
+                let result = kv.read_restore_on_executor(
+                    prepared,
+                    probes,
+                    Some(&worker_control),
+                    &worker_executor,
+                );
                 sender.send(result);
             });
-            match StagingExecutor::global().try_dispatch_reader(reader) {
+            match executor.try_dispatch_reader(reader) {
                 Ok(()) => {
-                    prepared = wait_for_cache_result(result, control, "checkpoint reader stopped")?;
-                    prepared.preparation_time = started.elapsed();
+                    let (mut read_prepared, pending_wait) =
+                        wait_for_cache_result(result, control, "checkpoint reader stopped")?;
+                    // Wait for a coalesced in-flight fill on the caller thread so waiting
+                    // siblings hold zero `StagingExecutor` worker threads or transfer slots.
+                    if let Some(pending_wait) = pending_wait
+                        && let Some(location) = read_prepared.locations[pending_wait.index].as_ref()
+                    {
+                        let identity = &read_prepared.identities[pending_wait.index];
+                        if let Some(mut staged) = self.wait_for_inflight_fill(
+                            pending_wait.waiter,
+                            identity,
+                            location,
+                            pending_wait.index,
+                            pending_wait.started,
+                            Some(control),
+                        ) {
+                            staged.lookup += read_prepared.lookup_time;
+                            read_prepared.ready = Some(staged);
+                        }
+                    }
+                    read_prepared.preparation_time = started.elapsed();
+                    prepared = read_prepared;
                 }
                 Err(StagingDispatchError::Busy) => {
                     prepared = self
@@ -207,8 +250,9 @@ impl KvStageIntegration {
         policy: RestorePolicy,
     ) -> PreparedExactStateRestore {
         let (prepared, probes) = self.plan_restore(identities, shared_durable_fallback, policy);
-        self.read_restore(prepared, probes, None)
+        self.read_restore_on_executor(prepared, probes, None, StagingExecutor::global())
             .expect("synchronous restore has no cancellation")
+            .0
     }
 
     fn plan_restore(
@@ -231,71 +275,69 @@ impl KvStageIntegration {
             return (prepared, probes);
         }
         let resident = self.longest_resident(identities);
-        for (index, identity) in identities.iter().enumerate() {
+        let mut max_ram = resident;
+        let mut token_counts = Vec::with_capacity(identities.len());
+        let mut has_full_radix_hit = false;
+        for identity in identities {
             let tokens = if shared_durable_fallback {
                 self.durable_exact_lookup_token_ids(&identity.token_ids)
             } else {
                 &identity.token_ids
             };
             let radix_tokens = self.radix_match(identity);
-            match policy {
-                RestorePolicy::SplitBoundary => {
-                    if radix_tokens > 0 {
-                        break;
-                    }
-                    let minimum = (resident as u64).saturating_add(1);
-                    if minimum <= tokens.len() as u64 {
-                        probes.push(DurableProbe {
-                            index,
-                            token_count: tokens.len(),
-                            minimum,
-                        });
-                    }
-                }
+            max_ram = max_ram.max(radix_tokens);
+            if !tokens.is_empty() && radix_tokens >= tokens.len() {
+                has_full_radix_hit = true;
+            }
+            token_counts.push(tokens.len());
+        }
+        if matches!(
+            policy,
+            RestorePolicy::SplitBoundary | RestorePolicy::SplitExactBoundary
+        ) && has_full_radix_hit
+        {
+            return (prepared, probes);
+        }
+        for (index, token_count) in token_counts.into_iter().enumerate() {
+            let minimum = match policy {
                 RestorePolicy::SplitExactBoundary => {
-                    if radix_tokens >= tokens.len() {
-                        break;
+                    if token_count == 0 || max_ram >= token_count {
+                        continue;
                     }
-                    let exact_len = tokens.len() as u64;
-                    if exact_len > 0 && (resident as u64) < exact_len {
-                        probes.push(DurableProbe {
-                            index,
-                            token_count: tokens.len(),
-                            minimum: exact_len,
-                        });
-                    }
+                    token_count as u64
                 }
+                RestorePolicy::SplitBoundary => (max_ram as u64).saturating_add(1),
                 RestorePolicy::LocalExtend { stride_tokens } => {
-                    let mut minimum = (resident as u64).saturating_add(1);
-                    let matched = radix_tokens.max(resident);
-                    if matched > 0 {
-                        minimum = minimum
-                            .max((matched as u64).saturating_add(stride_tokens.get() as u64));
-                    }
-                    if minimum <= tokens.len() as u64 {
-                        probes.push(DurableProbe {
-                            index,
-                            token_count: tokens.len(),
-                            minimum,
-                        });
-                    }
-                    if radix_tokens > 0 {
-                        break;
+                    if max_ram > 0 {
+                        (max_ram as u64).saturating_add(stride_tokens.get() as u64)
+                    } else {
+                        1
                     }
                 }
+            };
+            if minimum <= token_count as u64 {
+                probes.push(DurableProbe {
+                    index,
+                    token_count,
+                    minimum,
+                });
             }
         }
         (prepared, probes)
     }
 
-    fn read_restore(
+    fn read_restore_on_executor(
         &self,
         mut prepared: PreparedExactStateRestore,
         probes: Vec<DurableProbe>,
         control: Option<&CacheRuntimeContext>,
-    ) -> InferenceResult<PreparedExactStateRestore> {
+        executor: &StagingExecutor,
+    ) -> InferenceResult<(
+        PreparedExactStateRestore,
+        Option<staging::PendingInflightWait>,
+    )> {
         let Some(l3) = self.l3.as_ref() else {
-            return Ok(prepared);
+            return Ok((prepared, None));
         };
         let started = Instant::now();
         for probe in probes {
@@ -325,13 +367,18 @@ impl KvStageIntegration {
             prepared.locations[probe.index] = location;
         }
         prepared.lookup_time = started.elapsed();
+        let mut pending_wait = None;
         if prepared.locations.iter().any(Option::is_some) {
-            prepared.ready = self.stage_restore(&prepared, control);
+            match self.stage_restore_on_executor(&prepared, control, executor) {
+                staging::StageOutcome::Ready(ready) => prepared.ready = Some(*ready),
+                staging::StageOutcome::WaitInFlight(wait) => pending_wait = Some(wait),
+                staging::StageOutcome::None => {}
+            }
             if let Some(control) = control {
                 control.ensure_active()?;
             }
         }
-        Ok(prepared)
+        Ok((prepared, pending_wait))
     }
 
     #[must_use]
