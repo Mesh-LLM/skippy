@@ -118,6 +118,57 @@ pub struct HandoffSegmentRef {
     pub meta_json: Option<String>,
 }
 
+pub const UNCHAINED_MANIFEST_DIGEST_DOMAIN: &[u8] = b"skippy.l3.manifest.unchained.v1";
+
+/// Computes a metadata-bound manifest key for an unchained L3 manifest so
+/// identical wire bytes written under different model/state identities,
+/// payload kinds, token counts, KV descriptors, or codecs never clobber one
+/// another in `manifests/<key>.json`.
+pub fn unchained_manifest_digest(manifest: &HandoffManifest, wire_digest: &str) -> Result<String> {
+    let raw_wire = blake3::Hash::from_hex(wire_digest)
+        .with_context(|| format!("wire digest {wire_digest} is not BLAKE3 hex"))?;
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(UNCHAINED_MANIFEST_DIGEST_DOMAIN);
+    hasher.update(raw_wire.as_bytes());
+    let update_str = |h: &mut blake3::Hasher, s: &str| {
+        h.update(&(s.len() as u64).to_le_bytes());
+        h.update(s.as_bytes());
+    };
+    update_str(&mut hasher, &manifest.model_identity);
+    update_str(&mut hasher, &manifest.state_identity);
+    update_str(&mut hasher, &manifest.payload_kind);
+    hasher.update(&manifest.total_bytes.to_le_bytes());
+    hasher.update(&manifest.kv_bytes.to_le_bytes());
+    hasher.update(&manifest.kv_decoded_bytes.to_le_bytes());
+    hasher.update(&manifest.recurrent_bytes.to_le_bytes());
+    hasher.update(&manifest.token_count.to_le_bytes());
+    hasher.update(&manifest.continuation_token.to_le_bytes());
+    match &manifest.kv_desc_json {
+        Some(desc) => {
+            hasher.update(&[1]);
+            update_str(&mut hasher, desc);
+        }
+        None => {
+            hasher.update(&[0]);
+        }
+    }
+    match &manifest.codec {
+        Some(codec) => {
+            hasher.update(&[1]);
+            update_str(&mut hasher, &codec.name);
+            hasher.update(&codec.version.to_le_bytes());
+        }
+        None => {
+            hasher.update(&[0]);
+        }
+    }
+    hasher.update(&(manifest.expected_tokens.len() as u64).to_le_bytes());
+    for &tok in &manifest.expected_tokens {
+        hasher.update(&tok.to_le_bytes());
+    }
+    Ok(hasher.finalize().to_hex().to_string())
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HandoffManifest {
     pub version: u32,
@@ -136,8 +187,13 @@ pub struct HandoffManifest {
     #[serde(default)]
     pub codec: Option<PayloadCodec>,
     pub total_bytes: u64,
-    /// BLAKE3 of the assembled payload; also the manifest's key.
+    /// Manifest key (metadata-bound for unchained manifests carrying
+    /// `wire_digest`, chain-bound for chained v5 manifests, or raw wire
+    /// BLAKE3 for legacy v4 manifests).
     pub payload_digest: String,
+    /// Raw whole-payload BLAKE3 digest for metadata-keyed unchained manifests.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wire_digest: Option<String>,
     pub segments: Vec<HandoffSegmentRef>,
     /// Inheritance record of a record written as a delta of a durable
     /// ancestor. `segments` always lists every segment of the assembled
@@ -187,6 +243,7 @@ impl HandoffManifest {
             codec: Some(PayloadCodec::raw()),
             total_bytes: 0,
             payload_digest: String::new(),
+            wire_digest: None,
             segments: Vec::new(),
             chain: None,
             kv_bytes: 0,
@@ -588,7 +645,7 @@ pub struct HandoffSegmentStore {
     /// Exclusive process-level ownership of this cache root. The manager
     /// shares one store between all stages in the node; a second process must
     /// not build an independent reservation/pin universe over the same files.
-    _root_lock: fs::File,
+    root_lock: Mutex<fs::File>,
     /// Makes the admission check and reservation increment one transaction.
     /// Without this, two stages can both observe the same free budget before
     /// either publishes its reservation.
@@ -777,7 +834,7 @@ impl HandoffSegmentStore {
         Ok(Some(Self {
             root,
             limits: RwLock::new(limits),
-            _root_lock: root_lock,
+            root_lock: Mutex::new(root_lock),
             admission: Mutex::new(()),
             reserved_inflight: AtomicU64::new(0),
             // Left invalid so the first read pays for one authoritative scan
@@ -801,6 +858,26 @@ impl HandoffSegmentStore {
 
     pub fn root(&self) -> &Path {
         &self.root
+    }
+
+    fn ensure_root_present(&self) -> Result<()> {
+        fsinfo::refuse_symlink(&self.root)?;
+        let lock_path = self.root.join(ROOT_LOCK_FILE);
+        if self.root.exists() && lock_path.exists() {
+            return Ok(());
+        }
+        let mut guard = self
+            .root_lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !self.root.exists() {
+            fsinfo::create_dir_all_without_links(&self.root)?;
+            fsinfo::restrict_to_owner(&self.root, 0o700)?;
+        }
+        if !lock_path.exists() {
+            *guard = acquire_root_lock(&self.root)?;
+        }
+        Ok(())
     }
 
     pub fn limits(&self) -> StoreLimits {
@@ -856,8 +933,10 @@ impl HandoffSegmentStore {
         }
 
         for key in self.list_manifests()? {
-            if self.validate_committed_manifest(&key).is_err() {
-                self.quarantine(&self.manifest_path(&key))?;
+            if self.validate_committed_manifest(&key).is_err()
+                && let Ok(path) = self.validated_manifest_path(&key)
+            {
+                self.quarantine(&path)?;
                 report.quarantined_manifests += 1;
             }
         }
@@ -901,12 +980,29 @@ impl HandoffSegmentStore {
         let root = self.root.join(PREFIX_INDEX_DIR);
         let mut removed = 0u64;
         for path in files_recursive(&root)? {
-            let digest = match fs::read_to_string(&path) {
+            let digest = match fsinfo::read_to_string_nofollow(&path) {
                 Ok(value) => value,
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(error) if error.kind() == std::io::ErrorKind::InvalidData => {
+                    match fs::remove_file(&path) {
+                        Ok(()) => removed += 1,
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                        Err(e) => return Err(e.into()),
+                    }
+                    continue;
+                }
                 Err(error) => return Err(error.into()),
             };
-            if digest.is_empty() || !self.manifest_path(&digest).is_file() {
+            let manifest_exists = !digest.is_empty()
+                && self
+                    .validated_manifest_path(&digest)
+                    .ok()
+                    .is_some_and(|manifest_path| {
+                        fs::symlink_metadata(&manifest_path).is_ok_and(|metadata| {
+                            !metadata.file_type().is_symlink() && metadata.is_file()
+                        })
+                    });
+            if !manifest_exists {
                 match fs::remove_file(&path) {
                     Ok(()) => removed += 1,
                     Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -921,15 +1017,26 @@ impl HandoffSegmentStore {
         self.root.join(SEGMENT_DIR).join(format!("{digest}.seg"))
     }
 
+    fn validated_segment_path(&self, digest: &str) -> Result<PathBuf> {
+        validate_store_key("segment digest", digest)?;
+        Ok(self.segment_path(digest))
+    }
+
     fn validate_segment_ref(
         &self,
         segment: &HandoffSegmentRef,
         location: Option<&packed::PackedSegmentLocation>,
     ) -> Result<()> {
+        validate_store_key("segment digest", &segment.digest)?;
         if let Some(location) = location {
             return self.packed.validate(location, segment.bytes);
         }
-        let metadata = fs::metadata(self.segment_path(&segment.digest))?;
+        let path = self.validated_segment_path(&segment.digest)?;
+        fsinfo::refuse_symlinked_descendant(&self.root, &path)?;
+        let metadata = fs::symlink_metadata(&path)?;
+        if metadata.file_type().is_symlink() || !metadata.is_file() {
+            bail!("segment {} is not a regular file", segment.digest);
+        }
         if metadata.len() != segment.bytes {
             bail!("segment {} is truncated", segment.digest);
         }
@@ -942,9 +1049,12 @@ impl HandoffSegmentStore {
             let Ok(manifest) = self.load_manifest(&key) else {
                 continue;
             };
-            let locations = self
+            let Ok(locations) = self
                 .packed
-                .load_manifest_index(&key, manifest.segments.len())?;
+                .load_manifest_index(&key, manifest.segments.len())
+            else {
+                continue;
+            };
             entries.extend(manifest.segments.into_iter().zip(locations).filter_map(
                 |(segment, location)| location.map(|location| (segment.digest, location)),
             ));
@@ -959,6 +1069,12 @@ impl HandoffSegmentStore {
             .join(format!("{payload_digest}.json"))
     }
 
+    fn validated_manifest_path(&self, payload_digest: &str) -> Result<PathBuf> {
+        validate_store_key("manifest key", payload_digest)?;
+        Ok(self.manifest_path(payload_digest))
+    }
+
+    #[cfg(test)]
     fn namespace_dir(&self, namespace_key: &str) -> PathBuf {
         let key = namespace_key
             .strip_prefix("blake3:")
@@ -966,12 +1082,27 @@ impl HandoffSegmentStore {
         self.root.join(PREFIX_INDEX_DIR).join(key)
     }
 
-    fn prefix_entry_path(&self, namespace_key: &str, token_len: u64, prefix_key: &str) -> PathBuf {
+    fn validated_namespace_dir(&self, namespace_key: &str) -> Result<PathBuf> {
+        let key = namespace_key
+            .strip_prefix("blake3:")
+            .unwrap_or(namespace_key);
+        validate_store_key("namespace key", key)?;
+        Ok(self.root.join(PREFIX_INDEX_DIR).join(key))
+    }
+
+    fn validated_prefix_entry_path(
+        &self,
+        namespace_key: &str,
+        token_len: u64,
+        prefix_key: &str,
+    ) -> Result<PathBuf> {
         // Zero-padded length keeps directory listings sorted and lets the
         // lookup filter by length without parsing every name.
         let key = prefix_key.strip_prefix("blake3:").unwrap_or(prefix_key);
-        self.namespace_dir(namespace_key)
-            .join(format!("{token_len:012}-{key}.key"))
+        validate_store_key("prefix key", key)?;
+        Ok(self
+            .validated_namespace_dir(namespace_key)?
+            .join(format!("{token_len:012}-{key}.key")))
     }
 
     /// Bind a (namespace, token-length, prefix-hash) coordinate to a
@@ -986,18 +1117,20 @@ impl HandoffSegmentStore {
         prefix_key: &str,
         payload_digest: &str,
     ) -> Result<()> {
-        let path = self.prefix_entry_path(namespace_key, token_len, prefix_key);
+        validate_store_key("payload digest", payload_digest)?;
+        let path = self.validated_prefix_entry_path(namespace_key, token_len, prefix_key)?;
+        self.ensure_root_present()?;
+        fsinfo::refuse_symlinked_descendant(&self.root, &path)?;
         let bytes = payload_digest.as_bytes();
-        let replaced_bytes =
-            fs::metadata(&path)
-                .map(|metadata| metadata.len())
-                .or_else(|error| {
-                    if error.kind() == std::io::ErrorKind::NotFound {
-                        Ok(0)
-                    } else {
-                        Err(error)
-                    }
-                })?;
+        let replaced_bytes = fs::symlink_metadata(&path)
+            .map(|metadata| metadata.len())
+            .or_else(|error| {
+                if error.kind() == std::io::ErrorKind::NotFound {
+                    Ok(0)
+                } else {
+                    Err(error)
+                }
+            })?;
         let growth_bytes = (bytes.len() as u64).saturating_sub(replaced_bytes);
         // A prefix link belongs to no model's records: it is counted by the
         // node-wide budget alone.
@@ -1006,12 +1139,11 @@ impl HandoffSegmentStore {
             Err(refusal) => bail!("cannot store prefix link: {}", refusal.reason()),
         };
         let parent = path.parent().context("prefix entry has no parent")?;
-        fsinfo::create_dir_all_without_links(parent)?;
-        fsinfo::restrict_to_owner(parent, 0o700)?;
+        fsinfo::ensure_dir_under_root(&self.root, parent)?;
         // Replacement can shrink or grow the entry, so rescan rather than
         // trying to update the cached total from a racy pre-write stat.
         self.invalidate_usage();
-        write_atomically(&path, bytes)?;
+        write_atomically_under(&self.root, &path, bytes)?;
         fsinfo::restrict_to_owner(&path, 0o600)?;
         drop(reservation);
         self.enforce_budget()?;
@@ -1020,7 +1152,8 @@ impl HandoffSegmentStore {
 
     /// Recorded token lengths for a namespace, longest first, deduplicated.
     pub fn recorded_prefix_lengths(&self, namespace_key: &str) -> Result<Vec<u64>> {
-        let dir = self.namespace_dir(namespace_key);
+        let dir = self.validated_namespace_dir(namespace_key)?;
+        fsinfo::refuse_symlinked_descendant(&self.root, &dir)?;
         let entries = match fs::read_dir(&dir) {
             Ok(entries) => entries,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -1053,15 +1186,23 @@ impl HandoffSegmentStore {
         token_len: u64,
         prefix_key: &str,
     ) -> Result<Option<HandoffManifest>> {
-        let path = self.prefix_entry_path(namespace_key, token_len, prefix_key);
-        let bytes = match fs::read(&path) {
+        let path = self.validated_prefix_entry_path(namespace_key, token_len, prefix_key)?;
+        fsinfo::refuse_symlinked_descendant(&self.root, &path)?;
+        let bytes = match fsinfo::read_file_nofollow(&path) {
             Ok(bytes) => bytes,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(error.into()),
         };
         let payload_digest = String::from_utf8(bytes).context("malformed prefix link")?;
-        let manifest_path = self.manifest_path(&payload_digest);
-        match fs::read(&manifest_path) {
+        let Ok(manifest_path) = self.validated_manifest_path(&payload_digest) else {
+            // A tampered .key targeting an invalid or traversal path must be
+            // pruned without touching or quarantining anything outside root.
+            let _ = fs::remove_file(&path);
+            self.invalidate_usage();
+            return Ok(None);
+        };
+        fsinfo::refuse_symlinked_descendant(&self.root, &manifest_path)?;
+        match fsinfo::read_file_nofollow(&manifest_path) {
             Ok(bytes) => {
                 let manifest = match decode_manifest(&payload_digest, &bytes) {
                     Ok(manifest) => manifest,
@@ -1112,8 +1253,20 @@ impl HandoffSegmentStore {
         // closes the rename-to-hold window where a concurrent clear could see
         // an unreferenced segment and remove it before its manifest commits.
         let hold = self.hold_segment(&digest);
-        let path = self.segment_path(&digest);
-        if path.exists() {
+        self.ensure_root_present()?;
+        let path = self.validated_segment_path(&digest)?;
+        fsinfo::refuse_symlinked_descendant(&self.root, &path)?;
+        let existing_matches = match fs::symlink_metadata(&path) {
+            Ok(metadata) => {
+                if metadata.file_type().is_symlink() || !metadata.is_file() {
+                    bail!("segment {} is not a regular file", digest);
+                }
+                metadata.len() == bytes.len() as u64
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+            Err(error) => return Err(error.into()),
+        };
+        if existing_matches {
             return Ok(Ok(StoredSegment {
                 digest,
                 put: SegmentPut {
@@ -1129,8 +1282,8 @@ impl HandoffSegmentStore {
             Ok(reservation) => reservation,
             Err(refusal) => return Ok(Err(refusal)),
         };
-        if let Err(error) =
-            write_atomically(&path, bytes).and_then(|()| fsinfo::restrict_to_owner(&path, 0o600))
+        if let Err(error) = write_atomically_under(&self.root, &path, bytes)
+            .and_then(|()| fsinfo::restrict_to_owner(&path, 0o600))
         {
             // A failed cleanup or a permissions failure may leave physical
             // bytes behind. Force the next admission to reconcile with disk.
@@ -1183,6 +1336,7 @@ impl HandoffSegmentStore {
         segments: &[&[u8]],
         model: Option<&str>,
     ) -> Result<Result<(Vec<StoredSegment<'store>>, ModelCharge<'store>), WriteRefusal>> {
+        self.ensure_root_present()?;
         let digests = segments
             .iter()
             .map(|bytes| segment_digest(bytes))
@@ -1236,11 +1390,17 @@ impl HandoffSegmentStore {
     }
 
     pub fn has_segment(&self, digest: &str) -> bool {
-        self.segment_path(digest).exists() || self.packed.location(digest).is_some()
+        let Ok(path) = self.validated_segment_path(digest) else {
+            return false;
+        };
+        fs::symlink_metadata(&path)
+            .is_ok_and(|metadata| !metadata.file_type().is_symlink() && metadata.is_file())
+            || self.packed.location(digest).is_some()
     }
 
     /// Read one segment, verifying its content digest.
     pub fn read_segment(&self, digest: &str) -> Result<Vec<u8>> {
+        let path = self.validated_segment_path(digest)?;
         if let Some(location) = self.packed.location(digest) {
             let requests = [PackedReadRequest {
                 digest,
@@ -1249,18 +1409,33 @@ impl HandoffSegmentStore {
                 output_offset: 0,
             }];
             let len = usize::try_from(location.bytes).context("segment exceeds usize")?;
-            let mut bytes = Vec::with_capacity(len);
+            let mut bytes = Vec::new();
+            bytes.try_reserve_exact(len).with_context(|| {
+                format!("segment {digest} exceeds memory capacity ({len} bytes)")
+            })?;
             return match self.packed.append_many(&requests, &mut bytes, None) {
                 Ok(()) => Ok(bytes),
                 Err(failure) => {
-                    let path = self.packed.pack_path(&failure.pack_digest);
-                    let _ = self.quarantine(&path);
+                    if failure.error.is::<L3RestoreInvalidation>() {
+                        let pack_path = self.packed.pack_path(&failure.pack_digest);
+                        let _ = self.quarantine(&pack_path);
+                    }
                     Err(failure.error)
                 }
             };
         }
-        let path = self.segment_path(digest);
-        let bytes = fs::read(&path).with_context(|| format!("failed to read segment {digest}"))?;
+        fsinfo::refuse_symlinked_descendant(&self.root, &path)?;
+        let bytes = match fsinfo::read_file_nofollow(&path) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Err(L3RestoreInvalidation::corrupt(anyhow::anyhow!(
+                    "missing segment {digest}: {error}"
+                )));
+            }
+            Err(error) => {
+                return Err(error).with_context(|| format!("failed to read segment {digest}"));
+            }
+        };
         if segment_digest(&bytes) != digest {
             self.quarantine(&path)?;
             return Err(L3RestoreInvalidation::corrupt(anyhow::anyhow!(
@@ -1278,17 +1453,12 @@ impl HandoffSegmentStore {
     /// keeps the bytes under `quarantine/` for inspection while taking them
     /// out of every lookup path.
     fn quarantine(&self, path: &Path) -> Result<()> {
+        fsinfo::refuse_symlinked_descendant(&self.root, path)?;
         // Files are about to be removed or rewritten in bulk.
         self.invalidate_usage();
         self.invalidate_model_usage();
         let directory = self.root.join(QUARANTINE_DIR);
-        fs::create_dir_all(&directory).with_context(|| {
-            format!(
-                "failed to create quarantine dir under {}",
-                self.root.display()
-            )
-        })?;
-        fsinfo::restrict_to_owner(&directory, 0o700)?;
+        fsinfo::ensure_dir_under_root(&self.root, &directory)?;
         let name = path
             .file_name()
             .context("quarantined path has no file name")?;
@@ -1297,8 +1467,13 @@ impl HandoffSegmentStore {
             Ok(()) => Ok(()),
             // Losing the evidence beats serving corrupt state, so a failed
             // move falls back to removal.
-            Err(_) => fs::remove_file(path)
-                .with_context(|| format!("failed to quarantine {}", path.display())),
+            Err(_) => match fs::remove_file(path) {
+                Ok(()) => Ok(()),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                Err(error) => {
+                    Err(error).with_context(|| format!("failed to quarantine {}", path.display()))
+                }
+            },
         }
     }
 
@@ -1384,9 +1559,8 @@ impl HandoffSegmentStore {
         let _admission = self.lock_admission();
         // The manifest and its prefix index are new files on disk.
         self.invalidate_usage();
-        if manifest.payload_digest.is_empty() {
-            bail!("manifest has no payload digest");
-        }
+        validate_store_key("manifest payload digest", &manifest.payload_digest)?;
+        self.ensure_root_present()?;
         validate_manifest_compatibility(manifest)?;
         // A chained record inherits segments from its parent. The parent is
         // pinned before it is read and stays pinned until this manifest lands,
@@ -1396,7 +1570,9 @@ impl HandoffSegmentStore {
         // would leave a window in which eviction removes it before the pin.
         let chained_parent = match manifest.chain.as_ref() {
             Some(chain) => {
-                let parent_stored = self.manifest_path(&chain.parent_payload_digest).exists();
+                let parent_path = self.validated_manifest_path(&chain.parent_payload_digest)?;
+                let parent_stored = fs::symlink_metadata(&parent_path)
+                    .is_ok_and(|metadata| !metadata.file_type().is_symlink() && metadata.is_file());
                 if require_parent || parent_stored {
                     let pin = self.pin(&chain.parent_payload_digest);
                     Some((load_chain_parent(self, manifest)?, pin))
@@ -1475,8 +1651,9 @@ impl HandoffSegmentStore {
         // while it lands: eviction triggered by its own admission check must
         // not remove the entry being committed.
         let _pin = self.pin(&manifest.payload_digest);
-        let manifest_path = self.manifest_path(&manifest.payload_digest);
-        let replaced_bytes = fs::metadata(&manifest_path)
+        let manifest_path = self.validated_manifest_path(&manifest.payload_digest)?;
+        fsinfo::refuse_symlinked_descendant(&self.root, &manifest_path)?;
+        let replaced_bytes = fs::symlink_metadata(&manifest_path)
             .map(|metadata| metadata.len())
             .or_else(|error| {
                 if error.kind() == std::io::ErrorKind::NotFound {
@@ -1487,7 +1664,7 @@ impl HandoffSegmentStore {
             })?;
         let growth_bytes = (serialized.len() as u64).saturating_sub(replaced_bytes);
         let packed_index_path = self.packed.index_path(&manifest.payload_digest);
-        let replaced_index_bytes = fs::metadata(&packed_index_path)
+        let replaced_index_bytes = fs::symlink_metadata(&packed_index_path)
             .map(|metadata| metadata.len())
             .unwrap_or(0);
         let index_bytes = packed_index.as_ref().map_or(0, |bytes| bytes.len() as u64);
@@ -1515,7 +1692,7 @@ impl HandoffSegmentStore {
             self.packed
                 .remove_manifest_index(&manifest.payload_digest)?;
         }
-        write_atomically(&manifest_path, &serialized)?;
+        write_atomically_under(&self.root, &manifest_path, &serialized)?;
         fsinfo::restrict_to_owner(&manifest_path, 0o600)?;
         drop(reservation);
         // The manifest and its index are now the model's own bytes, and the
@@ -1549,19 +1726,30 @@ impl HandoffSegmentStore {
     /// failing a restore because recency could not be recorded would trade a
     /// working cache for a bookkeeping detail.
     pub fn touch_manifest(&self, payload_digest: &str) {
-        let _ = fsinfo::touch(&self.manifest_path(payload_digest));
+        if let Ok(path) = self.validated_manifest_path(payload_digest)
+            && fsinfo::refuse_symlinked_descendant(&self.root, &path).is_ok()
+        {
+            let _ = fsinfo::touch(&path);
+        }
     }
 
     pub fn load_manifest(&self, payload_digest: &str) -> Result<HandoffManifest> {
-        let bytes = fs::read(self.manifest_path(payload_digest))
+        let path = self.validated_manifest_path(payload_digest)?;
+        fsinfo::refuse_symlinked_descendant(&self.root, &path)?;
+        let bytes = fsinfo::read_file_nofollow(&path)
             .with_context(|| format!("failed to read manifest {payload_digest}"))?;
         decode_manifest(payload_digest, &bytes)
     }
 
     /// Manifest keys, newest first by modification time.
     pub fn list_manifests(&self) -> Result<Vec<String>> {
-        let mut entries = Vec::new();
-        for entry in fs::read_dir(self.root.join(MANIFEST_DIR))? {
+        let entries = match fs::read_dir(self.root.join(MANIFEST_DIR)) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) => return Err(error.into()),
+        };
+        let mut manifests = Vec::new();
+        for entry in entries {
             let entry = entry?;
             let path = entry.path();
             if path.extension().is_none_or(|extension| extension != "json") {
@@ -1573,11 +1761,15 @@ impl HandoffSegmentStore {
             else {
                 continue;
             };
-            let modified = entry.metadata()?.modified()?;
-            entries.push((modified, stem));
+            let modified = match entry.metadata().and_then(|metadata| metadata.modified()) {
+                Ok(modified) => modified,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(error) => return Err(error.into()),
+            };
+            manifests.push((modified, stem));
         }
-        entries.sort_by_key(|entry| std::cmp::Reverse(entry.0));
-        Ok(entries.into_iter().map(|(_, stem)| stem).collect())
+        manifests.sort_by_key(|entry| std::cmp::Reverse(entry.0));
+        Ok(manifests.into_iter().map(|(_, stem)| stem).collect())
     }
 
     /// Assemble the full payload for a manifest, verifying every segment
@@ -1586,17 +1778,10 @@ impl HandoffSegmentStore {
     /// segments without reading the parent.
     pub fn assemble(&self, manifest: &HandoffManifest) -> Result<Vec<u8>> {
         validate_manifest_compatibility(manifest)?;
-        let total = usize::try_from(manifest.total_bytes).context("payload exceeds usize")?;
-        let mut payload = Vec::with_capacity(total);
-        // A chained record is keyed by the digest of its chain, not by the
-        // BLAKE3 of the assembled bytes, so only an unchained record is
-        // hashed whole.
-        let mut payload_hasher = manifest.chain.is_none().then(blake3::Hasher::new);
-        let locations = self
-            .packed
-            .load_manifest_index(&manifest.payload_digest, manifest.segments.len())?;
+        validate_store_key("manifest payload digest", &manifest.payload_digest)?;
         let mut expected_offset = 0u64;
         for segment in &manifest.segments {
+            validate_store_key("segment digest", &segment.digest)?;
             if segment.offset != expected_offset {
                 return Err(L3RestoreInvalidation::corrupt(anyhow::anyhow!(
                     "segment {} offset {} does not match assembled length {expected_offset}",
@@ -1615,6 +1800,30 @@ impl HandoffSegmentStore {
                 manifest.total_bytes
             )));
         }
+        let limits = self.limits();
+        if limits.budget_bytes > 0 && manifest.total_bytes > limits.budget_bytes {
+            return Err(L3RestoreInvalidation::corrupt(anyhow::anyhow!(
+                "manifest payload size {} exceeds store budget {}",
+                manifest.total_bytes,
+                limits.budget_bytes
+            )));
+        }
+        let total = usize::try_from(manifest.total_bytes)
+            .context("payload exceeds usize")
+            .map_err(L3RestoreInvalidation::corrupt)?;
+        let mut payload = Vec::new();
+        payload.try_reserve_exact(total).map_err(|error| {
+            L3RestoreInvalidation::corrupt(anyhow::anyhow!(
+                "cannot reserve {total} bytes for manifest payload: {error}"
+            ))
+        })?;
+        // A chained record is keyed by the digest of its chain, not by the
+        // BLAKE3 of the assembled bytes, so only an unchained record is
+        // hashed whole.
+        let mut payload_hasher = manifest.chain.is_none().then(blake3::Hasher::new);
+        let locations = self
+            .packed
+            .load_manifest_index(&manifest.payload_digest, manifest.segments.len())?;
         let mut packed_requests = Vec::new();
         for (segment, location) in manifest.segments.iter().zip(&locations) {
             if let Some(location) = location.as_ref() {
@@ -1643,10 +1852,29 @@ impl HandoffSegmentStore {
         }
         match payload_hasher {
             Some(hasher) => {
-                if hasher.finalize().to_hex().as_str() != manifest.payload_digest {
-                    return Err(L3RestoreInvalidation::corrupt(anyhow::anyhow!(
-                        "assembled payload failed manifest digest verification"
-                    )));
+                let actual_wire = hasher.finalize().to_hex().to_string();
+                match manifest.wire_digest.as_deref() {
+                    Some(expected_wire) => {
+                        if actual_wire != expected_wire {
+                            return Err(L3RestoreInvalidation::corrupt(anyhow::anyhow!(
+                                "assembled payload failed wire digest verification"
+                            )));
+                        }
+                        let expected_key = unchained_manifest_digest(manifest, expected_wire)
+                            .map_err(L3RestoreInvalidation::corrupt)?;
+                        if expected_key != manifest.payload_digest {
+                            return Err(L3RestoreInvalidation::corrupt(anyhow::anyhow!(
+                                "manifest metadata failed manifest key verification"
+                            )));
+                        }
+                    }
+                    None => {
+                        if actual_wire != manifest.payload_digest {
+                            return Err(L3RestoreInvalidation::corrupt(anyhow::anyhow!(
+                                "assembled payload failed manifest digest verification"
+                            )));
+                        }
+                    }
                 }
             }
             None => manifest
@@ -1665,8 +1893,10 @@ impl HandoffSegmentStore {
         match self.packed.append_many(requests, payload, payload_hasher) {
             Ok(()) => Ok(()),
             Err(failure) => {
-                let path = self.packed.pack_path(&failure.pack_digest);
-                let _ = self.quarantine(&path);
+                if failure.error.is::<L3RestoreInvalidation>() {
+                    let path = self.packed.pack_path(&failure.pack_digest);
+                    let _ = self.quarantine(&path);
+                }
                 Err(failure.error)
             }
         }
@@ -1857,8 +2087,8 @@ impl HandoffSegmentStore {
         if pins.get(key).is_some_and(|count| *count > 0) {
             return Ok(None);
         }
-        let path = self.manifest_path(key);
-        let manifest_bytes = fs::metadata(&path)
+        let path = self.validated_manifest_path(key)?;
+        let manifest_bytes = fs::symlink_metadata(&path)
             .map(|metadata| metadata.len())
             .unwrap_or(0);
         self.invalidate_usage();
@@ -1880,6 +2110,7 @@ impl HandoffSegmentStore {
     /// acquiring the admission lock or scanning the store for unreferenced
     /// segments. Dangling links and segments are reclaimed on normal GC.
     pub(crate) fn unlink_manifest_if_unpinned(&self, key: &str) -> Result<bool> {
+        let _admission = self.lock_admission();
         let removed = self
             .remove_manifest_if_unpinned(key, "failed to invalidate corrupt manifest", true)?
             .is_some();
@@ -2023,9 +2254,15 @@ impl HandoffSegmentStore {
         let mut children: std::collections::HashMap<String, Vec<String>> =
             std::collections::HashMap::new();
         for key in &keys {
-            let manifest = self.load_manifest(key).with_context(|| {
-                format!("failed to build eviction reference map from manifest {key}")
-            })?;
+            let manifest = match self.load_manifest(key) {
+                Ok(manifest) => manifest,
+                Err(error) if is_not_found(&error) => continue,
+                Err(error) => {
+                    return Err(error).with_context(|| {
+                        format!("failed to build eviction reference map from manifest {key}")
+                    });
+                }
+            };
             if let Some(chain) = &manifest.chain {
                 children
                     .entry(chain.parent_payload_digest.clone())
@@ -2034,7 +2271,8 @@ impl HandoffSegmentStore {
             }
             let locations = self
                 .packed
-                .load_manifest_index(key, manifest.segments.len())?;
+                .load_manifest_index(key, manifest.segments.len())
+                .unwrap_or_else(|_| vec![None; manifest.segments.len()]);
             for (segment, location) in manifest.segments.iter().zip(&locations) {
                 let (object, bytes) = location.as_ref().map_or_else(
                     || (segment.digest.clone(), segment.bytes),
@@ -2129,7 +2367,10 @@ impl HandoffSegmentStore {
             evicted_any = true;
         }
         if !evicted_any {
-            return Ok(0);
+            self.remove_dangling_prefix_links()?;
+            self.collect_unreferenced_segments()?;
+            let usage_after = self.managed_usage_bytes()?;
+            return Ok(usage_before.saturating_sub(usage_after));
         }
         self.remove_dangling_prefix_links()?;
         self.collect_unreferenced_segments()?;
@@ -2175,9 +2416,15 @@ impl HandoffSegmentStore {
                 continue;
             }
             if let Some(model_identity) = model_identity {
-                let manifest = self.load_manifest(&key).with_context(|| {
-                    format!("failed to inspect manifest {key} while clearing model state")
-                })?;
+                let manifest = match self.load_manifest(&key) {
+                    Ok(manifest) => manifest,
+                    Err(error) if is_not_found(&error) => continue,
+                    Err(error) => {
+                        return Err(error).with_context(|| {
+                            format!("failed to inspect manifest {key} while clearing model state")
+                        });
+                    }
+                };
                 if manifest.model_identity != model_identity {
                     continue;
                 }
@@ -2207,11 +2454,19 @@ impl HandoffSegmentStore {
         // Files are about to be removed or rewritten in bulk.
         self.invalidate_usage();
         let mut referenced = std::collections::HashSet::new();
+        let mut live_manifests = std::collections::HashSet::new();
         let manifest_keys = self.list_manifests()?;
-        for key in &manifest_keys {
-            let manifest = self
-                .load_manifest(key)
-                .with_context(|| format!("failed to build GC reference map from manifest {key}"))?;
+        for key in manifest_keys {
+            let manifest = match self.load_manifest(&key) {
+                Ok(manifest) => manifest,
+                Err(error) if is_not_found(&error) => continue,
+                Err(error) => {
+                    return Err(error).with_context(|| {
+                        format!("failed to build GC reference map from manifest {key}")
+                    });
+                }
+            };
+            live_manifests.insert(key);
             for segment in manifest.segments {
                 referenced.insert(segment.digest);
             }
@@ -2224,28 +2479,41 @@ impl HandoffSegmentStore {
             .keys()
             .cloned()
             .collect::<std::collections::HashSet<_>>();
-        for entry in fs::read_dir(self.root.join(SEGMENT_DIR))? {
-            let entry = entry?;
-            let path = entry.path();
-            if path.extension().is_none_or(|extension| extension != "seg") {
-                continue;
+        match fs::read_dir(self.root.join(SEGMENT_DIR)) {
+            Ok(entries) => {
+                for entry in entries {
+                    let entry = entry?;
+                    let path = entry.path();
+                    if path.extension().is_none_or(|extension| extension != "seg") {
+                        continue;
+                    }
+                    let Some(stem) = path
+                        .file_stem()
+                        .map(|stem| stem.to_string_lossy().into_owned())
+                    else {
+                        continue;
+                    };
+                    if !referenced.contains(&stem) && !held.contains(&stem) {
+                        let len = match entry.metadata() {
+                            Ok(metadata) => metadata.len(),
+                            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                            Err(error) => return Err(error.into()),
+                        };
+                        match fs::remove_file(&path) {
+                            Ok(()) => freed = freed.saturating_add(len),
+                            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                            Err(error) => {
+                                return Err(error)
+                                    .with_context(|| format!("failed to collect segment {stem}"));
+                            }
+                        }
+                    }
+                }
             }
-            let Some(stem) = path
-                .file_stem()
-                .map(|stem| stem.to_string_lossy().into_owned())
-            else {
-                continue;
-            };
-            if !referenced.contains(&stem) && !held.contains(&stem) {
-                freed = freed.saturating_add(entry.metadata()?.len());
-                fs::remove_file(&path)
-                    .with_context(|| format!("failed to collect segment {stem}"))?;
-            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
         }
-        let manifests = manifest_keys
-            .into_iter()
-            .collect::<std::collections::HashSet<_>>();
-        freed = freed.saturating_add(self.packed.remove_orphan_indexes(&manifests)?);
+        freed = freed.saturating_add(self.packed.remove_orphan_indexes(&live_manifests)?);
         freed = freed.saturating_add(self.packed.remove_orphan_packs(&referenced, || {
             self.inflight_segments
                 .lock()
@@ -2594,6 +2862,28 @@ fn decode_manifest(payload_digest: &str, bytes: &[u8]) -> Result<HandoffManifest
     Ok(manifest)
 }
 
+fn is_not_found(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| {
+        cause
+            .downcast_ref::<std::io::Error>()
+            .is_some_and(|io| io.kind() == std::io::ErrorKind::NotFound)
+    })
+}
+
+pub(super) fn validate_store_key<'a>(label: &str, value: &'a str) -> Result<&'a str> {
+    if value.is_empty()
+        || value.len() > 255
+        || value == "."
+        || value == ".."
+        || !value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+    {
+        bail!("invalid {label}: {value:?}");
+    }
+    Ok(value)
+}
+
 fn files_recursive(directory: &Path) -> Result<Vec<PathBuf>> {
     let entries = match fs::read_dir(directory) {
         Ok(entries) => entries,
@@ -2603,7 +2893,11 @@ fn files_recursive(directory: &Path) -> Result<Vec<PathBuf>> {
     let mut files = Vec::new();
     for entry in entries {
         let entry = entry?;
-        let file_type = entry.file_type()?;
+        let file_type = match entry.file_type() {
+            Ok(file_type) => file_type,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error.into()),
+        };
         if file_type.is_file() {
             files.push(entry.path());
         } else if file_type.is_dir() {
@@ -2648,8 +2942,18 @@ fn directory_bytes(directory: &Path) -> Result<u64> {
     let mut total = 0u64;
     for entry in entries {
         let entry = entry?;
-        if entry.file_type()?.is_file() {
-            total = total.saturating_add(entry.metadata()?.len());
+        let file_type = match entry.file_type() {
+            Ok(file_type) => file_type,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error.into()),
+        };
+        if file_type.is_file() {
+            let len = match entry.metadata() {
+                Ok(metadata) => metadata.len(),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(error) => return Err(error.into()),
+            };
+            total = total.saturating_add(len);
         }
     }
     Ok(total)
@@ -2668,9 +2972,18 @@ fn directory_bytes_recursive(directory: &Path) -> Result<u64> {
     let mut total = 0u64;
     for entry in entries {
         let entry = entry?;
-        let file_type = entry.file_type()?;
+        let file_type = match entry.file_type() {
+            Ok(file_type) => file_type,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error.into()),
+        };
         if file_type.is_file() {
-            total = total.saturating_add(entry.metadata()?.len());
+            let len = match entry.metadata() {
+                Ok(metadata) => metadata.len(),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(error) => return Err(error.into()),
+            };
+            total = total.saturating_add(len);
         } else if file_type.is_dir() {
             total = total.saturating_add(directory_bytes_recursive(&entry.path())?);
         }
@@ -2678,9 +2991,15 @@ fn directory_bytes_recursive(directory: &Path) -> Result<u64> {
     Ok(total)
 }
 
+#[cfg(test)]
 fn write_atomically(path: &Path, bytes: &[u8]) -> Result<()> {
     let directory = path.parent().context("path has no parent directory")?;
-    let (temp_path, mut temp_file) = tempfile_in(directory)?;
+    write_atomically_under(directory, path, bytes)
+}
+
+fn write_atomically_under(root: &Path, path: &Path, bytes: &[u8]) -> Result<()> {
+    let directory = path.parent().context("path has no parent directory")?;
+    let (temp_path, mut temp_file) = tempfile_in_under(root, directory)?;
     let write_result = temp_file
         .write_all(bytes)
         .with_context(|| format!("failed to write {}", temp_path.display()))
@@ -2690,7 +3009,10 @@ fn write_atomically(path: &Path, bytes: &[u8]) -> Result<()> {
                 .with_context(|| format!("failed to sync {}", temp_path.display()))
         });
     drop(temp_file);
-    let publish_result = write_result.and_then(|()| fsinfo::replace_file(&temp_path, path));
+    let publish_result = write_result.and_then(|()| {
+        fsinfo::refuse_symlinked_descendant(root, path)?;
+        fsinfo::replace_file(&temp_path, path)
+    });
     if let Err(error) = publish_result {
         return match fs::remove_file(&temp_path) {
             Ok(()) => Err(error),
@@ -2704,16 +3026,51 @@ fn write_atomically(path: &Path, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
-fn tempfile_in(directory: &Path) -> Result<(PathBuf, fs::File)> {
-    // Distinct per-writer temp names without a clock or RNG dependency:
-    // process id + a process-local counter.
-    use std::sync::atomic::{AtomicU64, Ordering};
+fn random_temp_nonce() -> String {
+    use std::collections::hash_map::RandomState;
+    use std::hash::{BuildHasher, Hasher};
     static COUNTER: AtomicU64 = AtomicU64::new(0);
-    let unique = COUNTER.fetch_add(1, Ordering::Relaxed);
-    let path = directory.join(format!(".tmp-{}-{unique}", std::process::id()));
-    let file = fs::File::create(&path)
-        .with_context(|| format!("failed to create temp file {}", path.display()))?;
-    Ok((path, file))
+    let mut blake = blake3::Hasher::new();
+    blake.update(&std::process::id().to_le_bytes());
+    blake.update(&COUNTER.fetch_add(1, Ordering::Relaxed).to_le_bytes());
+    for _ in 0..2 {
+        let state = RandomState::new();
+        let mut hasher = state.build_hasher();
+        hasher.write_u64(0x9e37_79b9_7f4a_7c15);
+        blake.update(&hasher.finish().to_le_bytes());
+    }
+    let hex = blake.finalize().to_hex();
+    hex[..32].to_string()
+}
+
+fn tempfile_in_under(root: &Path, directory: &Path) -> Result<(PathBuf, fs::File)> {
+    fsinfo::ensure_dir_under_root(root, directory)?;
+    for _ in 0..32 {
+        let path = directory.join(format!(
+            ".tmp-{}-{}",
+            std::process::id(),
+            random_temp_nonce()
+        ));
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+        }
+        match options.open(&path) {
+            Ok(file) => return Ok((path, file)),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => {
+                return Err(error)
+                    .with_context(|| format!("failed to create temp file {}", path.display()));
+            }
+        }
+    }
+    bail!(
+        "failed to allocate a unique temporary file in {} after 32 attempts",
+        directory.display()
+    )
 }
 
 #[cfg(test)]

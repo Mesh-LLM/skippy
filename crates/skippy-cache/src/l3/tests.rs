@@ -2872,3 +2872,183 @@ fn v5_kv_archive_envelope_names_one_codec_for_payload_and_segments() {
         "error should name the unsupported archive codec: {error}"
     );
 }
+
+fn single_segment_manifest(digest: &str, bytes: &[u8]) -> HandoffManifest {
+    let mut manifest =
+        HandoffManifest::new("state-regression".to_string(), "full-state".to_string());
+    manifest.payload_digest = segment_digest(bytes);
+    manifest.total_bytes = bytes.len() as u64;
+    manifest.segments.push(HandoffSegmentRef {
+        index: 0,
+        offset: 0,
+        bytes: bytes.len() as u64,
+        digest: digest.to_string(),
+        codec_identity: Some(SegmentCodecIdentity::raw(bytes.len() as u64)),
+        meta_json: None,
+    });
+    manifest
+}
+
+#[test]
+fn external_deletion_and_corruption_surface_invalidation_and_recover() {
+    let root = temp_root("ext-del-regression");
+    let store = HandoffSegmentStore::open(&root, 1024 * 1024).unwrap();
+
+    // Missing loose segment -> L3RestoreInvalidation.
+    let seg_bytes = vec![0x5Au8; 4096];
+    let stored = store.put_segment(&seg_bytes).unwrap();
+    let loose_manifest = single_segment_manifest(&stored.digest, &seg_bytes);
+    store.commit(&loose_manifest).unwrap();
+    drop(stored);
+    fs::remove_file(store.segment_path(&loose_manifest.segments[0].digest)).unwrap();
+    let err = store.assemble(&loose_manifest).unwrap_err();
+    assert!(
+        err.is::<L3RestoreInvalidation>(),
+        "deleted loose segment must return L3RestoreInvalidation: {err:#}"
+    );
+
+    // Packed entry: deleted .pack, truncated .pack, corrupt pack-index -> L3RestoreInvalidation.
+    let pack_bytes = vec![0x3Cu8; 4096];
+    let packed_stored = store
+        .try_put_segments(&[pack_bytes.as_slice()])
+        .unwrap()
+        .unwrap();
+    let pack_manifest = single_segment_manifest(&packed_stored[0].digest, &pack_bytes);
+    store.commit(&pack_manifest).unwrap();
+    drop(packed_stored);
+    let pack_file = fs::read_dir(root.join(PACK_DIR))
+        .unwrap()
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .find(|path| path.extension().is_some_and(|ext| ext == "pack"))
+        .unwrap();
+    fs::write(&pack_file, &pack_bytes[..16]).unwrap();
+    // Truncated pack must not fool location_is_present or fail re-put.
+    let _healed = store
+        .try_put_segments(&[pack_bytes.as_slice()])
+        .unwrap()
+        .unwrap();
+    assert_eq!(store.assemble(&pack_manifest).unwrap(), pack_bytes);
+
+    fs::remove_file(&pack_file).unwrap();
+    assert!(
+        store
+            .assemble(&pack_manifest)
+            .unwrap_err()
+            .is::<L3RestoreInvalidation>()
+    );
+
+    let idx_path = root
+        .join(PACK_INDEX_DIR)
+        .join(format!("{}.json", pack_manifest.payload_digest));
+    fs::write(&idx_path, b"{truncated").unwrap();
+    assert!(
+        store
+            .assemble(&pack_manifest)
+            .unwrap_err()
+            .is::<L3RestoreInvalidation>()
+    );
+
+    // Removing entire root leaves usage/prune healthy and next write recreates root.
+    fs::remove_dir_all(&root).unwrap();
+    assert_eq!(store.usage().unwrap().manifests, 0);
+    assert_eq!(store.prune_to(0).unwrap(), 0);
+    let recovered = store
+        .try_put_segments(&[pack_bytes.as_slice()])
+        .unwrap()
+        .unwrap();
+    store.commit(&pack_manifest).unwrap();
+    drop(recovered);
+    assert_eq!(store.assemble(&pack_manifest).unwrap(), pack_bytes);
+}
+
+#[test]
+fn tight_budget_reclaims_orphan_segments_when_no_manifest_can_be_evicted() {
+    let root = temp_root("orphan-wedge-regression");
+    let seg_a = vec![0x11u8; 4096];
+    let seg_b = vec![0x22u8; 4096];
+    let store = HandoffSegmentStore::open(&root, 6000).unwrap();
+
+    let stored_a = store
+        .try_put_segments(&[seg_a.as_slice()])
+        .unwrap()
+        .unwrap();
+    let manifest_a = single_segment_manifest(&stored_a[0].digest, &seg_a);
+    store.commit(&manifest_a).unwrap();
+    drop(stored_a);
+
+    assert!(
+        store
+            .unlink_manifest_if_unpinned(&manifest_a.payload_digest)
+            .unwrap()
+    );
+    // Orphan pack still occupies >4096 bytes with 0 live manifests. A second
+    // write under a 6000-byte budget must reclaim the orphan instead of wedging.
+    let stored_b = store
+        .try_put_segments(&[seg_b.as_slice()])
+        .unwrap()
+        .expect("orphan segments must be reclaimed instead of returning InsufficientSpace");
+    let manifest_b = single_segment_manifest(&stored_b[0].digest, &seg_b);
+    store.commit(&manifest_b).unwrap();
+    drop(stored_b);
+    assert_eq!(store.assemble(&manifest_b).unwrap(), seg_b);
+}
+
+#[test]
+fn security_hardening_rejects_traversal_oom_and_symlinks() {
+    let parent = temp_root("security-regression-parent");
+    fs::create_dir_all(&parent).unwrap();
+    let root = parent.join("cache");
+    let store = HandoffSegmentStore::open(&root, 1024 * 1024).unwrap();
+
+    let canary_json = parent.join("canary.json");
+    let canary_seg = parent.join("canary_seg.seg");
+    fs::write(&canary_json, b"CANARY_JSON").unwrap();
+    fs::write(&canary_seg, b"CANARY_SEG").unwrap();
+
+    // Path traversal rejected across all entry points without touching external canaries.
+    for (ns, pfx, key) in [
+        ("../../escaped", "valid", "deadbeef"),
+        ("blake3:../../escaped", "valid", "deadbeef"),
+        ("ns\0evil", "valid", "deadbeef"),
+        ("legit", "/../../escaped", "deadbeef"),
+        ("legit", "valid", "../../canary"),
+    ] {
+        assert!(store.link_prefix(ns, 8, pfx, key).is_err());
+    }
+    assert!(store.load_manifest("../../canary").is_err());
+    assert!(store.read_segment("../../canary_seg").is_err());
+    assert_eq!(fs::read(&canary_json).unwrap(), b"CANARY_JSON");
+    assert_eq!(fs::read(&canary_seg).unwrap(), b"CANARY_SEG");
+
+    // Forged u64::MAX manifest returns Err without panicking.
+    let mut forged = HandoffManifest::new("state".to_string(), "full-state".to_string());
+    forged.payload_digest = "a".repeat(64);
+    forged.total_bytes = u64::MAX;
+    assert!(store.assemble(&forged).is_err());
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        let seg_digest = segment_digest(b"CANARY_SEG");
+        symlink(
+            &canary_seg,
+            root.join(SEGMENT_DIR).join(format!("{seg_digest}.seg")),
+        )
+        .unwrap();
+        assert!(store.read_segment(&seg_digest).is_err());
+        assert_eq!(fs::read(&canary_seg).unwrap(), b"CANARY_SEG");
+
+        let trap_target = parent.join("tmp_trap.bin");
+        fs::write(&trap_target, b"CANARY_TMP").unwrap();
+        let pid = std::process::id();
+        for n in 0..64u64 {
+            let _ = symlink(
+                &trap_target,
+                root.join(SEGMENT_DIR).join(format!(".tmp-{pid}-{n}")),
+            );
+        }
+        let _ = store.put_segment(b"NEW_DATA");
+        assert_eq!(fs::read(&trap_target).unwrap(), b"CANARY_TMP");
+    }
+}

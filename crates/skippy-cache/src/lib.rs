@@ -41,7 +41,8 @@ pub use l3::{
     LEGACY_PER_SEGMENT_IDENTITY_MANIFEST_VERSION, LruEvictionRanker, MANIFEST_VERSION, ManifestPin,
     ModelCharge, ModelLimits, PayloadCodec, PayloadGeometry, Reservation, SegmentCodecIdentity,
     SegmentHold, SegmentPut, StoreLimits, StorePressure, StoreReconciliation, StoreUsage,
-    StoredSegment, WriteRefusal, chained_payload_digest, segment_digest,
+    StoredSegment, UNCHAINED_MANIFEST_DIGEST_DOMAIN, WriteRefusal, chained_payload_digest,
+    segment_digest, unchained_manifest_digest,
 };
 pub use l3_remote::{
     FetchStats, KvFetchClient, serve_connection, serve_store, serve_store_with_timeout,
