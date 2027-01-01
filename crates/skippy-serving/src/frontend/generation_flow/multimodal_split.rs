@@ -121,8 +121,13 @@ impl StageOpenAiBackend {
                 receipt_started = true;
             }
 
-            let reply =
-                self.forward_split_media_prefill(&request, &prefill, &wire_sampling, lane_stream)?;
+            let reply = self.forward_split_media_prefill(
+                &request,
+                &prefill,
+                &wire_sampling,
+                prediction_return,
+                lane_stream,
+            )?;
             self.decode_split_media(
                 SplitMediaDecode {
                     request: &request,
@@ -263,6 +268,7 @@ impl StageOpenAiBackend {
         request: &SplitMultimodalGeneration<'_>,
         prefill: &MediaPrefillFrame,
         wire_sampling: &Option<StageSamplingConfig>,
+        prediction_return: Option<&PredictionReturnReceiver>,
         stream: &mut TcpStream,
     ) -> InferenceResult<StageReply> {
         if request
@@ -340,14 +346,16 @@ impl StageOpenAiBackend {
             .map_err(openai_io_error)?;
             forward_write_ms += write_timer.elapsed_ms();
             let wait_timer = PhaseTimer::start();
-            let expected = if is_final_chunk {
-                WireReplyKind::PredictedToken
+            // The final stage sends its first token like every later one: on the
+            // direct return when it has one. Acks only come back on the lane.
+            let (expected, direct_return) = if is_final_chunk {
+                (WireReplyKind::PredictedToken, prediction_return)
             } else {
-                WireReplyKind::Ack
+                (WireReplyKind::Ack, None)
             };
             let reply = crate::frontend::embedded_execution::receive_embedded_stage_reply(
                 &mut *stream,
-                None,
+                direct_return,
                 expected,
                 request.cancellation,
             )?;
