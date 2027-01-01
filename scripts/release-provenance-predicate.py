@@ -17,7 +17,6 @@ import json
 import os
 import sys
 
-SLSA_PREDICATE_V1_TYPE = "https://slsa.dev/provenance/v1"
 GITHUB_BUILD_TYPE = "https://actions.github.io/buildtypes/workflow/v1"
 
 
@@ -25,6 +24,9 @@ def build_predicate(
     *,
     server_url: str,
     repository: str,
+    repository_id: str,
+    repository_owner_id: str,
+    runner_environment: str,
     workflow_ref: str,
     ref: str,
     triggering_sha: str,
@@ -66,6 +68,9 @@ def build_predicate(
             "internalParameters": {
                 "github": {
                     "event_name": event_name,
+                    "repository_id": repository_id,
+                    "repository_owner_id": repository_owner_id,
+                    "runner_environment": runner_environment,
                 }
             },
             "resolvedDependencies": resolved_dependencies,
@@ -88,17 +93,26 @@ def main(argv=None) -> int:
     parser.add_argument("--output", required=True, help="Path to write the SLSA v1.0 predicate JSON")
     args = parser.parse_args(argv)
 
+    def required(name: str) -> str:
+        value = os.environ.get(name, "").strip()
+        if not value:
+            parser.error(f"{name} is required for GitHub build provenance")
+        return value
+
     predicate = build_predicate(
-        server_url=os.environ.get("GITHUB_SERVER_URL", "https://github.com").rstrip("/"),
-        repository=os.environ["GITHUB_REPOSITORY"],
-        workflow_ref=os.environ["GITHUB_WORKFLOW_REF"],
-        ref=os.environ["GITHUB_REF"],
-        triggering_sha=os.environ.get("GITHUB_SHA", ""),
+        server_url=required("GITHUB_SERVER_URL").rstrip("/"),
+        repository=required("GITHUB_REPOSITORY"),
+        repository_id=required("GITHUB_REPOSITORY_ID"),
+        repository_owner_id=required("GITHUB_REPOSITORY_OWNER_ID"),
+        runner_environment=required("RUNNER_ENVIRONMENT"),
+        workflow_ref=required("GITHUB_WORKFLOW_REF"),
+        ref=required("GITHUB_REF"),
+        triggering_sha=required("GITHUB_SHA"),
         source_sha=args.source_sha,
         release_tag=args.release_tag,
-        event_name=os.environ.get("GITHUB_EVENT_NAME", "workflow_dispatch"),
-        run_id=os.environ.get("GITHUB_RUN_ID", "0"),
-        run_attempt=os.environ.get("GITHUB_RUN_ATTEMPT", "1"),
+        event_name=required("GITHUB_EVENT_NAME"),
+        run_id=required("GITHUB_RUN_ID"),
+        run_attempt=required("GITHUB_RUN_ATTEMPT"),
     )
 
     with open(args.output, "w", encoding="utf-8") as fh:
