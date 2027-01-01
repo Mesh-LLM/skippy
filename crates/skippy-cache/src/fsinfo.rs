@@ -15,10 +15,33 @@ use anyhow::{Context, Result, bail};
 
 /// Bytes an unprivileged writer can still add to the filesystem holding
 /// `path`. This is `f_bavail`, not `f_bfree`: the reserve check must not spend
-/// blocks only root can allocate.
+/// blocks only root can allocate. If `path` was removed externally, walks up
+/// to the nearest existing ancestor so storage probes recover cleanly.
 pub fn available_bytes(path: &Path) -> Result<u64> {
-    fs2::available_space(path)
-        .with_context(|| format!("failed to stat available space for {}", path.display()))
+    let mut probe = path;
+    loop {
+        match fs2::available_space(probe) {
+            Ok(bytes) => return Ok(bytes),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                let Some(parent) = probe.parent() else {
+                    return Err(error).with_context(|| {
+                        format!("failed to stat available space for {}", path.display())
+                    });
+                };
+                if parent == probe {
+                    return Err(error).with_context(|| {
+                        format!("failed to stat available space for {}", path.display())
+                    });
+                }
+                probe = parent;
+            }
+            Err(error) => {
+                return Err(error).with_context(|| {
+                    format!("failed to stat available space for {}", path.display())
+                });
+            }
+        }
+    }
 }
 
 /// Whether `path` sits on a filesystem the tier refuses to manage. Network
@@ -80,11 +103,65 @@ pub fn filesystem_type_name(path: &Path) -> Result<String> {
 /// last write. One `utimensat` per cache hit is the bounded metadata update
 /// §13.4 allows; it writes no payload bytes and allocates no blocks.
 pub fn touch(path: &Path) -> Result<()> {
-    fs::OpenOptions::new()
-        .write(true)
+    let mut options = fs::OpenOptions::new();
+    options.write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW);
+    }
+    #[cfg(not(unix))]
+    refuse_symlink(path)?;
+    options
         .open(path)
         .and_then(|file| file.set_times(fs::FileTimes::new().set_modified(SystemTime::now())))
         .with_context(|| format!("failed to touch {}", path.display()))
+}
+
+/// Open an existing regular file without following a trailing symlink.
+pub(crate) fn open_file_nofollow(path: &Path) -> std::io::Result<fs::File> {
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW);
+    }
+    #[cfg(not(unix))]
+    {
+        let metadata = fs::symlink_metadata(path)?;
+        if is_link_or_reparse_point(&metadata) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                format!("{} is a symlink; refusing to open", path.display()),
+            ));
+        }
+    }
+    let file = options.open(path)?;
+    let metadata = file.metadata()?;
+    if metadata.is_dir() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::IsADirectory,
+            format!("{} is a directory; refusing to read", path.display()),
+        ));
+    }
+    Ok(file)
+}
+
+/// Read an existing regular file without following a trailing symlink.
+pub(crate) fn read_file_nofollow(path: &Path) -> std::io::Result<Vec<u8>> {
+    use std::io::Read;
+    let mut file = open_file_nofollow(path)?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
+/// Read an existing UTF-8 regular file without following a trailing symlink.
+pub(crate) fn read_to_string_nofollow(path: &Path) -> std::io::Result<String> {
+    let bytes = read_file_nofollow(path)?;
+    String::from_utf8(bytes)
+        .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))
 }
 
 /// Whether a failed `try_lock_exclusive` means another holder. Unix reports
@@ -235,10 +312,46 @@ pub fn refuse_symlinked_descendant(root: &Path, path: &Path) -> Result<()> {
             root.display()
         );
     };
+    refuse_symlink(root)?;
     let mut walked = root.to_path_buf();
     for component in relative.components() {
+        if !matches!(component, Component::Normal(_)) {
+            bail!(
+                "{} contains an unsafe path component under {}",
+                path.display(),
+                root.display()
+            );
+        }
         walked.push(component);
         refuse_symlink(&walked)?;
+    }
+    Ok(())
+}
+
+/// Ensure `directory` (which must lie at or under `root`) exists with
+/// owner-only permissions and no symlink components under `root`.
+pub(crate) fn ensure_dir_under_root(root: &Path, directory: &Path) -> Result<()> {
+    refuse_symlinked_descendant(root, directory)?;
+    if let Ok(metadata) = fs::symlink_metadata(directory) {
+        if is_link_or_reparse_point(&metadata) {
+            bail!(
+                "{} is a symlink; the cache refuses to traverse it",
+                directory.display()
+            );
+        }
+        if !metadata.is_dir() {
+            bail!("{} is not a directory", directory.display());
+        }
+        return Ok(());
+    }
+    create_dir_all_without_links(directory)?;
+    restrict_to_owner(root, 0o700)?;
+    if let Ok(relative) = directory.strip_prefix(root) {
+        let mut walked = root.to_path_buf();
+        for component in relative.components() {
+            walked.push(component);
+            restrict_to_owner(&walked, 0o700)?;
+        }
     }
     Ok(())
 }
@@ -443,6 +556,17 @@ mod tests {
     fn available_bytes_reports_a_plausible_figure() {
         let available = available_bytes(Path::new(".")).expect("stat working directory");
         assert!(available > 0, "working directory reports no free space");
+    }
+
+    #[test]
+    fn available_bytes_walks_up_missing_ancestors() {
+        let missing = std::env::temp_dir()
+            .join(format!("skippy-fsinfo-missing-{}", std::process::id()))
+            .join("nested")
+            .join("root");
+        let _ = fs::remove_dir_all(missing.parent().unwrap().parent().unwrap());
+        let available = available_bytes(&missing).expect("walk up to existing ancestor");
+        assert!(available > 0);
     }
 
     #[test]

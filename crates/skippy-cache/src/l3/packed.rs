@@ -15,7 +15,10 @@ use std::{
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
-use super::{L3RestoreInvalidation, segment_digest, tempfile_in, write_atomically};
+use super::{
+    L3RestoreInvalidation, segment_digest, tempfile_in_under, validate_store_key,
+    write_atomically_under,
+};
 use crate::fsinfo;
 
 pub(super) const PACK_DIR: &str = "packs";
@@ -57,6 +60,7 @@ pub(super) struct PackedReadRequest<'a> {
 
 #[derive(Debug)]
 pub(super) struct PackedSegmentStore {
+    root: PathBuf,
     directory: PathBuf,
     index_directory: PathBuf,
     locations: RwLock<HashMap<String, PackedSegmentLocation>>,
@@ -75,6 +79,7 @@ impl PackedSegmentStore {
             fsinfo::restrict_to_owner(path, 0o700)?;
         }
         Ok(Self {
+            root: root.to_path_buf(),
             directory,
             index_directory,
             locations: RwLock::new(HashMap::new()),
@@ -155,17 +160,25 @@ impl PackedSegmentStore {
 
         let mut new_bytes = 0u64;
         if !pack_segments.is_empty() {
+            fsinfo::ensure_dir_under_root(&self.root, &self.directory)?;
             let pack_digest = pack_hasher.finalize().to_hex().to_string();
             let path = self.pack_path(&pack_digest);
-            if path.exists() {
-                let actual = fs::metadata(&path)?.len();
-                if actual != candidate_bytes {
-                    bail!(
-                        "packed object {pack_digest} has {actual} bytes but the write has {candidate_bytes}"
-                    );
+            fsinfo::refuse_symlinked_descendant(&self.root, &path)?;
+            let existing_matches = match fs::symlink_metadata(&path) {
+                Ok(metadata) => {
+                    if metadata.file_type().is_symlink() || !metadata.is_file() {
+                        bail!(
+                            "{} is not a regular pack file; refusing to overwrite",
+                            path.display()
+                        );
+                    }
+                    metadata.len() == candidate_bytes
                 }
-            } else {
-                write_pack_atomically(&path, &pack_segments)?;
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+                Err(error) => return Err(error.into()),
+            };
+            if !existing_matches {
+                write_pack_atomically(&self.root, &path, &pack_segments)?;
                 fsinfo::restrict_to_owner(&path, 0o600)?;
                 new_bytes = candidate_bytes;
             }
@@ -229,8 +242,9 @@ impl PackedSegmentStore {
         payload_digest: &str,
         encoded: &[u8],
     ) -> Result<()> {
+        validate_store_key("payload digest", payload_digest)?;
         let path = self.index_path(payload_digest);
-        write_atomically(&path, encoded)?;
+        write_atomically_under(&self.root, &path, encoded)?;
         fsinfo::restrict_to_owner(&path, 0o600)
     }
 
@@ -239,37 +253,48 @@ impl PackedSegmentStore {
         payload_digest: &str,
         segment_count: usize,
     ) -> Result<Vec<Option<PackedSegmentLocation>>> {
+        validate_store_key("payload digest", payload_digest)?;
         let path = self.index_path(payload_digest);
-        let bytes = match fs::read(&path) {
+        fsinfo::refuse_symlinked_descendant(&self.root, &path)?;
+        let bytes = match fsinfo::read_file_nofollow(&path) {
             Ok(bytes) => bytes,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 return Ok(vec![None; segment_count]);
             }
             Err(error) => return Err(error.into()),
         };
-        let index: PackedManifestIndex =
-            serde_json::from_slice(&bytes).context("malformed packed manifest index")?;
+        let index: PackedManifestIndex = serde_json::from_slice(&bytes).map_err(|error| {
+            L3RestoreInvalidation::corrupt(anyhow::anyhow!(
+                "malformed packed manifest index {payload_digest}: {error}"
+            ))
+        })?;
         if index.version != PACK_INDEX_VERSION
             || index.payload_digest != payload_digest
             || index.segments.len() != segment_count
         {
-            bail!("packed manifest index does not match manifest {payload_digest}");
+            return Err(L3RestoreInvalidation::corrupt(anyhow::anyhow!(
+                "packed manifest index does not match manifest {payload_digest}"
+            )));
         }
         for location in index.segments.iter().flatten() {
             if !is_digest(&location.pack_digest) || location.bytes == 0 {
-                bail!("packed manifest index contains an invalid location");
+                return Err(L3RestoreInvalidation::corrupt(anyhow::anyhow!(
+                    "packed manifest index contains an invalid location"
+                )));
             }
-            location
-                .offset
-                .checked_add(location.bytes)
-                .context("packed manifest index range overflows")?;
+            location.offset.checked_add(location.bytes).ok_or_else(|| {
+                L3RestoreInvalidation::corrupt(anyhow::anyhow!(
+                    "packed manifest index range overflows"
+                ))
+            })?;
         }
         Ok(index.segments)
     }
 
     pub(super) fn remove_manifest_index(&self, payload_digest: &str) -> Result<u64> {
+        validate_store_key("payload digest", payload_digest)?;
         let path = self.index_path(payload_digest);
-        let bytes = fs::metadata(&path)
+        let bytes = fs::symlink_metadata(&path)
             .map(|metadata| metadata.len())
             .unwrap_or(0);
         match fs::remove_file(&path) {
@@ -280,15 +305,23 @@ impl PackedSegmentStore {
     }
 
     pub(super) fn validate(&self, location: &PackedSegmentLocation, bytes: u64) -> Result<()> {
+        if !is_digest(&location.pack_digest) {
+            bail!("invalid pack digest {}", location.pack_digest);
+        }
         if location.bytes != bytes {
             bail!(
                 "packed index records {} bytes but manifest records {bytes}",
                 location.bytes
             );
         }
-        let pack_bytes = fs::metadata(self.pack_path(&location.pack_digest))
-            .with_context(|| format!("missing pack {}", location.pack_digest))?
-            .len();
+        let pack_path = self.pack_path(&location.pack_digest);
+        fsinfo::refuse_symlinked_descendant(&self.root, &pack_path)?;
+        let metadata = fs::symlink_metadata(&pack_path)
+            .with_context(|| format!("missing pack {}", location.pack_digest))?;
+        if metadata.file_type().is_symlink() || !metadata.is_file() {
+            bail!("pack {} is not a regular file", location.pack_digest);
+        }
+        let pack_bytes = metadata.len();
         let end = location
             .offset
             .checked_add(bytes)
@@ -369,13 +402,28 @@ impl PackedSegmentStore {
                 let file = match files.entry(first_request.location.pack_digest.clone()) {
                     std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
                     std::collections::hash_map::Entry::Vacant(entry) => {
-                        let file = File::open(self.pack_path(&first_request.location.pack_digest))
-                            .with_context(|| {
-                                format!(
-                                    "failed to open pack {}",
+                        if !is_digest(&first_request.location.pack_digest) {
+                            bail!("invalid pack digest {}", first_request.location.pack_digest);
+                        }
+                        let pack_path = self.pack_path(&first_request.location.pack_digest);
+                        fsinfo::refuse_symlinked_descendant(&self.root, &pack_path)?;
+                        let file = match fsinfo::open_file_nofollow(&pack_path) {
+                            Ok(file) => file,
+                            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                                return Err(L3RestoreInvalidation::corrupt(anyhow::anyhow!(
+                                    "missing pack {}: {error}",
                                     first_request.location.pack_digest
-                                )
-                            })?;
+                                )));
+                            }
+                            Err(error) => {
+                                return Err(error).with_context(|| {
+                                    format!(
+                                        "failed to open pack {}",
+                                        first_request.location.pack_digest
+                                    )
+                                });
+                            }
+                        };
                         entry.insert(file)
                     }
                 };
@@ -471,7 +519,12 @@ impl PackedSegmentStore {
             .map(|(_, location)| location.pack_digest.clone())
             .collect::<HashSet<_>>();
         let mut freed = 0u64;
-        for entry in fs::read_dir(&self.directory)? {
+        let entries = match fs::read_dir(&self.directory) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+            Err(error) => return Err(error.into()),
+        };
+        for entry in entries {
             let entry = entry?;
             let path = entry.path();
             if path.extension().is_none_or(|extension| extension != "pack") {
@@ -483,16 +536,31 @@ impl PackedSegmentStore {
             if protected.contains(pack_digest) {
                 continue;
             }
-            freed = freed.saturating_add(entry.metadata()?.len());
-            fs::remove_file(&path)
-                .with_context(|| format!("failed to collect pack {pack_digest}"))?;
+            let len = match entry.metadata() {
+                Ok(metadata) => metadata.len(),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(error) => return Err(error.into()),
+            };
+            match fs::remove_file(&path) {
+                Ok(()) => freed = freed.saturating_add(len),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => {
+                    return Err(error)
+                        .with_context(|| format!("failed to collect pack {pack_digest}"));
+                }
+            }
         }
         Ok(freed)
     }
 
     pub(super) fn remove_orphan_indexes(&self, manifests: &HashSet<String>) -> Result<u64> {
         let mut freed = 0u64;
-        for entry in fs::read_dir(&self.index_directory)? {
+        let entries = match fs::read_dir(&self.index_directory) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+            Err(error) => return Err(error.into()),
+        };
+        for entry in entries {
             let entry = entry?;
             let path = entry.path();
             if path.extension().is_none_or(|extension| extension != "json") {
@@ -504,8 +572,16 @@ impl PackedSegmentStore {
             if manifests.contains(payload_digest) {
                 continue;
             }
-            freed = freed.saturating_add(entry.metadata()?.len());
-            fs::remove_file(&path)?;
+            let len = match entry.metadata() {
+                Ok(metadata) => metadata.len(),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(error) => return Err(error.into()),
+            };
+            match fs::remove_file(&path) {
+                Ok(()) => freed = freed.saturating_add(len),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error.into()),
+            }
         }
         Ok(freed)
     }
@@ -519,26 +595,47 @@ impl PackedSegmentStore {
     }
 
     fn location_is_present(&self, location: &PackedSegmentLocation) -> bool {
-        self.pack_path(&location.pack_digest)
-            .metadata()
-            .is_ok_and(|metadata| location.offset < metadata.len())
+        let path = self.pack_path(&location.pack_digest);
+        fs::symlink_metadata(&path).is_ok_and(|metadata| {
+            !metadata.file_type().is_symlink()
+                && metadata.is_file()
+                && location
+                    .offset
+                    .checked_add(location.bytes)
+                    .is_some_and(|end| end <= metadata.len())
+        })
     }
 }
 
 fn directory_bytes(directory: &Path) -> Result<u64> {
+    let entries = match fs::read_dir(directory) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+        Err(error) => return Err(error.into()),
+    };
     let mut total = 0u64;
-    for entry in fs::read_dir(directory)? {
+    for entry in entries {
         let entry = entry?;
-        if entry.file_type()?.is_file() {
-            total = total.saturating_add(entry.metadata()?.len());
+        let file_type = match entry.file_type() {
+            Ok(file_type) => file_type,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error.into()),
+        };
+        if file_type.is_file() {
+            let len = match entry.metadata() {
+                Ok(metadata) => metadata.len(),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(error) => return Err(error.into()),
+            };
+            total = total.saturating_add(len);
         }
     }
     Ok(total)
 }
 
-fn write_pack_atomically(path: &Path, segments: &[&[u8]]) -> Result<()> {
+fn write_pack_atomically(root: &Path, path: &Path, segments: &[&[u8]]) -> Result<()> {
     let directory = path.parent().context("pack path has no parent directory")?;
-    let (temp_path, mut temp_file) = tempfile_in(directory)?;
+    let (temp_path, mut temp_file) = tempfile_in_under(root, directory)?;
     let write_result = (|| -> Result<()> {
         for segment in segments {
             temp_file
