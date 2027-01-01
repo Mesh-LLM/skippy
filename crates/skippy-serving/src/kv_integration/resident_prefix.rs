@@ -628,9 +628,9 @@ impl KvStageIntegration {
     /// Evict resident prefixes until a media prompt of `tokens` cells fits. The
     /// caller has refused a prompt larger than the pool. The native prefill
     /// reports one that does not fit beside the active sessions.
-    pub fn evict_resident_prefix_for_media(
+    pub(crate) fn evict_resident_prefix_for_media(
         &self,
-        runtime: &mut RuntimeState,
+        runtime: &mut crate::frontend::iteration_scheduler::GlobalRuntimeMutation<'_>,
         session_id: &str,
         tokens: u64,
     ) -> Result<ResidentPrefixEviction> {
@@ -976,7 +976,13 @@ mod proactive_eviction_tests {
             crate::runtime_state::RuntimeState::new_modelless_with_capacity_for_test(1, 32);
         let mut evicted = |tokens| {
             integration
-                .evict_resident_prefix_for_media(&mut runtime, "session", tokens)
+                .evict_resident_prefix_for_media(
+                    &mut crate::frontend::iteration_scheduler::GlobalRuntimeMutation::for_test(
+                        &mut runtime,
+                    ),
+                    "session",
+                    tokens,
+                )
                 .unwrap()
                 .evicted_entries
         };

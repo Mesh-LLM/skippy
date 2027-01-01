@@ -1,8 +1,9 @@
 //! Local multimodal prefill, streamed decode, and receipt finalization.
 
 use super::*;
+use crate::frontend::iteration_scheduler::GlobalRuntimeMutation;
 use crate::kv_integration::KvStageIntegration;
-use crate::runtime_state::{RuntimeSessionStats, RuntimeState};
+use crate::runtime_state::RuntimeSessionStats;
 use skippy_inference_api::CancellationToken;
 use skippy_runtime::{GenerationSignalWindow, MediaPrefill, TokenSignal, TokenizedMedia};
 
@@ -37,7 +38,7 @@ struct LocalDecodeMetrics {
 /// Tokenize a media prompt and evict the resident prefixes that hold the KV
 /// cells it needs, as a text prompt does before its prefill.
 pub(super) fn tokenize_media_with_room(
-    runtime: &mut RuntimeState,
+    runtime: &mut GlobalRuntimeMutation<'_>,
     kv: Option<&KvStageIntegration>,
     session_id: &str,
     prompt: &PreparedGenerationPrompt,
@@ -59,7 +60,7 @@ pub(super) fn tokenize_media_with_room(
 /// prompt past its context window or the whole pool is refused first: it would
 /// empty the cache of other conversations and still fail.
 pub(in crate::frontend) fn make_room_for_media(
-    runtime: &mut RuntimeState,
+    runtime: &mut GlobalRuntimeMutation<'_>,
     kv: Option<&KvStageIntegration>,
     session_id: &str,
     cells: usize,
@@ -302,7 +303,7 @@ impl StageOpenAiBackend {
         let scheduler_prompt = prompt.clone();
         let scheduler_sampling = sampling.clone();
         let scheduler_kv = self.kv.clone();
-        let outcome = self.iteration_scheduler.execute_runtime_timed(
+        let outcome = self.iteration_scheduler.execute_global_mutation_timed(
             "openai-media-prefill",
             move |runtime| {
                 if !runtime.has_media_projector() {

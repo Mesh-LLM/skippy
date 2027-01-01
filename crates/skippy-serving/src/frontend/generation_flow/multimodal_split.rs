@@ -177,7 +177,7 @@ impl StageOpenAiBackend {
         let scheduler_session_key = session_key.to_owned();
         let scheduler_prompt = request.prompt.clone();
         let scheduler_kv = self.kv.clone();
-        let outcome = self.iteration_scheduler.execute_runtime_timed(
+        let outcome = self.iteration_scheduler.execute_global_mutation_timed(
             "embedded-media-prefill",
             move |runtime| {
                 if !runtime.has_media_projector() {

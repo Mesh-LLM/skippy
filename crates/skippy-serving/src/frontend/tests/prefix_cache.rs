@@ -230,7 +230,14 @@ fn pool_of_finished_conversations() -> (KvStageIntegration, crate::runtime_state
 fn a_media_prompt_evicts_the_cells_it_needs() {
     let (kv, mut runtime) = pool_of_finished_conversations();
 
-    make_room_for_media(&mut runtime, Some(&kv), "image", 1_024, 1_024).unwrap();
+    make_room_for_media(
+        &mut crate::frontend::iteration_scheduler::GlobalRuntimeMutation::for_test(&mut runtime),
+        Some(&kv),
+        "image",
+        1_024,
+        1_024,
+    )
+    .unwrap();
 
     assert_eq!(kv.radix.lock().unwrap().stats().resident_entries, 4);
 }
@@ -241,8 +248,16 @@ fn a_media_prompt_that_can_never_fit_evicts_nothing() {
 
     // More cells than the pool, then more positions than the context window.
     for (cells, positions) in [(8_193, 64), (8_192, 8_193)] {
-        let error = make_room_for_media(&mut runtime, Some(&kv), "image", cells, positions)
-            .expect_err("the prompt cannot fit");
+        let error = make_room_for_media(
+            &mut crate::frontend::iteration_scheduler::GlobalRuntimeMutation::for_test(
+                &mut runtime,
+            ),
+            Some(&kv),
+            "image",
+            cells,
+            positions,
+        )
+        .expect_err("the prompt cannot fit");
         assert_eq!(error.status(), StatusCode::BAD_REQUEST);
         assert_eq!(
             unsupported_code(error).as_deref(),
