@@ -9,8 +9,8 @@ use crate::runtime_state::RuntimeState;
 
 use super::{
     ExactStateExtra, ExactStateRecord, ExactStateRecordAdmission, ExactStateRestore,
-    KvStageIntegration, PendingExactStateRecord, PrefillKvIdentity, StagePrefixCachePayload,
-    records::add_reconstruct_stats,
+    KvStageIntegration, PendingExactStateRecord, PrefillKvIdentity, ReceiptCapture,
+    StagePrefixCachePayload, records::add_reconstruct_stats,
 };
 
 const MAX_PREFIX_PROBES: usize = 64;

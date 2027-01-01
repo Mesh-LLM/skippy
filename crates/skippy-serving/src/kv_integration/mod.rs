@@ -175,6 +175,13 @@ pub(crate) struct ExactStateByteLimits {
     pub(crate) hard_is_explicit: bool,
 }
 
+/// Serialized exact-state imports bypass the receipt recorder.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ReceiptCapture {
+    Disabled,
+    Active,
+}
+
 #[derive(Clone)]
 pub struct KvStageIntegration {
     pub(crate) mode: StageKvMode,
@@ -189,6 +196,7 @@ pub struct KvStageIntegration {
     /// separate from `payload` because resident KV is native and borrow-only.
     pub(crate) durable_payload: Option<StagePrefixCachePayload>,
     pub(crate) correctness_mode: bool,
+    receipt_capture: ReceiptCapture,
     pub(crate) trust_local_writes: bool,
     pub(crate) checkpoint_policy: SparseCheckpointPolicy,
     /// The grid the shared-prefix checkpoint moves down to; one token leaves it

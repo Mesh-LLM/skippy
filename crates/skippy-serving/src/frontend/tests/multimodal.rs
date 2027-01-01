@@ -1043,12 +1043,12 @@ fn cancelled_split_multimodal_decode_skips_stop_ack_and_replaces_lane() {
         activation_width: 0,
         downstream_wire_condition: WireCondition::new(0.0, None).unwrap(),
         lane_pool: lane_pool.clone(),
-        prediction_return: None,
+        prediction_returns: None,
         emulation_active: false,
     };
 
     let mut lane = lane_pool.checkout(&request.ids).expect("checkout lane");
-    let retired_lane_id = lane.id;
+    let retired_lane_serial = lane.serial();
     let canceller = {
         let cancellation = cancellation.clone();
         std::thread::spawn(move || {
@@ -1090,7 +1090,7 @@ fn cancelled_split_multimodal_decode_skips_stop_ack_and_replaces_lane() {
     let replacement = lane_pool
         .checkout_pooled(&request.ids)
         .expect("replacement lane checkout");
-    assert_ne!(replacement.id, retired_lane_id);
+    assert_ne!(replacement.serial(), retired_lane_serial);
     drop(replacement);
     let _peer = server.join().expect("mock downstream server");
 }
@@ -1229,7 +1229,7 @@ fn cancelled_split_multimodal_prefill_forward_retires_and_replaces_lane() {
         activation_width: 0,
         downstream_wire_condition: WireCondition::new(0.0, None).unwrap(),
         lane_pool: lane_pool.clone(),
-        prediction_return: None,
+        prediction_returns: None,
         emulation_active: false,
     };
 
@@ -1257,7 +1257,7 @@ fn cancelled_split_multimodal_prefill_forward_retires_and_replaces_lane() {
     };
 
     let mut lane = lane_pool.checkout(&request.ids).expect("checkout lane");
-    let retired_lane_id = lane.id;
+    let retired_lane_serial = lane.serial();
     let canceller = {
         let cancellation = cancellation.clone();
         std::thread::spawn(move || {
@@ -1298,7 +1298,7 @@ fn cancelled_split_multimodal_prefill_forward_retires_and_replaces_lane() {
     let replacement = lane_pool
         .checkout_pooled(&request.ids)
         .expect("replacement lane checkout");
-    assert_ne!(replacement.id, retired_lane_id);
+    assert_ne!(replacement.serial(), retired_lane_serial);
     drop(replacement);
     let _peer = server.join().expect("mock downstream server");
 }

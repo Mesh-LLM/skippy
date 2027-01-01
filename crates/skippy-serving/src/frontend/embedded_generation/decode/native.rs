@@ -72,7 +72,10 @@ impl DecodeLoop<'_, '_> {
         }
         let window_control = self.backend.execute_native_mtp_verify_window(
             self.request,
-            self.downstream,
+            crate::frontend::embedded_execution::EmbeddedStageChannel {
+                downstream: self.downstream,
+                prediction_return: self.prediction_return,
+            },
             self.session_key,
             self.request.ids.request_id,
             self.request.ids.session_id,

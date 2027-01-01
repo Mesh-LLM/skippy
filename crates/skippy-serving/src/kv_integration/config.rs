@@ -18,8 +18,9 @@ use skippy_runtime::{ModelStateKind, RuntimeKvPageDesc};
 use super::{
     EXACT_STATE_RECORD_CAPACITY, EXACT_STATE_RECORD_QUEUE_BYTES, ExactStateAdmissionBudget,
     ExactStateByteLimits, KvLifecycleEvent, KvLifecycleObserver, KvStageIntegration,
-    PendingExactStateRecord, RadixExactEntry, ResidentSequencePool, SchedulerL3EvictionRanker,
-    StageKvMode, StagePrefixCachePayload, output_tokens::OutputTokenCache,
+    PendingExactStateRecord, RadixExactEntry, ReceiptCapture, ResidentSequencePool,
+    SchedulerL3EvictionRanker, StageKvMode, StagePrefixCachePayload,
+    output_tokens::OutputTokenCache,
 };
 
 use super::cache_payload::{durable_cache_payload, effective_cache_payload};
@@ -361,33 +362,7 @@ impl KvStageIntegration {
         };
         let payload_selection_reason = "loaded_graph_and_memory";
         let dense_without_recurrent = admitted.resident && !admitted.resident_checkpoint;
-        // Model resolution and package admission own content verification.
-        // Reuse their identity instead of reopening model files in the cache.
-        let l3_manager = if config.source_model_sha256.is_some() || config.manifest_sha256.is_some()
-        {
-            manager()?
-        } else {
-            None
-        };
-        if l3_manager.is_none() {
-            warn_cache_without_disk_tier(config, &cache_config, admitted.resident);
-        }
-        let durable_payload = l3_manager
-            .as_ref()
-            .and_then(|_| durable_cache_payload(admitted));
-        let l3 = l3_manager
-            .zip(durable_payload)
-            .map(|(manager, payload)| {
-                if let Some(budget) = cache_config
-                    .persistence
-                    .as_ref()
-                    .and_then(|policy| policy.model_disk_budget)
-                {
-                    apply_model_disk_budget(config, &manager, budget);
-                }
-                l3_tier_for_manager(config, payload, manager)
-            })
-            .transpose()?;
+        let (durable_payload, l3) = resolve_l3_tier(config, &cache_config, admitted, manager)?;
         let l2 = l3
             .as_ref()
             .filter(|_| !admitted.resident && cache_config.l2_max_bytes > 0)
@@ -480,6 +455,7 @@ impl KvStageIntegration {
             loaded_memory_cache: memory_cache,
             durable_payload,
             correctness_mode: false,
+            receipt_capture: ReceiptCapture::Disabled,
             trust_local_writes: true,
             checkpoint_policy,
             shared_checkpoint_align: shared_checkpoint_align(config),
@@ -696,6 +672,41 @@ fn l3_manager_for_dir(
         }
     };
     Ok(Some(manager))
+}
+
+fn resolve_l3_tier(
+    config: &StageConfig,
+    cache_config: &StageKvCacheConfig,
+    admitted: skippy_runtime::MemoryCacheCapabilities,
+    manager: impl FnOnce() -> Result<Option<L3CacheManager>>,
+) -> Result<(Option<StagePrefixCachePayload>, Option<Arc<L3Tier>>)> {
+    // Model resolution and package admission own content verification.
+    // Reuse their identity instead of reopening model files in the cache.
+    let l3_manager = if config.source_model_sha256.is_some() || config.manifest_sha256.is_some() {
+        manager()?
+    } else {
+        None
+    };
+    if l3_manager.is_none() {
+        warn_cache_without_disk_tier(config, cache_config, admitted.resident);
+    }
+    let durable_payload = l3_manager
+        .as_ref()
+        .and_then(|_| durable_cache_payload(admitted));
+    let l3 = l3_manager
+        .zip(durable_payload)
+        .map(|(manager, payload)| {
+            if let Some(budget) = cache_config
+                .persistence
+                .as_ref()
+                .and_then(|policy| policy.model_disk_budget)
+            {
+                apply_model_disk_budget(config, &manager, budget);
+            }
+            l3_tier_for_manager(config, payload, manager)
+        })
+        .transpose()?;
+    Ok((durable_payload, l3))
 }
 
 fn l3_tier_for_manager(

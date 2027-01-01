@@ -21,7 +21,7 @@ use super::telemetry::emit_binary_message_received;
 use crate::binary_transport::WireCondition;
 use crate::binary_transport::direct_return;
 use crate::binary_transport::direct_return::{
-    PredictionReturnKey, PredictionReturnSinks, SessionReturnChannels,
+    PredictionReturnKey, StageReturnEgress, WireSessionId,
 };
 use crate::binary_transport::stage_execution::binary_message_session_id;
 use crate::binary_transport::stage_execution::elapsed_ms;
@@ -67,14 +67,13 @@ pub(super) fn handle_binary_connection(
     downstream_connect_timeout_secs: u64,
     native_mtp_enabled: bool,
     last_stage_decode_batch: Option<bool>,
-    prediction_return_sinks: Option<&PredictionReturnSinks>,
+    mut return_egress: StageReturnEgress<'_>,
     session_ownership: Arc<ConnectionSessionOwnership>,
     worker_control: Arc<ConnectionWorkerControl>,
     first_message: StageWireMessage,
 ) -> Result<()> {
     let mut session_tracker =
         ConnectionSessionTracker::new(next_connection_session_id(), session_ownership);
-    let mut return_channels = SessionReturnChannels::new(prediction_return_sinks);
     let result = handle_binary_connection_messages(
         config,
         sessions,
@@ -95,7 +94,7 @@ pub(super) fn handle_binary_connection(
         last_stage_decode_batch,
         worker_control,
         first_message,
-        &mut return_channels,
+        &mut return_egress,
         &mut session_tracker,
     );
     let cleanup_result = release_tracked_connection_sessions(
@@ -104,7 +103,7 @@ pub(super) fn handle_binary_connection(
         kv,
         telemetry,
         &mut session_tracker,
-        &mut return_channels,
+        &mut return_egress,
     );
     combine_connection_and_cleanup_results(result, cleanup_result)
 }
@@ -134,7 +133,7 @@ fn handle_binary_connection_messages(
     last_stage_decode_batch: Option<bool>,
     worker_control: Arc<ConnectionWorkerControl>,
     first_message: StageWireMessage,
-    return_channels: &mut SessionReturnChannels<'_>,
+    return_egress: &mut StageReturnEgress<'_>,
     session_tracker: &mut ConnectionSessionTracker,
 ) -> Result<()> {
     let last_stage_batching = last_stage_decode_batch_enabled(last_stage_decode_batch);
@@ -194,7 +193,7 @@ fn handle_binary_connection_messages(
         pending_prefill_replies: &mut pending_prefill_replies,
         pending_reply_stats: &mut pending_reply_stats,
         request_summary: &mut request_summary,
-        return_channels,
+        return_egress,
         session_tracker,
     };
     loop {
@@ -218,7 +217,7 @@ fn handle_binary_connection_messages(
         let session_key = session_id.to_string();
         io.session_tracker.touch_wire_session_interruptible(
             &session_key,
-            message.session_id,
+            WireSessionId::new(message.session_id),
             || worker_control.is_shutting_down() || inbound_reader.is_finished(),
         )?;
         emit_binary_message_received(
@@ -285,7 +284,7 @@ struct BinaryMessageIo<'a, 'sinks> {
     pending_prefill_replies: &'a mut usize,
     pending_reply_stats: &'a mut StageReplyStats,
     request_summary: &'a mut BinaryRequestSummary,
-    return_channels: &'a mut SessionReturnChannels<'sinks>,
+    return_egress: &'a mut StageReturnEgress<'sinks>,
     session_tracker: &'a mut ConnectionSessionTracker,
 }
 
@@ -329,10 +328,10 @@ impl BinaryMessageIo<'_, '_> {
                 window: reply_window_for_message(message),
                 stats: StageReplyStats::default(),
             };
-            if let Some(return_stream) = self.return_channels.get_mut(PredictionReturnKey::new(
-                message.request_id,
-                message.session_id,
-            )) {
+            if let Some(return_stream) = self
+                .return_egress
+                .get_mut(PredictionReturnKey::from_message(message))
+            {
                 direct_return::send_direct_prediction_return(return_stream, reply)
                     .context("send discarded verify window reply")?;
             } else {
@@ -372,7 +371,7 @@ fn dispatch_binary_control(
             io.request_summary,
             io.async_forwarder.as_mut(),
             io.session_tracker,
-            io.return_channels,
+            io.return_egress,
         )?;
         return Ok(None);
     }
@@ -439,7 +438,7 @@ fn dispatch_binary_control(
             io.pending_prefill_replies,
             io.pending_reply_stats,
             io.async_forwarder.as_mut(),
-            io.return_channels,
+            io.return_egress,
         )?;
         return Ok(None);
     }
@@ -464,7 +463,7 @@ fn dispatch_binary_control(
             io.pending_prefill_replies,
             io.pending_reply_stats,
             io.async_forwarder.as_mut(),
-            io.return_channels,
+            io.return_egress,
         )?;
         return Ok(None);
     }

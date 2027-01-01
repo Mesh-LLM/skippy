@@ -25,7 +25,7 @@ use super::{
         maybe_record_binary_full_prefill, prepare_prefix_cache_control,
     },
     binary_messaging::reply::configure_prediction_return_stream,
-    direct_return::{PredictionReturnKey, SessionReturnChannels},
+    direct_return::{PredictionReturnKey, StageReturnEgress},
     kv_eviction::{
         BinaryProactiveEviction, BinaryProactiveEvictionPlan,
         evict_binary_resident_prefix_for_decode,
@@ -44,6 +44,7 @@ enum RestorePrefillDecodeRoute {
     DirectHit,
 }
 
+#[must_use]
 fn restore_prefill_decode_route(
     local_hit: bool,
     has_downstream: bool,
@@ -75,18 +76,17 @@ pub(super) fn handle_binary_restore_prefill_decode_control(
     activation_width: i32,
     control_started: Instant,
     mut control_stats: StageReplyStats,
-    return_channels: &mut SessionReturnChannels<'_>,
+    return_egress: &mut StageReturnEgress<'_>,
     downstream_connect_timeout_secs: u64,
     native_mtp_enabled: bool,
 ) -> Result<()> {
     let has_downstream = downstream.is_some();
-    if !has_downstream && let Some(prediction_return_sinks) = return_channels.pending_sinks() {
+    if !has_downstream && let StageReturnEgress::FinalStage(return_channels) = return_egress {
         configure_prediction_return_stream(
             config,
             topology,
             &message,
             downstream_connect_timeout_secs,
-            prediction_return_sinks,
             return_channels,
         );
     }
@@ -128,7 +128,7 @@ pub(super) fn handle_binary_restore_prefill_decode_control(
             topology,
             &message,
             downstream_connect_timeout_secs,
-            return_channels,
+            return_egress,
             StageReply {
                 kind: WireReplyKind::Ack,
                 predicted: 0,
@@ -270,7 +270,7 @@ pub(super) fn handle_binary_restore_prefill_decode_control(
         topology,
         &message,
         downstream_connect_timeout_secs,
-        return_channels,
+        return_egress,
         StageReply {
             kind: WireReplyKind::PredictedToken,
             predicted: predicted_token,
@@ -376,13 +376,10 @@ fn send_restore_decode_direct_reply(
     topology: Option<&StageTopology>,
     message: &StageWireMessage,
     downstream_connect_timeout_secs: u64,
-    return_channels: &mut SessionReturnChannels<'_>,
+    return_egress: &mut StageReturnEgress<'_>,
     reply: StageReply,
 ) -> Result<()> {
-    if let Some(stream) = return_channels.get_mut(PredictionReturnKey::new(
-        message.request_id,
-        message.session_id,
-    )) {
+    if let Some(stream) = return_egress.get_mut(PredictionReturnKey::from_message(message)) {
         return direct_return::send_direct_prediction_return(stream, reply);
     }
     send_one_off_direct_return(
@@ -404,8 +401,7 @@ fn send_one_off_direct_return(
     let mut stream = direct_return::open_prediction_return_stream(
         config,
         topology,
-        message.request_id,
-        message.session_id,
+        PredictionReturnKey::from_message(message),
         downstream_connect_timeout_secs,
     )?;
     direct_return::send_direct_prediction_return(&mut stream, reply)

@@ -57,9 +57,12 @@ use lifecycle::{
     DirectPredictionReturnPath, EmbeddedDecodeSummary, PipelinedCompositeWindow,
     begin_generation_lifecycle, can_seed_pipeline, compose_target_predictions,
     decode_uses_context_sideband, finish_generation_lifecycle, lifecycle_on_token,
-    mark_epoch_stale, pipelined_window_layout, prepare_direct_prediction_return,
-    queued_active_tokens, refill_pipeline_ngram_candidates, speculation_after_prefix_restore,
-    stale_window_id_range,
+    mark_epoch_stale, pipelined_window_layout, queued_active_tokens,
+    refill_pipeline_ngram_candidates, speculation_after_prefix_restore, stale_window_id_range,
+};
+pub(in crate::frontend) use lifecycle::{
+    PredictionReturnAttempt, ScopedPredictionReturn, begin_prediction_return_attempt,
+    register_scoped_prediction_return,
 };
 use serde_json::json;
 use skippy_inference_api::{InferenceError, InferenceResult};
@@ -91,33 +94,40 @@ impl StageOpenAiBackend {
 
         let wire_sampling = wire_sampling_config(request.sampling);
         let session_key = request.ids.session_id.to_string();
-        let lane_pool = request.lane_pool.as_ref().ok_or_else(|| {
+        let lane_pool = request.lane_pool.clone().ok_or_else(|| {
             InferenceError::backend("embedded stage 0 has no downstream lane pool")
         })?;
         let mut lane = lane_pool.checkout(request.ids)?;
-        let direct_prediction_return = prepare_direct_prediction_return(&request);
         let mut cache_stats = GenerationCacheStats::default();
         let mut lifecycle = begin_generation_lifecycle(self, &request);
         let mut progress = GenerationProgress::default();
 
         let result = (|| {
-            let mut on_token = lifecycle_on_token(&mut lifecycle, &request, on_token);
-            let downstream = &mut lane.stream;
+            let (lane_scope, downstream) = lane.split_mut();
             let Some(prefill_phase::CompletedPrefill {
                 token_count: prefill_token_count,
                 chain_cache_restored: prefill_chain_cache_restored,
                 mut fused_first_decode,
+                prediction_return_attempt,
             }) = (prefill_phase::EmbeddedPrefill {
                 backend: self,
                 request: &request,
                 session_key: &session_key,
-                lane_pool,
+                lane_pool: &lane_pool,
                 wire_sampling: &wire_sampling,
+                lane_scope,
             })
             .run(downstream, &mut cache_stats, &mut progress.cancelled)?
             else {
                 return Ok(());
             };
+            let direct_prediction_return = prediction_return_attempt
+                .as_ref()
+                .map(PredictionReturnAttempt::path);
+            let prediction_return = prediction_return_attempt
+                .as_ref()
+                .map(PredictionReturnAttempt::receiver);
+            let mut on_token = lifecycle_on_token(&mut lifecycle, &request, on_token);
 
             progress.prefill_completed = true;
             decode::run_embedded_decode(
@@ -125,6 +135,7 @@ impl StageOpenAiBackend {
                 decode::EmbeddedDecodeInput {
                     request: &request,
                     downstream,
+                    prediction_return,
                     session_key: &session_key,
                     wire_sampling: &wire_sampling,
                     prefill_token_count,
@@ -140,7 +151,7 @@ impl StageOpenAiBackend {
 
         self.settle_embedded_generation(
             &request,
-            lane_pool,
+            &lane_pool,
             lane,
             lifecycle,
             progress,
@@ -396,7 +407,7 @@ mod tests {
             downstream_wire_condition: WireCondition::new(0.0, None).unwrap(),
             prefill_reply_credit_limit: 0,
             lane_pool: Some(lane_pool.clone()),
-            prediction_return: None,
+            prediction_returns: None,
             upstream_return_target:
                 crate::binary_transport::direct_return::UpstreamReturnTarget::DirectToFinal,
             draft: None,
@@ -424,7 +435,7 @@ mod tests {
         };
 
         let mut lane = lane_pool.checkout(&ids).expect("checkout lane");
-        let retired_lane_id = lane.id;
+        let retired_lane_serial = lane.serial();
         let mut lifecycle = super::lifecycle::begin_generation_lifecycle(&backend, &request);
         lifecycle.commit(42, Duration::from_millis(5));
         let canceller = {
@@ -481,7 +492,7 @@ mod tests {
         let replacement = lane_pool
             .checkout_pooled(&ids)
             .expect("replacement lane checkout");
-        assert_ne!(replacement.id, retired_lane_id);
+        assert_ne!(replacement.serial(), retired_lane_serial);
 
         ingress.observations.lock().unwrap().clear();
         let failure_lifecycle = super::lifecycle::begin_generation_lifecycle(&backend, &request);
@@ -609,7 +620,7 @@ mod tests {
             downstream_wire_condition: WireCondition::new(0.0, None).unwrap(),
             prefill_reply_credit_limit: 0,
             lane_pool: Some(lane_pool.clone()),
-            prediction_return: None,
+            prediction_returns: None,
             upstream_return_target:
                 crate::binary_transport::direct_return::UpstreamReturnTarget::DirectToFinal,
             draft: None,
@@ -637,7 +648,7 @@ mod tests {
         };
 
         let first_lane = lane_pool.checkout(&ids).expect("checkout first lane");
-        let first_lane_id = first_lane.id;
+        let first_lane_serial = first_lane.serial();
         let poll_cancel_lifecycle =
             super::lifecycle::begin_generation_lifecycle(&backend, &request);
         let mut cache_stats = GenerationCacheStats::default();
@@ -670,8 +681,8 @@ mod tests {
         let second_lane = lane_pool
             .checkout_pooled(&ids)
             .expect("checkout second lane");
-        let second_lane_id = second_lane.id;
-        assert_ne!(second_lane_id, first_lane_id);
+        let second_lane_serial = second_lane.serial();
+        assert_ne!(second_lane_serial, first_lane_serial);
 
         ingress.observations.lock().unwrap().clear();
         let stop_fail_lifecycle = super::lifecycle::begin_generation_lifecycle(&backend, &request);
@@ -701,7 +712,7 @@ mod tests {
         let third_lane = lane_pool
             .checkout_pooled(&ids)
             .expect("checkout third lane");
-        assert_ne!(third_lane.id, second_lane_id);
+        assert_ne!(third_lane.serial(), second_lane_serial);
         drop(third_lane);
         let _peer = server.join().expect("mock downstream server");
     }

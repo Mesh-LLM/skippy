@@ -204,3 +204,110 @@ fn a_pick_on_an_attention_layer_opens_no_region() {
     let opening = recorder.open(&attention_at(1, 3), &replayer).unwrap();
     assert!(opening.recurrent.is_empty());
 }
+
+#[test]
+fn one_long_chat_on_a_hybrid_stage_keeps_its_receipts() {
+    // Scaled hybrid state (~63 KiB) against a 1 MiB lineage budget (16 states).
+    let state_bytes = 30 * (32 * 128 * 128 + 3 * (32 * 128 + 2 * 16 * 128)) * 4 / 1024;
+    let recorder = Recorder::new(0, STAGES[0].clone(), "cpu").with_lineage_input_bytes(1 << 20);
+    recorder.set_recurrent(true);
+    let stage = Stage::new(0);
+    for turn in 0..22 {
+        recorder.record_state(1, Some(&vec![turn as u8; state_bytes]));
+        let mut one = ubatch(&[(1, turn)], &[turn as u32], true);
+        one.input = None;
+        record_on(&recorder, &stage, one);
+        let id = format!("r{turn}");
+        recorder
+            .commit(&id, 1, TurnId::default(), turn as u32..turn as u32 + 1)
+            .unwrap();
+        if turn < 21 {
+            recorder.release_pin(&id);
+        }
+    }
+    assert!(recorder.prefix_is_replayable(1, 21));
+    // Position 1 had its start_state evicted past the budget, so opening it
+    // replays from position 0 (no seeded state) while position 20 still uses
+    // its checkpoint state.
+    let replayer = FakeReplayer::for_stage(0);
+    let mut ch = challenge(&[(0, &[1, 20, 21])]);
+    ch.receipt_id = "r21".into();
+    let opened = recorder.open(&ch, &replayer).unwrap();
+    assert_eq!(opened.prefix.len(), 2);
+    assert_eq!(opened.prefix[0].position, 1);
+    assert_eq!(opened.prefix[1].position, 20);
+}
+
+#[test]
+fn spaced_state_eviction_bounds_prefix_replay_length_on_long_chats() {
+    // Same scaled Qwen3.5-35B-A3B state (~63 KiB) against a 1 MiB budget
+    // (16 states), run out to 64 turns. Spacing out evicted states keeps the
+    // worst-case prefix replay chain short instead of replaying from pos 0.
+    let state_bytes = 30 * (32 * 128 * 128 + 3 * (32 * 128 + 2 * 16 * 128)) * 4 / 1024;
+    let recorder = Recorder::new(0, STAGES[0].clone(), "cpu").with_lineage_input_bytes(1 << 20);
+    recorder.set_recurrent(true);
+    let stage = Stage::new(0);
+    for turn in 0..64 {
+        recorder.record_state(1, Some(&vec![turn as u8; state_bytes]));
+        let mut one = ubatch(&[(1, turn)], &[turn as u32], true);
+        one.input = None;
+        record_on(&recorder, &stage, one);
+        let id = format!("r{turn}");
+        recorder
+            .commit(&id, 1, TurnId::default(), turn as u32..turn as u32 + 1)
+            .unwrap();
+        if turn < 63 {
+            recorder.release_pin(&id);
+        }
+    }
+    let mut worst_chain = 0usize;
+    let mut kept_checkpoints = 0usize;
+    {
+        let guard = recorder.lock();
+        let turn = guard.committed.back().unwrap();
+        for pos in 0..63u32 {
+            let (chain, state) = guard
+                .cells
+                .recurrent_lineage_chain(&turn.prefix, pos)
+                .unwrap();
+            worst_chain = worst_chain.max(chain.len());
+            if pos > 0 && chain.len() == 1 && state.is_some() {
+                kept_checkpoints += 1;
+            }
+        }
+    }
+    assert!(
+        worst_chain <= 6,
+        "expected spaced checkpoints to keep worst replay <= 6 ubatches, got {worst_chain}"
+    );
+    assert!(
+        kept_checkpoints >= 15,
+        "expected spaced checkpoints retained within the budget, got {kept_checkpoints}"
+    );
+    let replayer = FakeReplayer::for_stage(0);
+    let mut ch = challenge(&[(0, &[1, 31, 63])]);
+    ch.receipt_id = "r63".into();
+    let opened = recorder.open(&ch, &replayer).unwrap();
+    assert_eq!(opened.prefix.len(), 2);
+}
+
+#[test]
+fn prefix_is_replayable_rejects_dropped_or_tainted_prefixes() {
+    // Later-stage input budget eviction drops `run.record` for old runs.
+    let recorder = Recorder::new(1, STAGES[1].clone(), "cpu").with_lineage_input_bytes(8);
+    let stage = Stage::new(1);
+    record_on(&recorder, &stage, ubatch(&[(1, 0), (1, 1)], &[0, 1], true));
+    assert!(recorder.prefix_is_replayable(1, 2));
+    record_on(&recorder, &stage, ubatch(&[(1, 2), (1, 3)], &[2, 3], true));
+    // Input budget dropped the earlier run's ubatch record.
+    assert!(!recorder.prefix_is_replayable(1, 2));
+
+    // Loading saved state marks the sequence unreplayable.
+    let stage0 = Recorder::new(0, STAGES[0].clone(), "cpu");
+    let mut u = ubatch(&[(2, 0)], &[0], true);
+    u.input = None;
+    record_on(&stage0, &Stage::new(0), u);
+    assert!(stage0.prefix_is_replayable(2, 1));
+    stage0.memory_op(MemoryOp::StateRead, 2, -1, -1, -1);
+    assert!(!stage0.prefix_is_replayable(2, 1));
+}

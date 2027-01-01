@@ -2,7 +2,7 @@
 
 use serde::{
     Deserialize, Deserializer, Serialize, Serializer,
-    de::{Error as _, MapAccess, SeqAccess, Visitor},
+    de::{MapAccess, SeqAccess, Visitor},
 };
 use serde_json::Value;
 use std::{
@@ -33,6 +33,18 @@ impl ResponseFormat {
     pub fn schema_json(&self) -> Option<&str> {
         self.schema_json.as_deref()
     }
+
+    /// Order the schema as `client`, if that is this schema in client order.
+    /// Responses and Messages requests reach this type through a `Value`.
+    /// Returns whether it is this schema.
+    pub(crate) fn order_schema_as(&mut self, client: &OrderedJson) -> bool {
+        let same = self.schema_json.is_some()
+            && self.value["json_schema"]["schema"] == Value::from(client.clone());
+        if same {
+            self.schema_json = Some(client.schema_json());
+        }
+        same
+    }
 }
 
 impl Deref for ResponseFormat {
@@ -49,11 +61,7 @@ impl From<Value> for ResponseFormat {
         let schema_json = value
             .get("json_schema")
             .and_then(|format| format.get("schema"))
-            .map(|schema| {
-                let mut schema = OrderedJson::from(schema.clone());
-                schema.spell_nullable();
-                Value::from(schema).to_string()
-            });
+            .map(|schema| OrderedJson::from(schema.clone()).schema_json());
         Self { value, schema_json }
     }
 }
@@ -70,13 +78,7 @@ impl<'de> Deserialize<'de> for ResponseFormat {
         let schema_json = format
             .get("json_schema")
             .and_then(|format| format.get("schema"))
-            .map(|schema| {
-                let mut schema = schema.clone();
-                schema.spell_nullable();
-                serde_json::to_string(&schema)
-            })
-            .transpose()
-            .map_err(D::Error::custom)?;
+            .map(OrderedJson::schema_json);
         Ok(Self {
             value: format.into(),
             schema_json,
@@ -87,21 +89,28 @@ impl<'de> Deserialize<'de> for ResponseFormat {
 /// JSON whose object members stay in document order. A repeated member keeps
 /// its first position and its last value, so the names are unique and the
 /// values are the ones `Value` holds for the same document.
-#[derive(Clone)]
-enum OrderedJson {
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum OrderedJson {
     Scalar(Value),
     Array(Vec<OrderedJson>),
     Object(Vec<(String, OrderedJson)>),
 }
 
 impl OrderedJson {
-    fn get(&self, name: &str) -> Option<&Self> {
+    pub(crate) fn get(&self, name: &str) -> Option<&Self> {
         let Self::Object(members) = self else {
             return None;
         };
         members
             .iter()
             .find_map(|(member, value)| (member == name).then_some(value))
+    }
+
+    /// Compact JSON of this schema with `nullable` spelled in JSON Schema.
+    fn schema_json(&self) -> String {
+        let mut schema = self.clone();
+        schema.spell_nullable();
+        serde_json::to_string(&schema).expect("JSON with string keys serializes")
     }
 
     /// Replaces `"type": T, "nullable": true` by `"type": [T, "null"]` in this
@@ -335,6 +344,21 @@ mod tests {
                 Some(read.to_string().as_str())
             );
         }
+    }
+
+    #[test]
+    fn only_the_same_schema_gives_its_order() {
+        let mut format = ResponseFormat::from(json!({"json_schema": {"schema": {"b": 1, "a": 2}}}));
+        for (client, schema) in [
+            (r#"{"b":1,"a":3}"#, r#"{"a":2,"b":1}"#),
+            (r#"{"b":1,"a":2}"#, r#"{"b":1,"a":2}"#),
+        ] {
+            format.order_schema_as(&serde_json::from_str(client).unwrap());
+            assert_eq!(format.schema_json(), Some(schema));
+        }
+        let mut format = ResponseFormat::from(json!({"type": "text"}));
+        format.order_schema_as(&Value::Null.into());
+        assert_eq!(format.schema_json(), None);
     }
 
     #[test]
