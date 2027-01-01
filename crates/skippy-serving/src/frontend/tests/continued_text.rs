@@ -19,9 +19,10 @@ const PARTS: &str = r#"[
 /// Granite 3.3 do.
 const SKIPS_SPACE: &str = "0,1,3";
 const MAY_THINK: &str = "0,9,3";
+const SKIPS_SPACE_MAY_THINK: &str = "0,1,9,3";
 const PLAIN: &str = "0,3";
 
-fn metadata(generation_prompt: &str, parser: &str, continues_text: bool) -> String {
+fn metadata(generation_prompt: &str, parser: &str) -> String {
     let parser = format!(
         r#"{{"parsers":{PARTS},{{"type":"sequence","children":[{parser}]}}],"rules":{{}},"root":10,"tokens":{{}}}}"#
     );
@@ -29,7 +30,6 @@ fn metadata(generation_prompt: &str, parser: &str, continues_text: bool) -> Stri
         "chat_format": 2,
         "generation_prompt": generation_prompt,
         "chat_parser": parser,
-        "continues_text": continues_text,
     })
     .to_string()
 }
@@ -91,8 +91,13 @@ fn the_new_text_of_a_continued_answer_keeps_its_whitespace() -> Result<()> {
 
     // The second generation prompt ends with a line break that its parser
     // takes for the start of the answer.
-    for (generation_prompt, parser) in [("A:", SKIPS_SPACE), ("A:\n", PLAIN), ("A:", MAY_THINK)] {
-        let metadata = metadata(generation_prompt, parser, true);
+    for (generation_prompt, parser) in [
+        ("A:", SKIPS_SPACE),
+        ("A:\n", PLAIN),
+        ("A:", MAY_THINK),
+        ("A:\n", SKIPS_SPACE_MAY_THINK),
+    ] {
+        let metadata = backend.with_continued_text(&request, metadata(generation_prompt, parser));
         for pieces in [
             [" of", " the", " week"],
             ["ys", " of", " the"],
@@ -103,25 +108,32 @@ fn the_new_text_of_a_continued_answer_keeps_its_whitespace() -> Result<()> {
         ] {
             assert_eq!(read(&metadata, &pieces)?, content(&pieces.concat()));
         }
+        if ![MAY_THINK, SKIPS_SPACE_MAY_THINK].contains(&parser) {
+            continue;
+        }
+        // A model that still thinks after the text it was given, or writes an
+        // empty block.
+        for (thought, answer) in [
+            ("Why", "\n\nSo"),
+            ("", "\n\nSo"),
+            ("\n\n", "\n\nSo"),
+            ("", "\n\n"),
+        ] {
+            assert_eq!(
+                read(&metadata, &["\n<think>", thought, "</think>", answer])?,
+                (thought.trim().to_string(), format!("\n{answer}"))
+            );
+        }
     }
-
-    // A model that still thinks after the text it was given.
-    assert_eq!(
-        read(
-            &metadata("A:", MAY_THINK, true),
-            &["\n<think>", "Why", "</think>", "\n\nSo"]
-        )?,
-        ("Why".to_string(), "\n\n\nSo".to_string())
-    );
 
     // An answer from its start reads as the parser has it.
     let pieces = [" of", " the", " week"];
     assert_eq!(
-        read(&metadata("A:", SKIPS_SPACE, false), &pieces)?,
+        read(&metadata("A:", SKIPS_SPACE), &pieces)?,
         content("of the week")
     );
     assert_eq!(
-        read(&metadata("A:\n", PLAIN, false), &pieces)?,
+        read(&metadata("A:\n", PLAIN), &pieces)?,
         content("\n of the week")
     );
     Ok(())
