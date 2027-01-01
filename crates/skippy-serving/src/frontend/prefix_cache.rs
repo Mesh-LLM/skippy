@@ -184,6 +184,25 @@ pub(super) struct EmbeddedReplayCheckpointRecord<'a> {
     pub(super) chat_sampling_metadata: Option<&'a str>,
 }
 
+/// KV cells kept free for the next answer tokens of each lane. They are checked
+/// every half of it, so the other half covers verify windows in flight.
+const ANSWER_ROOM_TOKENS: usize = crate::frontend::DECODE_BATCH_HEADROOM_TOKENS;
+
+/// Cells to keep free before a lane decodes on. The other lanes write to the
+/// same pool until its next check.
+fn answer_room(remaining_tokens: usize, lane_count: u32) -> u64 {
+    let other_lanes = u64::from(lane_count.saturating_sub(1));
+    other_lanes
+        .saturating_mul(ANSWER_ROOM_TOKENS as u64)
+        .saturating_add(remaining_tokens.min(ANSWER_ROOM_TOKENS) as u64)
+}
+
+/// When an answer must next check that its pool still has room.
+#[derive(Debug, Default)]
+pub(super) struct AnswerRoom {
+    next_check: usize,
+}
+
 impl StageOpenAiBackend {
     pub(super) fn embedded_exact_checkpoint_boundary(
         &self,
@@ -232,6 +251,31 @@ impl StageOpenAiBackend {
             chat_template_id: ids.cache.namespace(),
             seq: Some(ids.session_id),
         }
+    }
+
+    /// Evict cached prefixes before a long answer runs out of cells. Nothing
+    /// else evicts for a generation that decodes outside the planned batches
+    /// once its prompt is prefilled.
+    pub(super) fn keep_answer_room(
+        &self,
+        room: &mut AnswerRoom,
+        session_id: &str,
+        ids: &InferenceGenerationIds,
+        decoded_tokens: usize,
+        max_tokens: usize,
+    ) -> InferenceResult<()> {
+        if decoded_tokens < room.next_check {
+            return Ok(());
+        }
+        room.next_check = decoded_tokens + ANSWER_ROOM_TOKENS / 2;
+        self.evict_embedded_stage0_resident_prefix(
+            session_id,
+            ids,
+            answer_room(
+                max_tokens.saturating_sub(decoded_tokens),
+                self.config.lane_count,
+            ),
+        )
     }
 
     /// Make room in the KV pool for the next `upcoming_tokens` of a session.
@@ -1514,5 +1558,13 @@ mod tests {
                 "an RNG-backed request must not look up even a pre-existing token"
             );
         }
+    }
+
+    #[test]
+    fn an_answer_keeps_room_for_the_lanes_that_share_its_pool() {
+        let room = ANSWER_ROOM_TOKENS as u64;
+        assert_eq!(answer_room(4_096, 1), room);
+        assert_eq!(answer_room(100, 1), 100);
+        assert_eq!(answer_room(100, 4), 3 * room + 100);
     }
 }

@@ -1,3 +1,4 @@
+use crate::frontend::admission::GenerationTokenReservation;
 use crate::frontend::generation::{
     EmbeddedStageZeroGeneration, GenAiOperation, GenAiUsage, GeneratedText, GenerationTokenLimit,
     InferenceBackendMode, InferenceGenerationIds, LocalGeneration, PhaseTimer,
@@ -11,6 +12,7 @@ use serde_json::{Value, json};
 use skippy_inference_api::{InferenceError, InferenceResult, generation::GenerationRequest};
 use skippy_runtime::{ModelWorkload, SamplingConfig};
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::time::Instant;
 
 pub(super) fn resident_capacity_target_tokens(prompt_token_count: usize) -> u64 {
@@ -54,7 +56,7 @@ impl StageOpenAiBackend {
         prompt: PreparedGenerationPrompt,
         max_tokens: GenerationTokenLimit,
         prepared_text: Option<PreparedTextPrompt>,
-        token_budget_stats: (usize, usize),
+        token_reservation: Option<Arc<GenerationTokenReservation>>,
         stop: Option<&skippy_inference_api::StopSequence>,
         mut sampling: SamplingConfig,
         hook_request: Option<GenerationRequest>,
@@ -83,6 +85,7 @@ impl StageOpenAiBackend {
             return self.generate_multimodal_text(
                 prompt,
                 max_tokens,
+                token_reservation,
                 stop,
                 sampling,
                 hook_request,
@@ -143,6 +146,12 @@ impl StageOpenAiBackend {
         if cancellation.is_some_and(skippy_inference_api::CancellationToken::is_cancelled) {
             return Err(InferenceError::backend("request cancelled"));
         }
+        let token_budget_stats = token_reservation.as_ref().map_or((0, 0), |reservation| {
+            (
+                reservation.tokens(),
+                reservation.active_tokens_after_reservation(),
+            )
+        });
         self.report_text_admission(&ids, prompt_token_ids.len(), max_tokens, token_budget_stats);
         let _resident_capacity_reservation = match self.kv.as_ref() {
             Some(kv) => kv

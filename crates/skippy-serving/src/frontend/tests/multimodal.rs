@@ -63,6 +63,7 @@ fn multimodal_smoke_fixture() -> Result<Option<MultimodalSmokeFixture>> {
             image_path.display()
         );
     }
+    skippy_runtime::test_support::require_native_runtime();
     let layer_end = model_layer_count(&model_path)?;
     let activation_width = env_i32(MM_ACTIVATION_WIDTH_ENV)?
         .map(Ok)
@@ -543,18 +544,16 @@ async fn real_multimodal_length_limit_then_next_image_uses_clean_lane_when_fixtu
     Ok(())
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn real_multimodal_split_smoke_when_fixture_is_set() -> Result<()> {
-    let Some(fixture) = multimodal_smoke_fixture()? else {
-        return Ok(());
-    };
-    let Some(split_layer) = split_layer_for_fixture(&fixture)? else {
-        return Ok(());
-    };
+/// A two-stage backend on this machine, with the handle of its last stage.
+async fn split_smoke_backend(
+    fixture: &MultimodalSmokeFixture,
+    split_layer: u32,
+    kv_cache: Option<skippy_protocol::StageKvCacheConfig>,
+) -> Result<(crate::embedded::EmbeddedServerHandle, StageOpenAiBackend)> {
     let stage1_addr = available_loopback_addr()?;
     let stage0_addr = available_loopback_addr()?;
     let mut stage1_config = multimodal_stage_config(
-        &fixture,
+        fixture,
         "stage-1",
         1,
         split_layer,
@@ -568,7 +567,9 @@ async fn real_multimodal_split_smoke_when_fixture_is_set() -> Result<()> {
         endpoint: stage0_addr.to_string(),
     });
     let mut stage0_config =
-        multimodal_stage_config(&fixture, "stage-0", 0, 0, split_layer, stage0_addr);
+        multimodal_stage_config(fixture, "stage-0", 0, 0, split_layer, stage0_addr);
+    stage0_config.kv_cache.clone_from(&kv_cache);
+    stage1_config.kv_cache = kv_cache;
     // Force media/text chunks to cross native microbatch boundaries. Every
     // activation row must be captured before the next graph replaces it.
     stage0_config.n_batch = Some(256);
@@ -648,6 +649,9 @@ async fn real_multimodal_split_smoke_when_fixture_is_set() -> Result<()> {
     let lane_pool = PersistentStageLanePool::new(&stage0_config, 1, 5, telemetry.clone())?
         .context("create split smoke lane pool")?;
     let runtime = load_runtime(&stage0_config)?.context("load stage-0 smoke runtime")?;
+    let kv =
+        KvStageIntegration::from_runtime_with_l3_manager(&stage0_config, &runtime, None, None)?
+            .map(Arc::new);
     let ctx_size = usize::try_from(stage0_config.ctx_size).unwrap_or(usize::MAX);
     let iteration_scheduler = IterationScheduler::new(
         runtime.clone(),
@@ -676,7 +680,8 @@ async fn real_multimodal_split_smoke_when_fixture_is_set() -> Result<()> {
         mode: InferenceBackendMode::EmbeddedStageZero {
             stage_coordinator: None,
             config: stage0_config,
-            prefill_chunk_policy: PrefillChunkPolicy::Fixed { chunk_size: 64 },
+            // A text chunk has to fit one native microbatch.
+            prefill_chunk_policy: PrefillChunkPolicy::Fixed { chunk_size: 32 },
             activation_width: fixture.activation_width,
             downstream_wire_condition: WireCondition::new(0.0, None)?,
             prefill_reply_credit_limit: 0,
@@ -712,13 +717,25 @@ async fn real_multimodal_split_smoke_when_fixture_is_set() -> Result<()> {
         generation_receipt: None,
         generation_lifecycle: None,
         linear_proposal_ingress: None,
-        kv: None,
+        kv,
         iteration_scheduler,
         speculative_block_policy: Arc::new(Mutex::new(
             skippy_scheduler::SpeculativeBlockPolicy::new(),
         )),
         decision_calibration: None,
     };
+    Ok((stage1_handle, backend))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn real_multimodal_split_smoke_when_fixture_is_set() -> Result<()> {
+    let Some(fixture) = multimodal_smoke_fixture()? else {
+        return Ok(());
+    };
+    let Some(split_layer) = split_layer_for_fixture(&fixture)? else {
+        return Ok(());
+    };
+    let (stage1_handle, backend) = split_smoke_backend(&fixture, split_layer, None).await?;
     let response = backend
         .chat_completion(multimodal_chat_request(&fixture)?)
         .await;
@@ -727,6 +744,70 @@ async fn real_multimodal_split_smoke_when_fixture_is_set() -> Result<()> {
     let response = response?;
     validate_image_response(&response)?;
     Ok(())
+}
+
+/// Short conversations fill the pool before the image, so the cells left after
+/// its prefill cannot hold the reply.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn real_multimodal_split_reply_evicts_a_full_pool_when_fixture_is_set() -> Result<()> {
+    const REPLY_TOKENS: u32 = 600;
+    let Some(fixture) = multimodal_smoke_fixture()? else {
+        return Ok(());
+    };
+    let Some(split_layer) = split_layer_for_fixture(&fixture)? else {
+        return Ok(());
+    };
+    let kv_cache = serde_json::from_value(json!({
+        "mode": "lookup-record",
+        "max_entries": 256,
+        "min_tokens": 32,
+        "shared_prefix_stride_tokens": 32,
+    }))?;
+    let (stage1_handle, mut backend) =
+        split_smoke_backend(&fixture, split_layer, Some(kv_cache)).await?;
+    // Text drafting needs a direct return path, which this backend has not.
+    backend.speculative = SpeculativeDecodeConfig::default();
+    let kv = backend.kv.clone().context("split smoke prefix cache")?;
+    let resident_tokens = || kv.radix.lock().unwrap().stats().resident_tokens;
+
+    let result = async {
+        let mut conversation = 0;
+        let mut filled = 0;
+        // The pool is full once a conversation had to evict an earlier one.
+        loop {
+            anyhow::ensure!(conversation < 200, "the prefixes do not fill the pool");
+            let text = format!(
+                "Note {conversation}. {}",
+                "river stone cloud lamp ".repeat(12)
+            );
+            let request = serde_json::from_value::<ChatCompletionRequest>(json!({
+                "model": "mm-smoke",
+                "messages": [{"role": "user", "content": text}],
+                "max_tokens": 1,
+                "temperature": 0.0
+            }))?;
+            backend.chat_completion(request.into()).await?;
+            conversation += 1;
+            let resident = resident_tokens();
+            if resident <= filled {
+                break;
+            }
+            filled = resident;
+        }
+        let mut request = multimodal_chat_request_with_max_tokens(&fixture, REPLY_TOKENS)?;
+        request.extra.insert("ignore_eos".into(), json!(true));
+        let response = backend.chat_completion(request).await?;
+        anyhow::ensure!(
+            response.usage.completion_tokens == REPLY_TOKENS,
+            "the reply stopped early: {:?}",
+            response.usage
+        );
+        anyhow::ensure!(resident_tokens() < filled, "the image evicted nothing");
+        Ok(())
+    }
+    .await;
+    stage1_handle.shutdown().await?;
+    result
 }
 
 #[test]
@@ -1035,6 +1116,7 @@ fn cancelled_split_multimodal_decode_skips_stop_ack_and_replaces_lane() {
     let request = SplitMultimodalGeneration {
         prompt: PreparedGenerationPrompt::text("describe".to_string()),
         max_tokens: GenerationTokenLimit::Explicit(4),
+        token_reservation: None,
         stop: None,
         sampling: skippy_runtime::SamplingConfig::default(),
         cancellation: Some(&cancellation),
@@ -1221,6 +1303,7 @@ fn cancelled_split_multimodal_prefill_forward_retires_and_replaces_lane() {
     let request = SplitMultimodalGeneration {
         prompt: PreparedGenerationPrompt::text("describe".to_string()),
         max_tokens: GenerationTokenLimit::Explicit(4),
+        token_reservation: None,
         stop: None,
         sampling: skippy_runtime::SamplingConfig::default(),
         cancellation: Some(&cancellation),

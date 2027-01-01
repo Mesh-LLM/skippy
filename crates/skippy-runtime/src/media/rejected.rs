@@ -27,7 +27,7 @@ impl std::error::Error for MediaRejected {}
 
 #[cfg(test)]
 mod tests {
-    use super::super::{MediaProjector, tokenize_media};
+    use super::super::{MediaProjector, MediaProjectorId, tokenize_media};
     use super::MediaRejected;
     use crate::MediaInput;
 
@@ -36,6 +36,7 @@ mod tests {
         crate::test_support::require_native_runtime();
         // Decoding an image never reads the projector.
         let projector = MediaProjector {
+            id: MediaProjectorId::next(),
             raw: std::ptr::null_mut(),
             marker: String::new(),
         };

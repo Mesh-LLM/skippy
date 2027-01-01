@@ -8,6 +8,7 @@ use crate::frontend::NativeMtpDraft;
 use crate::frontend::NativeMtpStats;
 use crate::frontend::SpeculativeDecodeConfig;
 use crate::frontend::admission::GenerationTokenBudget;
+use crate::frontend::admission::GenerationTokenReservation;
 use crate::frontend::decode_scheduler::VerifyWindowPipelineStats;
 use crate::frontend::generation::DraftRunner;
 use crate::frontend::generation::GenerationConcurrencyController;
@@ -446,6 +447,7 @@ impl EmbeddedStageZeroGeneration<'_> {
 pub(in crate::frontend) struct SplitMultimodalGeneration<'a> {
     pub(in crate::frontend) prompt: PreparedGenerationPrompt,
     pub(in crate::frontend) max_tokens: GenerationTokenLimit,
+    pub(in crate::frontend) token_reservation: Option<Arc<GenerationTokenReservation>>,
     pub(in crate::frontend) stop: Option<&'a skippy_inference_api::StopSequence>,
     pub(in crate::frontend) sampling: SamplingConfig,
     pub(in crate::frontend) cancellation: Option<&'a skippy_inference_api::CancellationToken>,

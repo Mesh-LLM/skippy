@@ -25,7 +25,6 @@ use crate::frontend::generation_receipt::complete_generation_before_cleanup;
 use crate::frontend::generation_receipt::is_cancelled_error;
 use crate::frontend::local_generation::LocalGenerationReceiptFinalization;
 use crate::frontend::request::wire_sampling_config;
-use crate::frontend::util::context_budget_completion_tokens;
 use crate::frontend::util::openai_backend_error;
 use crate::frontend::util::openai_io_error;
 use crate::frontend::util::openai_media_error;
@@ -49,7 +48,7 @@ use skippy_runtime::SamplingConfig;
 use std::sync::Arc;
 
 #[cfg(test)]
-pub(in crate::frontend) use multimodal_local::make_room_for_media;
+pub(in crate::frontend) use multimodal_local::{MediaRoom, make_room_for_media};
 
 #[derive(Default)]
 struct MultimodalReceipt {

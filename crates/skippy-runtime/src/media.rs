@@ -150,6 +150,19 @@ impl Drop for SpeechExternalDecodeGuard {
 pub(crate) struct MediaProjector {
     pub(crate) raw: *mut skippy_ffi::MtmdContext,
     marker: String,
+    id: MediaProjectorId,
+}
+
+/// Names one loaded projector for the life of the process. An address could
+/// be reused by a model loaded after this one is dropped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct MediaProjectorId(u64);
+
+impl MediaProjectorId {
+    fn next() -> Self {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        Self(NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+    }
 }
 
 type MediaFrameEval = (
@@ -216,9 +229,20 @@ pub struct TokenizedMedia {
     _bitmaps: Vec<MediaBitmap>,
     token_count: usize,
     position_count: usize,
+    projector: MediaProjectorId,
 }
 
 impl TokenizedMedia {
+    /// Chunks from another projector can abort the process in the native
+    /// encoder, so they are refused before any native call.
+    fn ensure_tokenized_by(&self, projector: &MediaProjector) -> Result<()> {
+        anyhow::ensure!(
+            self.projector == projector.id,
+            "media was tokenized by another model"
+        );
+        Ok(())
+    }
+
     /// The KV cells the prompt fills, for its text and its media together.
     pub fn token_count(&self) -> usize {
         self.token_count
@@ -318,6 +342,7 @@ fn tokenize_media(
         _bitmaps: bitmaps,
         token_count,
         position_count,
+        projector: projector.id,
     })
 }
 
@@ -396,6 +421,7 @@ impl MediaProjector {
             return Err(anyhow!("failed to load multimodal projector {path:?}"));
         }
         Ok(Self {
+            id: MediaProjectorId::next(),
             raw,
             marker: config.media_marker.clone().unwrap_or_else(Self::marker),
         })
@@ -659,6 +685,7 @@ impl StageModel {
         media: &TokenizedMedia,
     ) -> Result<(usize, u64)> {
         let projector = self.media_projector()?;
+        media.ensure_tokenized_by(projector)?;
         let token_count = media.token_count;
         let n_past = unsafe { skippy_ffi::skippy_session_position(session.raw) };
         if n_past < 0 {
@@ -739,6 +766,7 @@ impl StageModel {
         media: &TokenizedMedia,
     ) -> Result<MediaFrameEval> {
         let projector = self.media_projector()?;
+        media.ensure_tokenized_by(projector)?;
 
         struct ExternalDecodeGuard(*mut skippy_ffi::Session);
         impl Drop for ExternalDecodeGuard {
@@ -923,8 +951,20 @@ impl StageModel {
         ))
     }
 
-    /// `media` comes from this model's [`Self::tokenize_media`].
     pub fn prefill_media(
+        &self,
+        session: &mut StageSession,
+        prompt: &str,
+        media: &[MediaInput],
+        sampling: Option<&SamplingConfig>,
+    ) -> Result<MediaPrefill> {
+        let media = self.tokenize_media(prompt, media)?;
+        self.prefill_tokenized_media(session, &media, sampling)
+    }
+
+    /// Prefill `media`, which must come from this model's
+    /// [`Self::tokenize_media`].
+    pub fn prefill_tokenized_media(
         &self,
         session: &mut StageSession,
         media: &TokenizedMedia,
@@ -941,8 +981,19 @@ impl StageModel {
         })
     }
 
-    /// `media` comes from this model's [`Self::tokenize_media`].
     pub fn prefill_media_frame(
+        &self,
+        session: &mut StageSession,
+        prompt: &str,
+        media: &[MediaInput],
+    ) -> Result<MediaPrefillFrame> {
+        let media = self.tokenize_media(prompt, media)?;
+        self.prefill_tokenized_media_frame(session, &media)
+    }
+
+    /// Prefill `media`, which must come from this model's
+    /// [`Self::tokenize_media`], and keep the activations.
+    pub fn prefill_tokenized_media_frame(
         &self,
         session: &mut StageSession,
         media: &TokenizedMedia,
@@ -962,6 +1013,32 @@ impl StageModel {
 #[cfg(test)]
 mod tests {
     use super::clamp_image_min_tokens;
+    use super::{MediaChunks, MediaProjector, MediaProjectorId, TokenizedMedia};
+
+    #[test]
+    fn media_from_another_model_is_refused() {
+        let projector = || MediaProjector {
+            raw: std::ptr::null_mut(),
+            marker: String::new(),
+            id: MediaProjectorId::next(),
+        };
+        let (model_a, model_b) = (projector(), projector());
+        let media = TokenizedMedia {
+            _bitmap_ptrs: Vec::new(),
+            _prompt: Default::default(),
+            chunks: MediaChunks {
+                raw: std::ptr::null_mut(),
+            },
+            _bitmaps: Vec::new(),
+            token_count: 1,
+            position_count: 1,
+            projector: model_a.id,
+        };
+
+        media.ensure_tokenized_by(&model_a).unwrap();
+        let error = media.ensure_tokenized_by(&model_b).unwrap_err();
+        assert!(error.to_string().contains("another model"), "{error}");
+    }
 
     #[test]
     /// An unset image token floor must resolve inside the decode cap: the
