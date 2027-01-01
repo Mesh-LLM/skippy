@@ -146,13 +146,7 @@ impl StageOpenAiBackend {
         if cancellation.is_some_and(skippy_inference_api::CancellationToken::is_cancelled) {
             return Err(InferenceError::backend("request cancelled"));
         }
-        let token_budget_stats = token_reservation.as_ref().map_or((0, 0), |reservation| {
-            (
-                reservation.tokens(),
-                reservation.active_tokens_after_reservation(),
-            )
-        });
-        self.report_text_admission(&ids, prompt_token_ids.len(), max_tokens, token_budget_stats);
+        self.report_text_admission(&ids, prompt_token_ids.len(), max_tokens, &token_reservation);
         let _resident_capacity_reservation = match self.kv.as_ref() {
             Some(kv) => kv
                 .reserve_resident_capacity(
@@ -287,10 +281,16 @@ impl StageOpenAiBackend {
         ids: &InferenceGenerationIds,
         prompt_token_count: usize,
         max_tokens: u32,
-        token_budget_stats: (usize, usize),
+        token_reservation: &Option<Arc<GenerationTokenReservation>>,
     ) {
         let token_admit_timer = PhaseTimer::start();
-        let (reserved_tokens, active_reserved_tokens) = token_budget_stats;
+        let (reserved_tokens, active_reserved_tokens) =
+            token_reservation.as_ref().map_or((0, 0), |reservation| {
+                (
+                    reservation.tokens(),
+                    reservation.active_tokens_after_reservation(),
+                )
+            });
         let mut token_admit_attrs = self.openai_attrs(ids);
         token_admit_attrs.insert(
             "llama_stage.prompt_token_count".to_string(),
