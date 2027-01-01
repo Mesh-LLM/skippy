@@ -234,11 +234,12 @@ impl StageOpenAiBackend {
         }
     }
 
+    /// Make room in the KV pool for the next `upcoming_tokens` of a session.
     pub(super) fn evict_embedded_stage0_resident_prefix(
         &self,
         session_id: &str,
         ids: &InferenceGenerationIds,
-        target_tokens: Option<u64>,
+        upcoming_tokens: u64,
     ) -> InferenceResult<()> {
         let Some(kv) = self.kv.as_ref() else {
             return Ok(());
@@ -254,16 +255,11 @@ impl StageOpenAiBackend {
                         .context(
                             "activate embedded stage-0 session before resident-prefix eviction",
                         )?;
-                    if let Some(target_tokens) = target_tokens {
-                        scheduler_kv.evict_resident_prefix_for_tokens(
-                            runtime,
-                            &scheduler_session_id,
-                            target_tokens,
-                        )
-                    } else {
-                        scheduler_kv
-                            .evict_resident_prefix_for_decode_batch(runtime, &scheduler_session_id)
-                    }
+                    scheduler_kv.evict_resident_prefix_for_stage0(
+                        runtime,
+                        &scheduler_session_id,
+                        upcoming_tokens,
+                    )
                 })())
             },
         )?;
@@ -282,7 +278,7 @@ impl StageOpenAiBackend {
             Err(error) => (
                 "error",
                 Some(proactive_eviction_error_kind(error)),
-                target_tokens.unwrap_or_default(),
+                upcoming_tokens,
                 0,
                 0,
             ),
@@ -1004,7 +1000,11 @@ impl StageOpenAiBackend {
         }))
     }
 
-    pub(super) fn try_restore_embedded_split_prefill_and_decode(
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "fused split-prefill restore binds request context, token slice, sampling, and lane scope from its single caller"
+    )]
+    pub(super) fn try_restore_embedded_split_prefill_and_decode<'lane>(
         &self,
         request: &EmbeddedStageZeroGeneration<'_>,
         session_key: &str,
@@ -1012,7 +1012,13 @@ impl StageOpenAiBackend {
         prefill_tokens: &[i32],
         current: i32,
         wire_sampling: Option<WireSamplingConfig>,
-    ) -> InferenceResult<Option<EmbeddedFusedFirstDecode>> {
+        lane_scope: crate::frontend::generation::LaneReturnScope<'lane>,
+    ) -> InferenceResult<
+        Option<(
+            EmbeddedFusedFirstDecode,
+            Option<crate::frontend::embedded_generation::PredictionReturnAttempt<'lane>>,
+        )>,
+    > {
         let Some(kv) = self.kv.as_ref() else {
             return Ok(None);
         };
@@ -1109,6 +1115,14 @@ impl StageOpenAiBackend {
         reply_stats.kv_hit_stage_mask |= openai_stage_mask(request.config.stage_index);
         let stage0_compute_ms = stage0_timer.elapsed_ms();
 
+        let restore_attempt =
+            crate::frontend::embedded_generation::begin_prediction_return_attempt(
+                request, lane_scope,
+            )?;
+        let prediction_return_opened = restore_attempt.as_ref().is_some_and(|attempt| {
+            attempt.path()
+                == crate::frontend::decode_scheduler::DirectPredictionReturnPath::UpstreamOpened
+        });
         let fused_message =
             embedded_restore_prefill_decode_message(RestorePrefillDecodeMessageArgs {
                 request_id: request.ids.request_id,
@@ -1121,7 +1135,7 @@ impl StageOpenAiBackend {
                 sampling: wire_sampling,
                 chat_sampling_metadata: request.chat_sampling_metadata,
                 native_mtp_draft_tokens: request.native_mtp_draft_tokens(),
-                prediction_return_opened: request.prediction_return_opened(),
+                prediction_return_opened,
                 request_class: request.ids.request_class(),
             })?;
         let forwarded = forwarded_stage_message_view_timed(
@@ -1143,7 +1157,7 @@ impl StageOpenAiBackend {
         let wait_timer = PhaseTimer::start();
         let downstream_reply = super::embedded_execution::receive_embedded_stage_reply_one_of(
             downstream,
-            request.prediction_return.as_ref(),
+            restore_attempt.as_ref().map(|attempt| attempt.receiver()),
             &[WireReplyKind::PredictedToken, WireReplyKind::Ack],
             request.cancellation,
         )?;
@@ -1154,9 +1168,52 @@ impl StageOpenAiBackend {
             || downstream_reply.stats.kv_lookup_hits == 0;
         reply_stats.merge(downstream_reply.stats);
         if downstream_missed {
+            drop(restore_attempt);
             self.drop_embedded_split_restore(request, session_key, downstream);
             return Ok(None);
         }
+        self.emit_chain_restore_decode_hit_decision(request, prefill_tokens.len(), &reply_stats);
+        self.record_embedded_stage0_full_prompt_first_token(
+            session_key,
+            request.ids,
+            request.prompt_token_ids,
+            downstream_reply.predicted,
+            request.sampling,
+            request.chat_sampling_metadata,
+        )?;
+        Ok(Some((
+            EmbeddedFusedFirstDecode {
+                predicted: downstream_reply.predicted,
+                predicted_tokens: vec![downstream_reply.predicted],
+                native_mtp_draft: downstream_reply
+                    .native_mtp_draft
+                    .clone()
+                    .map(NativeMtpDraft::from_stage_draft),
+                reply_stats,
+                execution: EmbeddedExecutionStats {
+                    stage0_compute_ms,
+                    runtime_lock_wait_ms: token_runtime_lock_wait_ms,
+                    runtime_lock_hold_ms: token_runtime_lock_hold_ms,
+                    activation_encode_ms: forwarded.activation_encode_ms,
+                    output_activation_bytes: output.payload.len(),
+                    forward_activation_bytes: forwarded.activation.len(),
+                    forward_write_ms,
+                    downstream_wait_ms,
+                },
+                elapsed_ms: timer.elapsed_ms(),
+                token_phase: "fused-restore",
+                message_kind: "TryRestorePrefillDecode",
+            },
+            restore_attempt,
+        )))
+    }
+
+    fn emit_chain_restore_decode_hit_decision(
+        &self,
+        request: &EmbeddedStageZeroGeneration<'_>,
+        restored_tokens: usize,
+        reply_stats: &StageReplyStats,
+    ) {
         let mut attrs = self.openai_attrs(request.ids);
         attrs.insert(
             "skippy.kv.decision".to_string(),
@@ -1164,7 +1221,7 @@ impl StageOpenAiBackend {
         );
         attrs.insert(
             "skippy.kv.restored_tokens".to_string(),
-            json!(prefill_tokens.len()),
+            json!(restored_tokens),
         );
         attrs.insert(
             "skippy.kv.lookup_hits".to_string(),
@@ -1176,44 +1233,10 @@ impl StageOpenAiBackend {
         );
         insert_chain_prefix_cache_savings_attrs(
             &mut attrs,
-            chain_prefix_cache_savings(
-                &reply_stats,
-                prefill_tokens.len(),
-                request.activation_width,
-            ),
+            chain_prefix_cache_savings(reply_stats, restored_tokens, request.activation_width),
         );
         self.telemetry
             .emit("stage.openai_kv_lookup_decision", attrs);
-        self.record_embedded_stage0_full_prompt_first_token(
-            session_key,
-            request.ids,
-            request.prompt_token_ids,
-            downstream_reply.predicted,
-            request.sampling,
-            request.chat_sampling_metadata,
-        )?;
-        Ok(Some(EmbeddedFusedFirstDecode {
-            predicted: downstream_reply.predicted,
-            predicted_tokens: vec![downstream_reply.predicted],
-            native_mtp_draft: downstream_reply
-                .native_mtp_draft
-                .clone()
-                .map(NativeMtpDraft::from_stage_draft),
-            reply_stats,
-            execution: EmbeddedExecutionStats {
-                stage0_compute_ms,
-                runtime_lock_wait_ms: token_runtime_lock_wait_ms,
-                runtime_lock_hold_ms: token_runtime_lock_hold_ms,
-                activation_encode_ms: forwarded.activation_encode_ms,
-                output_activation_bytes: output.payload.len(),
-                forward_activation_bytes: forwarded.activation.len(),
-                forward_write_ms,
-                downstream_wait_ms,
-            },
-            elapsed_ms: timer.elapsed_ms(),
-            token_phase: "fused-restore",
-            message_kind: "TryRestorePrefillDecode",
-        }))
     }
 
     pub(super) fn drop_embedded_split_restore(
@@ -1245,12 +1268,6 @@ impl StageOpenAiBackend {
         .is_ok()
         {
             let _ = recv_reply(&mut *downstream);
-        }
-        // The stop closed the final stage's return stream for these ids; the
-        // request goes on under the same ids, and the end of that stream
-        // must not read as the end of the next attempt's.
-        if let Some(prediction_return) = request.prediction_return.as_ref() {
-            prediction_return.restart();
         }
     }
 }
@@ -1356,6 +1373,7 @@ mod tests {
                 shared_prefix_record_limit: 1,
                 prefill_admission: Default::default(),
                 retention: Default::default(),
+                pending_record_wait: Default::default(),
                 persistence: None,
             }),
             ..Default::default()
@@ -1448,6 +1466,7 @@ mod tests {
                 shared_prefix_record_limit: 1,
                 prefill_admission: Default::default(),
                 retention: Default::default(),
+                pending_record_wait: Default::default(),
                 persistence: None,
             }),
             ..Default::default()

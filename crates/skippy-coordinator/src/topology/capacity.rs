@@ -35,23 +35,63 @@ pub(super) fn candidate_bytes_per_layer(
     total.try_into().ok()
 }
 
+/// Placement and admission must price the same KV rows, including the
+/// draft cache held by the final stage. A scalar is sufficient only when
+/// the model has uniform KV costs across layers.
+pub fn required_layer_bytes(
+    weights: &[u64],
+    recurrent: &[u64],
+    kv_total: u64,
+    kv_by_layer: &[u64],
+    final_kv: u64,
+    context: u32,
+    lanes: usize,
+) -> Option<Vec<u64>> {
+    if weights.is_empty() || weights.len() != recurrent.len() {
+        return None;
+    }
+    if !kv_by_layer.is_empty()
+        && (kv_by_layer.len() != weights.len()
+            || kv_by_layer
+                .iter()
+                .try_fold(0u64, |n, &v| n.checked_add(v))?
+                != kv_total)
+    {
+        return None;
+    }
+    let mut costs = layer_required_bytes(
+        weights,
+        recurrent,
+        kv_total.div_ceil(weights.len() as u64),
+        kv_by_layer,
+        context,
+        lanes,
+    )?;
+    charge_final_layer_kv(&mut costs, final_kv, context, lanes)?;
+    Some(costs)
+}
+
 pub(super) fn layer_required_bytes(
     layer_weights: &[u64],
     recurrent_bytes_by_layer: &[u64],
     kv_per_layer: u64,
+    kv_by_layer: &[u64],
     context_length: u32,
     parallel_lanes: usize,
 ) -> Option<Vec<u64>> {
     layer_weights
         .iter()
         .zip(recurrent_bytes_by_layer.iter().copied())
-        .map(|(weight, recurrent_bytes)| {
-            candidate_bytes_per_layer(*weight, kv_per_layer, context_length, parallel_lanes)
-                .and_then(|base| {
+        .enumerate()
+        .map(|(i, (weight, recurrent_bytes))| {
+            let kv = kv_by_layer.get(i).copied().unwrap_or(kv_per_layer);
+            candidate_bytes_per_layer(*weight, kv, context_length, parallel_lanes).and_then(
+                |base| {
                     recurrent_bytes
                         .checked_mul(parallel_lanes as u64)
                         .and_then(|recurrent| base.checked_add(recurrent))
-                })
+                },
+            )
         })
         .collect()
 }
@@ -114,8 +154,10 @@ pub fn diagnostic_candidate_bytes_per_layer(
     .unwrap_or(u64::MAX)
 }
 
-/// Recheck a stage after its boundaries change, using the planner's exact
-/// per-layer accounting. Inputs must cover every model layer.
+/// Uniform KV only, with no extra final-stage KV or shared endpoint discount.
+/// For an exact recheck use [`super::PlacementInput::required_stage_bytes`]
+/// with the inputs used to plan the model.
+#[must_use]
 pub fn required_stage_bytes(
     layer_weights: &[u64],
     recurrent_bytes_by_layer: &[u64],
@@ -125,10 +167,14 @@ pub fn required_stage_bytes(
     layer_start: u32,
     layer_end: u32,
 ) -> Option<u64> {
+    if layer_weights.len() != recurrent_bytes_by_layer.len() || layer_start >= layer_end {
+        return None;
+    }
     let costs = layer_required_bytes(
         layer_weights,
         recurrent_bytes_by_layer,
         kv_per_layer,
+        &[],
         context_length,
         parallel_lanes,
     )?;
@@ -165,6 +211,16 @@ pub fn repriced_stage_weight_bytes(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn asymmetric_kv_follows_its_layer_and_keeps_the_draft_reserve() {
+        let costs = |kv: &[u64]| required_layer_bytes(&[10, 20], &[0, 3], 255, kv, 85, 10, 2);
+        assert_eq!(costs(&[170, 85]), Some(vec![4010, 4026]));
+        assert_eq!(costs(&[]), Some(vec![3022, 5038]));
+        assert_eq!(costs(&[255]), None);
+        assert_eq!(costs(&[85, 85]), None);
+        assert_eq!(costs(&[u64::MAX, 256]), None);
+    }
 
     #[test]
     fn stage_recheck_charges_kv_for_each_lane() {

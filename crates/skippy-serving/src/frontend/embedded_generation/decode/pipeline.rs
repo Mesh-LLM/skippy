@@ -330,6 +330,7 @@ impl DecodeLoop<'_, '_> {
         let verify = self.backend.complete_dispatched_stage_message_direct(
             self.request,
             self.downstream,
+            self.prediction_return,
             window.dispatched,
             WireReplyKind::PredictedTokens,
         )?;
@@ -698,6 +699,7 @@ impl DecodeLoop<'_, '_> {
                 let stale_reply = self.backend.complete_dispatched_stage_message_direct(
                     self.request,
                     self.downstream,
+                    self.prediction_return,
                     stale.dispatched,
                     WireReplyKind::PredictedTokens,
                 )?;

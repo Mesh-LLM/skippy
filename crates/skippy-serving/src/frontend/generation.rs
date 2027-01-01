@@ -39,9 +39,10 @@ pub use server::{
     serve_embedded_openai_with_shutdown, serve_openai_backend_with_shutdown,
 };
 
+pub(crate) use cache_hints::MAX_EXACT_REPLAY_TOKENS;
 pub(in crate::frontend) use cache_hints::{
     ChainPrefixRestore, GENERATION_RETRY_AFTER_SECS, GenerationCacheStats, InferenceCacheHints,
-    InferenceGenerationIds, MAX_EXACT_REPLAY_TOKENS,
+    InferenceGenerationIds,
 };
 pub(in crate::frontend) use concurrency::*;
 pub(in crate::frontend) use draft_runner::*;
@@ -51,6 +52,7 @@ pub(crate) use http_request_span::openai_http_telemetry;
 #[cfg(test)]
 pub(in crate::frontend) use incremental_text::recorded_fixture;
 pub(in crate::frontend) use parsing::*;
+pub(crate) use persistent_lanes::LaneSlot;
 pub(in crate::frontend) use persistent_lanes::*;
 pub(in crate::frontend) use queue::*;
 pub(in crate::frontend) use service_estimate::*;

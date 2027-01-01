@@ -132,6 +132,7 @@ mod tests {
         let mut config: skippy_protocol::StageConfig =
             serde_json::from_value(skippy_config::example_config()).unwrap();
         config.kv_cache = Some(skippy_protocol::StageKvCacheConfig {
+            pending_record_wait: Default::default(),
             persistence: Some(skippy_protocol::CachePersistencePolicy {
                 record_format: skippy_protocol::L3RecordFormat::FullSnapshot,
                 model_disk_budget: Some(skippy_protocol::ModelDiskBudget {

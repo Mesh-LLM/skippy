@@ -10,7 +10,7 @@ import sys
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 RECIPE = Path("crates/skippy-api/src/native-recipe.json")
-BASE = "1a4ea4f6f8b8d821ad063b2f9218e646896e70fabe0e15747ac8209046440318"
+BASE = "9f9654f2ae564f85c58c9cb9fc1f65a5a434857a89f0e4ecf645a8555bb8ca11"
 
 
 def git(root, *args):

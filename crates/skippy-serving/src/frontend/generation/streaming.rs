@@ -11,7 +11,7 @@ use crate::frontend::generation::incremental_text::suffix_delta;
 use crate::frontend::generation::tool_call_stream::ToolCallStreamState;
 use crate::frontend::generation::tool_calls_requested;
 use crate::frontend::generation::tool_calls_stream_delta;
-use crate::frontend::stop_sequences::stop_in_new_text;
+use crate::frontend::stop_sequences::{possible_stop_start, stop_in_new_text};
 use crate::frontend::tool_emulation;
 use crate::frontend::util::finish_reason_for_generation;
 use crate::frontend::util::openai_backend_error;
@@ -601,16 +601,11 @@ where
     }
 
     pub(in crate::frontend) fn emit_safe_delta(&mut self, flush_all: bool) -> InferenceResult<()> {
-        let mut target_len = if flush_all || self.max_stop_bytes == 0 {
+        let target_len = if flush_all {
             self.text.len()
         } else {
-            self.text
-                .len()
-                .saturating_sub(self.max_stop_bytes.saturating_sub(1))
+            possible_stop_start(&self.text, self.streamed_text_len, &self.stop_values)
         };
-        while target_len > self.streamed_text_len && !self.text.is_char_boundary(target_len) {
-            target_len -= 1;
-        }
         if target_len < self.streamed_text_len {
             self.streamed_text_len = target_len;
             return Ok(());
@@ -777,9 +772,9 @@ mod tests {
         })
         .unwrap();
 
-        // "END" holds back the last two bytes: nothing of "c" or "d" is out.
+        // "E" may start the stop sequence: the second token is only partly out.
         collector.push_piece(1, b"ab").unwrap();
-        collector.push_piece(2, b"c").unwrap();
+        collector.push_piece(2, b"cE").unwrap();
         collector.push_piece(3, b"d").unwrap();
         // A character cut between two tokens waits for its second half.
         collector.push_piece(4, b"\xc3").unwrap();
@@ -789,9 +784,9 @@ mod tests {
         assert_eq!(
             *chunks.borrow(),
             vec![
-                ("a".to_string(), 1),
-                ("b".to_string(), 1),
-                ("cd".to_string(), 3),
+                ("ab".to_string(), 1),
+                ("c".to_string(), 2),
+                ("Ed".to_string(), 3),
                 ("é".to_string(), 5),
             ]
         );
@@ -808,12 +803,10 @@ mod tests {
         })
         .unwrap();
         for token in 0..4 {
-            collector.push_piece(token, b"x").unwrap();
+            collector.push_piece(token, b"#").unwrap();
         }
-        assert_eq!(last.get(), 0, "four bytes stay behind the stop window");
+        assert_eq!(last.get(), 0, "four bytes may start the stop sequence");
         collector.push_piece(4, b"yyyy").unwrap();
-        assert_eq!(last.get(), 4);
-        collector.emit_safe_delta(true).unwrap();
         assert_eq!(last.get(), 5);
     }
 
@@ -832,14 +825,7 @@ mod tests {
         assert_eq!(collector.push_piece(3, b"ND").unwrap(), TokenControl::Stop);
         collector.emit_safe_delta(true).unwrap();
 
-        assert_eq!(
-            *chunks.borrow(),
-            vec![
-                ("a".to_string(), 1),
-                ("b".to_string(), 1),
-                ("c".to_string(), 1),
-            ]
-        );
+        assert_eq!(*chunks.borrow(), vec![("abc".to_string(), 1)]);
         assert_eq!(collector.completion_tokens, 3);
     }
 
@@ -890,6 +876,126 @@ mod tests {
         .unwrap();
         assert_eq!(event.choices[0].delta.content.as_deref(), Some("hi"));
         assert_eq!(event.usage, Some(Usage::new(3, 2)));
+    }
+
+    /// The text that each piece sends, and last the text that the end of the
+    /// output sends.
+    fn sent_by_piece(stops: &[&str], pieces: &[&[u8]]) -> Vec<String> {
+        let sent = std::cell::RefCell::new(String::new());
+        let mut collector = TextGenerationCollector::without_model(stops.to_vec(), |chunk, _| {
+            sent.borrow_mut().push_str(chunk);
+            Ok(())
+        })
+        .unwrap();
+        let mut steps = Vec::new();
+        for piece in pieces {
+            collector.push_piece(0, piece).unwrap();
+            steps.push(sent.take());
+        }
+        collector.emit_safe_delta(true).unwrap();
+        steps.push(sent.take());
+        steps
+    }
+
+    #[test]
+    fn text_that_cannot_start_a_stop_sequence_is_sent_at_once() {
+        assert_eq!(
+            sent_by_piece(&["@@@@", "\n\nUser:"], &[b"One", b" per", b" line\n", b"2"]),
+            ["One", " per", " line", "\n2", ""]
+        );
+    }
+
+    #[test]
+    fn the_start_of_a_stop_sequence_waits_for_the_text_after_it() {
+        assert_eq!(
+            sent_by_piece(&["END"], &[b"an E", b"N", b"D"]),
+            ["an ", "", "", ""]
+        );
+        assert_eq!(
+            sent_by_piece(&["END"], &[b"an E", b"N", b"x"]),
+            ["an ", "", "ENx", ""]
+        );
+        assert_eq!(sent_by_piece(&["END"], &[b"an EN"]), ["an ", "EN"]);
+    }
+
+    #[test]
+    fn a_stop_sequence_can_start_inside_another_one() {
+        let stops = ["ABCX", "BCD"];
+        assert_eq!(sent_by_piece(&stops, &[b"ABC", b"D"]), ["", "A", ""]);
+        assert_eq!(sent_by_piece(&stops, &[b"ABC", b"X"]), ["", "", ""]);
+        assert_eq!(sent_by_piece(&stops, &[b"ABC", b"E"]), ["", "ABCE", ""]);
+        // The first one is ruled out while the second one goes on.
+        assert_eq!(
+            sent_by_piece(&["ABCX", "CDE"], &[b"ABC", b"D", b"!"]),
+            ["", "AB", "CD!", ""]
+        );
+        // A sequence can also start again inside itself.
+        assert_eq!(sent_by_piece(&["AAB"], &[b"AAA", b"B"]), ["A", "", ""]);
+    }
+
+    #[test]
+    fn a_character_cut_between_pieces_can_start_a_stop_sequence() {
+        let stops = ["é!"];
+        assert_eq!(
+            sent_by_piece(&stops, &[b"a\xc3", b"\xa9", b"?"]),
+            ["a", "", "é?", ""]
+        );
+        assert_eq!(sent_by_piece(&stops, &[b"\xc3", b"\xa9!"]), ["", "", ""]);
+        // "è" begins with the same byte as "é".
+        assert_eq!(sent_by_piece(&stops, &[b"a\xc3", b"\xa8"]), ["a", "è", ""]);
+    }
+
+    /// Every text of five characters, cut into pieces in every way: what is
+    /// sent is the text before the stop sequence, once, and what waits is
+    /// always the start of one.
+    #[test]
+    fn only_the_text_before_a_stop_sequence_is_sent() {
+        let stop_sets: [&[&str]; 5] =
+            [&["ab"], &["aab", "bé"], &["aba"], &["abab", "ba"], &["éaé"]];
+        for number in 0..3_usize.pow(5) {
+            let text = (0..5)
+                .map(|at| ['a', 'b', 'é'][number / 3_usize.pow(at) % 3])
+                .collect::<String>();
+            for cuts in 0..1_usize << (text.len() - 1) {
+                for stops in stop_sets {
+                    check_sent_text(stops, text.as_bytes(), cuts);
+                }
+            }
+        }
+    }
+
+    /// Push `text`, cut after each byte whose bit is set in `cuts`.
+    fn check_sent_text(stops: &[&str], text: &[u8], cuts: usize) {
+        let sent = std::cell::RefCell::new(String::new());
+        let mut collector = TextGenerationCollector::without_model(stops.to_vec(), |chunk, _| {
+            sent.borrow_mut().push_str(chunk);
+            Ok(())
+        })
+        .unwrap();
+        let mut start = 0;
+        for end in 1..=text.len() {
+            if end < text.len() && cuts & (1 << (end - 1)) == 0 {
+                continue;
+            }
+            let control = collector.push_piece(0, &text[start..end]).unwrap();
+            start = end;
+            if control == TokenControl::Stop {
+                break;
+            }
+            let waits = collector.text.strip_prefix(&*sent.borrow()).unwrap();
+            assert!(
+                waits.is_empty() || stops.iter().any(|stop| stop.starts_with(waits)),
+                "{waits:?} waits in {:?}, cuts {cuts:b}, stops {stops:?}",
+                collector.text,
+            );
+        }
+        collector.emit_safe_delta(true).unwrap();
+        let whole = std::str::from_utf8(&text[..valid_utf8_prefix_len(&text[..start])]).unwrap();
+        assert_eq!(
+            *sent.borrow(),
+            trim_at_stop(whole, stops),
+            "{whole:?}, cuts {cuts:b}, stops {stops:?}"
+        );
     }
 
     #[test]

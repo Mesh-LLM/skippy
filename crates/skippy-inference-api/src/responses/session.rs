@@ -7,7 +7,7 @@
 
 use std::{sync::Arc, time::Duration};
 
-use serde::Serialize;
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
 use super::{
@@ -16,7 +16,7 @@ use super::{
 };
 use crate::{
     AgentSessionIdentity, AgentSessionSource, ChatCompletionRequest, InferenceError,
-    generation::GenerationRequest,
+    generation::{GenerationRequest, OrderedJson},
 };
 
 /// The error a Responses WebSocket sends before it closes an idle connection.
@@ -162,6 +162,40 @@ impl PreparedResponsesTurn {
     }
 }
 
+/// A Responses request as the client sent it. `Value` sorts object members, so
+/// the schema of the reply is also kept in client order.
+#[derive(Debug)]
+pub(crate) struct ClientRequest {
+    pub(crate) body: Value,
+    reply_schema: Option<OrderedJson>,
+}
+
+impl From<Value> for ClientRequest {
+    fn from(body: Value) -> Self {
+        Self {
+            body,
+            reply_schema: None,
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for ClientRequest {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let body = OrderedJson::deserialize(deserializer)?;
+        // Without a type `text.format` selects nothing: `chat_response_format`.
+        let format = body
+            .get("text")
+            .and_then(|text| text.get("format"))
+            .filter(|format| format.get("type").is_some())
+            .or_else(|| body.get("response_format")?.get("json_schema"));
+        let reply_schema = format.and_then(|format| format.get("schema")).cloned();
+        Ok(Self {
+            body: body.into(),
+            reply_schema,
+        })
+    }
+}
+
 /// Connection-local continuation state, independent of any socket library.
 #[derive(Debug, Clone)]
 pub struct ResponsesSession {
@@ -197,14 +231,23 @@ impl ResponsesSession {
     /// Responses normalization and backend boundary remain authoritative.
     pub fn prepare_create(
         &self,
-        mut event: Value,
+        event: Value,
+        header_session: Option<AgentSessionIdentity>,
+    ) -> Result<PreparedResponsesTurn, InferenceError> {
+        self.prepare_client_create(event.into(), header_session)
+    }
+
+    pub(crate) fn prepare_client_create(
+        &self,
+        event: ClientRequest,
         header_session: Option<AgentSessionIdentity>,
     ) -> Result<PreparedResponsesTurn, InferenceError> {
         let referenced = event
+            .body
             .get("previous_response_id")
             .and_then(Value::as_str)
             .map(ToString::to_string);
-        let result = self.prepare_create_inner(&mut event, header_session, referenced.clone());
+        let result = self.prepare_create_inner(event, header_session, referenced.clone());
         if result.is_err() {
             self.evict_referenced(referenced.as_deref());
         }
@@ -213,11 +256,11 @@ impl ResponsesSession {
 
     fn prepare_create_inner(
         &self,
-        event: &mut Value,
+        mut event: ClientRequest,
         header_session: Option<AgentSessionIdentity>,
         previous_response_id: Option<String>,
     ) -> Result<PreparedResponsesTurn, InferenceError> {
-        let object = event.as_object_mut().ok_or_else(|| {
+        let object = event.body.as_object_mut().ok_or_else(|| {
             InferenceError::invalid_request("WebSocket message must be a JSON object")
         })?;
         if object.get("type").and_then(Value::as_str) != Some("response.create") {
@@ -252,12 +295,7 @@ impl ResponsesSession {
             self.local.clone(),
             allow_shared_fallback,
         );
-        prepare_request(
-            std::mem::take(event),
-            continuation,
-            header_session,
-            previous_response_id,
-        )
+        prepare_request(event, continuation, header_session, previous_response_id)
     }
 
     /// Evict only the referenced connection-local response. The caller-scoped
@@ -270,19 +308,24 @@ impl ResponsesSession {
 }
 
 pub(crate) fn prepare_request(
-    mut value: Value,
+    client: ClientRequest,
     continuation: ResponseContinuation,
     header_session: Option<AgentSessionIdentity>,
     previous_response_id: Option<String>,
 ) -> Result<PreparedResponsesTurn, InferenceError> {
+    let ClientRequest {
+        body: mut value,
+        reply_schema,
+    } = client;
     let ingress_body = value.clone();
-    let turn = Arc::new(ResponsesTurn::prepare(&mut value, continuation)?);
+    let turn = ResponsesTurn::prepare(&mut value, continuation)?;
     let normalization = turn.normalize_backend_request("/v1/responses", &mut value)?;
     let request: ChatCompletionRequest = serde_json::from_value(value).map_err(|error| {
         InferenceError::invalid_request(format!("invalid Responses request: {error}"))
     })?;
     let trusted_agent_session = header_session.is_some();
     let mut request = GenerationRequest::from(request);
+    let turn = Arc::new(turn.with_reply_schema(reply_schema, request.response_format.as_mut()));
     let responses_session = normalization
         .agent_session_id
         .map(|id| AgentSessionIdentity::new(id, AgentSessionSource::ResponsesConversation))

@@ -1,0 +1,25 @@
+[package]
+name = "skippy-engine"
+edition.workspace = true
+license.workspace = true
+publish = false
+version.workspace = true
+repository.workspace = true
+description = "Engine descriptor contract and stdio worker for Skippy engine workers"
+
+[lints]
+workspace = true
+
+[dependencies]
+hex = "0.4"
+serde.workspace = true
+serde_json.workspace = true
+futures-util = "0.3"
+skippy-inference-api = { path = "../skippy-inference-api", default-features = false }
+tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+async-trait = "0.1"

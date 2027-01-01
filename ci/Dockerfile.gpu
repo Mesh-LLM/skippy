@@ -1,5 +1,5 @@
-# CI always overrides this with a digest-pinned vendor image.
-ARG TOOLKIT_BASE=ubuntu:24.04
+# CI always overrides this with a digest-pinned vendor or Ubuntu 22.04 image.
+ARG TOOLKIT_BASE=ubuntu:22.04
 FROM ${TOOLKIT_BASE} AS toolkit
 
 ARG BACKEND
@@ -13,8 +13,8 @@ COPY scripts/ci-preserve-cuda-license.sh /tmp/ci-preserve-cuda-license.sh
 # hipcc resolves its configuration and version through that tree, it is
 # only ~30 MB, and deleting it breaks the HIP probe with undeclared
 # device math identifiers in clang's CUDA-compat headers. Never create
-# either toolkit root here: on the ROCm base a bare /usr/local/cuda
-# makes ROCm's clang detect a phantom CUDA SDK. Deleting in the toolkit
+# either toolkit root here: on the ROCm or runtime base a bare /usr/local/cuda
+# makes clang detect a phantom CUDA SDK. Deleting in the toolkit
 # stage, before the final stage copies the surviving tree, actually
 # shrinks the pulled image; deleting in the final stage would only mask
 # files inside retained layers. libcudadevrt.a and libcudart_static.a are
@@ -56,22 +56,38 @@ RUN set -eu \
 # parent directories so symlinks survive: the vendor trees use /usr/local/cuda ->
 # /usr/local/cuda-<version> and the flattened /opt/rocm ->
 # /opt/rocm-<version>, and scripts call the versioned paths.
-FROM ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391
+#
+# Ubuntu 22.04 pins shipped Linux runtimes to glibc 2.35 and stock libstdc++
+# (GLIBCXX_3.4.30), covering Ubuntu 22.04+ and Debian 12+ with one baseline.
+FROM ubuntu:22.04@sha256:f8094bc50f643efc04935a4bc01e4050c7e117cfaefc6653c8215aa876f7762f
 
-# All GPU backends use the same host build tools for a given architecture.
+# All Linux runtime packaging targets share the same Ubuntu 22.04 host tools
+# for a given architecture. LLVM 18 comes from apt.llvm.org because Jammy's
+# default apt repository stops at LLVM 15.
 ARG DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends \
-      build-essential ca-certificates clang clang-format clang-tidy cmake curl \
-      git libclang-dev libclang-rt-dev libcurl4-openssl-dev libedit-dev \
-      libssl-dev libzstd-dev lld llvm-dev mold ninja-build patchelf pkg-config jq python3 \
-      rustup xz-utils zlib1g-dev zstd \
+      build-essential ca-certificates curl git libcurl4-openssl-dev \
+      libedit-dev libssl-dev libzstd-dev mold ninja-build patchelf pkg-config \
+      jq python3 xz-utils zlib1g-dev zstd \
+    && install -d -m 0755 /etc/apt/keyrings \
+    && curl --fail --location --retry 3 -o /etc/apt/keyrings/llvm-snapshot.asc \
+      https://apt.llvm.org/llvm-snapshot.gpg.key \
+    && echo '8b2a587ffd672c4687e7581dad4b2f6c1bb2ad6b480cd9771ba2ff48e0b8c75d  /etc/apt/keyrings/llvm-snapshot.asc' | sha256sum --check \
+    && printf 'deb [signed-by=/etc/apt/keyrings/llvm-snapshot.asc] https://apt.llvm.org/jammy/ llvm-toolchain-jammy-18 main\n' \
+      > /etc/apt/sources.list.d/llvm-18.list \
+    && apt-get update && apt-get install -y --no-install-recommends \
+      clang-18 clang-format-18 clang-tidy-18 libc++-18-dev libc++abi-18-dev \
+      libclang-18-dev libclang-rt-18-dev lld-18 llvm-18-dev \
+    && for tool in clang clang++ clang-format clang-tidy lld ld.lld llvm-config; do \
+         ln -sfn "/usr/lib/llvm-18/bin/${tool}" "/usr/bin/${tool}"; \
+       done \
     && rm -rf /var/lib/apt/lists/*
 
 # Copying the ROCm toolkit tree omits the host libraries its HSA runtime needs.
 ARG BACKEND
 RUN if [ "$BACKEND" = rocm ]; then \
       apt-get update \
-      && apt-get install -y --no-install-recommends libdrm-amdgpu1 libdrm2 libelf1t64 libnuma1 \
+      && apt-get install -y --no-install-recommends libdrm-amdgpu1 libdrm2 libelf1 libnuma1 \
       && rm -rf /var/lib/apt/lists/*; \
     fi
 
@@ -102,19 +118,35 @@ ENV CARGO_HOME=/opt/rust/cargo \
     NVIDIA_VISIBLE_DEVICES=all \
     NVIDIA_DRIVER_CAPABILITIES=compute,utility
 
+# Jammy ships CMake 3.22.1 (below 3.27) and does not package rustup, so
+# install pinned, checksum-verified releases alongside just and sccache.
 RUN test "$(dpkg --print-architecture)" = "$TARGETARCH" \
     && case "$TARGETARCH" in \
          amd64) \
            rust_arch=x86_64; \
+           cmake_sha=5a1133ff103c71eb5120e2cc3de922733e7d8a26a98ae716397e8676adb367bf; \
+           rustup_sha=dd881cd289f588cae10e098b675fe77e2dc66cba7246a2ef2381f33a0f363c13; \
            just_sha=409044617b6f06517c1035e55ca38c8c856ff8b650e41bc2aa1ef82d5903a23e; \
            sccache_sha=c9f6c5a3ae84d9da0956b28c357a365827bda33f3383647fc0b67484c74a5ea9 ;; \
          arm64) \
            rust_arch=aarch64; \
+           cmake_sha=b4cc788d63112b2749b40627e719eb5d3b8ed8f00c36d77189f4019cfe64bc9e; \
+           rustup_sha=62688ed6e38d7331725d3d7d6029811188350be85d74f07f6edf22929a8a9125; \
            just_sha=23871b1702bfd550fb5f901778fd4290ecf2ee034a45a889fbe96d89b188086d; \
            sccache_sha=505324daad5fcbb1a3cab5d57d26ef42baf4d10b236df7de93a008196f1f2230 ;; \
          *) echo "unsupported image architecture: $TARGETARCH" >&2; exit 1 ;; \
        esac \
+    && cmake_release="cmake-3.31.6-linux-${rust_arch}" \
     && sccache_release="sccache-v0.20.1-${rust_arch}-unknown-linux-musl" \
+    && curl --fail --location --retry 3 -o /tmp/cmake.tar.gz \
+      "https://github.com/Kitware/CMake/releases/download/v3.31.6/${cmake_release}.tar.gz" \
+    && printf '%s  /tmp/cmake.tar.gz\n' "$cmake_sha" | sha256sum --check \
+    && tar -xzf /tmp/cmake.tar.gz --strip-components=1 -C /usr/local \
+      "${cmake_release}/bin" "${cmake_release}/share" \
+    && curl --fail --location --retry 3 -o /usr/local/bin/rustup-init \
+      "https://static.rust-lang.org/rustup/archive/1.29.4/${rust_arch}-unknown-linux-gnu/rustup-init" \
+    && printf '%s  /usr/local/bin/rustup-init\n' "$rustup_sha" | sha256sum --check \
+    && chmod 0755 /usr/local/bin/rustup-init \
     && curl --fail --location --retry 3 -o /tmp/just.tar.gz \
       "https://github.com/casey/just/releases/download/1.59.0/just-1.59.0-${rust_arch}-unknown-linux-musl.tar.gz" \
     && printf '%s  /tmp/just.tar.gz\n' "$just_sha" | sha256sum --check \
@@ -124,7 +156,7 @@ RUN test "$(dpkg --print-architecture)" = "$TARGETARCH" \
     && printf '%s  /tmp/sccache.tar.gz\n' "$sccache_sha" | sha256sum --check \
     && tar -xzf /tmp/sccache.tar.gz --strip-components=1 -C /usr/local/bin \
       "${sccache_release}/sccache" \
-    && rm /tmp/just.tar.gz /tmp/sccache.tar.gz
+    && rm /tmp/cmake.tar.gz /tmp/just.tar.gz /tmp/sccache.tar.gz
 
 RUN groupadd --gid 1001 runner \
     && useradd --uid 1001 --gid 1001 --create-home runner \
@@ -133,34 +165,58 @@ RUN groupadd --gid 1001 runner \
 USER runner
 COPY rust-toolchain.toml /opt/skippy-ci/rust-toolchain.toml
 WORKDIR /opt/skippy-ci
-RUN rustc --version \
+RUN /usr/local/bin/rustup-init -y --no-modify-path --default-toolchain none \
+    && rustc --version \
     && rustup default "$(rustup show active-toolchain | cut -d ' ' -f 1)"
 
-# Qualify the compiler toolchain without a GPU. Device evidence belongs to CI
+# Qualify the compiler toolchain without a GPU and verify the glibc 2.35 /
+# GLIBCXX 3.4.30 compatibility ceiling. Device evidence belongs to CI
 # runtime jobs and must not be inferred from image build or smoke results.
 RUN --network=none image_probe_dir="$(mktemp -d)" \
+    && check_abi_ceiling() { \
+         local bin="$1" raw needs ver; \
+         raw="$(LC_ALL=C readelf -V "$bin")" || { echo "$bin: readelf failed" >&2; exit 1; }; \
+         needs="$(printf '%s\n' "$raw" | sed -n '/Version needs section/,$p')"; \
+         if printf '%s\n' "$needs" | grep -qF 'GLIBC_ABI_DT_RELR'; then echo "$bin needs GLIBC_ABI_DT_RELR" >&2; exit 1; fi; \
+         for ver in $(printf '%s\n' "$needs" | grep -oE 'GLIBC_[0-9]+\.[0-9]+' | sed 's/^GLIBC_//' | sort -Vu); do \
+           test "$(printf '%s\n2.35\n' "$ver" | sort -V | tail -n 1)" = "2.35" || { echo "$bin exceeds GLIBC_2.35: $ver" >&2; exit 1; }; \
+         done; \
+         for ver in $(printf '%s\n' "$needs" | grep -oE 'GLIBCXX_[0-9]+\.[0-9]+\.[0-9]+' | sed 's/^GLIBCXX_//' | sort -Vu); do \
+           test "$(printf '%s\n3.4.30\n' "$ver" | sort -V | tail -n 1)" = "3.4.30" || { echo "$bin exceeds GLIBCXX_3.4.30: $ver" >&2; exit 1; }; \
+         done; \
+       } \
     && printf 'fn main() { assert_eq!(6 * 7, 42); }\n' > "$image_probe_dir/probe.rs" \
     && rustc -C linker=clang -C link-arg=-fuse-ld=mold "$image_probe_dir/probe.rs" -o "$image_probe_dir/rust-probe" \
     && "$image_probe_dir/rust-probe" \
-    && printf '#include <expected>\nint main() { std::expected<int,int> v{41}; auto r = v.and_then([](int n) { return std::expected<int,int>{n+1}; }); return r && *r == 42 ? 0 : 1; }\n' > "$image_probe_dir/probe.cpp" \
-    && g++ -std=c++23 -Wall -Wextra -Werror -fuse-ld=lld -fsanitize=address,undefined \
-      "$image_probe_dir/probe.cpp" -o "$image_probe_dir/cpp-probe" \
-    && "$image_probe_dir/cpp-probe" \
-    && if [ "$BACKEND" = cuda12 ]; then \
+    && check_abi_ceiling "$image_probe_dir/rust-probe" \
+    && printf '#include <iostream>\n#include <string>\nint main() { std::string s = "42"; return std::stoi(s) == 42 ? 0 : 1; }\n' > "$image_probe_dir/probe17.cpp" \
+    && clang++ -std=c++17 -Wall -Wextra -Werror "$image_probe_dir/probe17.cpp" -o "$image_probe_dir/cpp17-probe" \
+    && "$image_probe_dir/cpp17-probe" \
+    && check_abi_ceiling "$image_probe_dir/cpp17-probe" \
+    && printf '#include <expected>\nint main() { std::expected<int,int> v{41}; auto r = v.and_then([](int n) { return std::expected<int,int>{n+1}; }); return r && *r == 42 ? 0 : 1; }\n' > "$image_probe_dir/probe23.cpp" \
+    && clang++ -std=c++23 -stdlib=libc++ -Wall -Wextra -Werror -fuse-ld=lld -fsanitize=address,undefined \
+      "$image_probe_dir/probe23.cpp" -o "$image_probe_dir/cpp23-probe" \
+    && "$image_probe_dir/cpp23-probe" \
+    && if [ "$BACKEND" = runtime ]; then \
+         test ! -e /usr/local/cuda && test ! -e /opt/rocm; \
+       elif [ "$BACKEND" = cuda12 ]; then \
          printf '__global__ void probe() {}\nint main() { return 0; }\n' > "$image_probe_dir/gpu.cu" \
          && /usr/local/cuda-12.9/bin/nvcc --version | grep -F 'release 12.9,' \
-         && /usr/local/cuda-12.9/bin/nvcc -arch=sm_80 "$image_probe_dir/gpu.cu" -o "$image_probe_dir/gpu-probe"; \
+         && /usr/local/cuda-12.9/bin/nvcc -arch=sm_80 "$image_probe_dir/gpu.cu" -o "$image_probe_dir/gpu-probe" \
+         && check_abi_ceiling "$image_probe_dir/gpu-probe"; \
        elif [ "$BACKEND" = cuda13 ]; then \
          printf '__global__ void probe() {}\nint main() { return 0; }\n' > "$image_probe_dir/gpu.cu" \
          && /usr/local/cuda-13.1/bin/nvcc --version | grep -F 'release 13.1,' \
-         && /usr/local/cuda-13.1/bin/nvcc -arch=sm_80 "$image_probe_dir/gpu.cu" -o "$image_probe_dir/gpu-probe"; \
+         && /usr/local/cuda-13.1/bin/nvcc -arch=sm_80 "$image_probe_dir/gpu.cu" -o "$image_probe_dir/gpu-probe" \
+         && check_abi_ceiling "$image_probe_dir/gpu-probe"; \
        elif [ "$BACKEND" = rocm ]; then \
          printf '#include <hip/hip_runtime.h>\n__global__ void probe() {}\nint main() { return 0; }\n' > "$image_probe_dir/gpu.hip" \
          && hipcc --offload-arch=gfx942 "$image_probe_dir/gpu.hip" -o "$image_probe_dir/gpu-probe" \
+         && check_abi_ceiling "$image_probe_dir/gpu-probe" \
          && dependencies="$(ldd "$ROCM_PATH/lib/libamdhip64.so")" \
          && printf '%s\n' "$dependencies" \
          && ! printf '%s\n' "$dependencies" | grep -F '=> not found'; \
-       else echo "unsupported GPU backend: $BACKEND" >&2; exit 1; fi \
+       else echo "unsupported runtime backend: $BACKEND" >&2; exit 1; fi \
     && rm -rf "$image_probe_dir"
 
 USER root

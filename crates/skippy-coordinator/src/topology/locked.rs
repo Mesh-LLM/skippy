@@ -1,8 +1,8 @@
 use super::{
-    CandidatePlan, TopologyPlan, TopologyPlanError, TopologyPlanningInput, TopologyStagePlan,
-    UsableNode, context_candidates, decode_tpot_target_met, estimate_decode_network_ms_per_token,
-    input_layer_required_bytes, layer_weight_bytes, minimum_valid_context,
-    parallel_lane_candidates, smallest_evaluated_context, sum_u64, usable_nodes, validate_input,
+    CandidatePlan, PlacementInput, TopologyPlan, TopologyPlanError, TopologyPlanningInput,
+    TopologyStagePlan, UsableNode, context_candidates, decode_tpot_target_met,
+    estimate_decode_network_ms_per_token, minimum_valid_context, parallel_lane_candidates,
+    smallest_evaluated_context, sum_u64, usable_nodes, validate_input,
 };
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -12,10 +12,23 @@ pub struct LockedTopologyStage {
     pub layer_end: u32,
 }
 
-pub fn plan_locked_topology(
-    input: &TopologyPlanningInput,
+pub fn plan_locked_topology<'a>(
+    input: impl Into<PlacementInput<'a>>,
     locked_stages: &[LockedTopologyStage],
 ) -> Result<TopologyPlan, TopologyPlanError> {
+    plan_locked_topology_with_stage_admission(input, locked_stages, |_, _, _, _, _| true)
+}
+
+/// Keep the owners and boundaries locked. Test each candidate context and
+/// lane count against the host's per-device limits before accepting the plan.
+#[must_use = "a locked plan can fail admission"]
+pub fn plan_locked_topology_with_stage_admission<'a>(
+    request: impl Into<PlacementInput<'a>>,
+    locked_stages: &[LockedTopologyStage],
+    mut admits: impl FnMut(&str, usize, &[u64], u32, usize) -> bool,
+) -> Result<TopologyPlan, TopologyPlanError> {
+    let request = request.into();
+    let input = request.input;
     validate_input(input)?;
     validate_locked_stages(input, locked_stages)?;
 
@@ -26,7 +39,11 @@ pub fn plan_locked_topology(
         input.context_length_override,
     )?;
     let smallest_context = smallest_evaluated_context(&context_candidates, minimum_context);
-    let nodes = usable_nodes(&input.nodes);
+    let mut nodes = usable_nodes(&input.nodes);
+    super::normalize_probes(
+        &mut nodes,
+        locked_stages.first().map(|stage| stage.node_id.as_str()),
+    );
     let locked_nodes = locked_stage_nodes(&nodes, locked_stages)?;
 
     for context_length in context_candidates {
@@ -38,15 +55,16 @@ pub fn plan_locked_topology(
         )?;
         for parallel_lanes in lane_candidates.iter().copied() {
             if let Some(candidate) = fit_locked_candidate(
-                input,
+                request,
                 locked_stages,
                 &locked_nodes,
                 context_length,
                 parallel_lanes,
+                &mut admits,
             ) {
                 // A lock pins the boundaries, so auto-balance planning only
                 // reports the throughput estimate here; it never moves the cut.
-                let throughput = super::estimate_plan_throughput(input, &candidate.plan);
+                let throughput = super::estimate_plan_throughput(request, &candidate.plan);
                 return Ok(TopologyPlan {
                     throughput,
                     ..candidate.plan
@@ -124,14 +142,17 @@ fn locked_stage_nodes(
 }
 
 fn fit_locked_candidate(
-    input: &TopologyPlanningInput,
+    request: PlacementInput<'_>,
     locked_stages: &[LockedTopologyStage],
     nodes: &[UsableNode],
     context_length: u32,
     parallel_lanes: usize,
+    mut admits: impl FnMut(&str, usize, &[u64], u32, usize) -> bool,
 ) -> Option<CandidatePlan> {
-    let layer_weights = layer_weight_bytes(input);
-    let layer_required_bytes = input_layer_required_bytes(input, context_length, parallel_lanes)?;
+    let input = request.input;
+    let layer_weights = request.weights(locked_stages.len());
+    let layer_required_bytes =
+        request.required(context_length, parallel_lanes, locked_stages.len())?;
     let mut stages = Vec::with_capacity(locked_stages.len());
     let mut minimum_remaining_vram = u64::MAX;
     let mut total_remaining_vram = 0u128;
@@ -139,8 +160,19 @@ fn fit_locked_candidate(
     for (stage_index, (locked, node)) in locked_stages.iter().zip(nodes).enumerate() {
         let range = locked.layer_start as usize..locked.layer_end as usize;
         let parameter_bytes = sum_u64(&layer_weights[range.clone()]);
-        let required_bytes = sum_u64(&layer_required_bytes[range]);
-        if required_bytes > node.usable_vram_bytes {
+        let costs = &layer_required_bytes[range.clone()];
+        let required_bytes = costs
+            .iter()
+            .try_fold(0u64, |sum, &cost| sum.checked_add(cost))?;
+        if required_bytes > node.usable_vram_bytes
+            || !admits(
+                &locked.node_id,
+                range.start,
+                costs,
+                context_length,
+                parallel_lanes,
+            )
+        {
             return None;
         }
         let remaining = node.usable_vram_bytes - required_bytes;
@@ -156,7 +188,15 @@ fn fit_locked_candidate(
         });
     }
 
-    let estimated_decode_network_ms_per_token = estimate_decode_network_ms_per_token(nodes);
+    // Only the locked owners can participate. Price their actual order,
+    // including the return hop, without trying to optimise the ring.
+    let ids: Vec<_> = nodes.iter().map(|node| node.node_id.as_str()).collect();
+    let estimated_decode_network_ms_per_token = input
+        .pairwise_rtt
+        .as_ref()
+        .filter(|rtt| !rtt.is_empty() && rtt.covers(&ids))
+        .and_then(|rtt| rtt.ring_rtt_ms(&ids))
+        .or_else(|| estimate_decode_network_ms_per_token(nodes.iter()));
     Some(CandidatePlan {
         plan: TopologyPlan {
             context_length,
@@ -169,6 +209,7 @@ fn fit_locked_candidate(
             ),
             throughput: None,
         },
+        imputed_probes: nodes.iter().filter(|node| node.probe_imputed).count(),
         minimum_remaining_vram,
         total_remaining_vram,
     })
@@ -198,7 +239,9 @@ mod tests {
             layer_count: 40,
             model_weight_bytes: 40 * GIB,
             layer_weight_bytes: Vec::new(),
+            input_lookup_bytes: 0,
             kv_bytes_per_token: 64 * 1024,
+            kv_bytes_per_token_by_layer: Vec::new(),
             recurrent_bytes_per_sequence_by_layer: Vec::new(),
             reserved_sequence_ids: 16,
             minimum_nodes: 2,
@@ -235,6 +278,71 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![("small", 0, 12), ("large", 12, 40)]
         );
+    }
+
+    #[test]
+    fn locked_admission_retries_only_unpinned_workload_dimensions() {
+        let mut request = input(vec![node("a", 80), node("b", 80)]);
+        request.native_context_length = 131_072;
+        let locked = [stage("a", 0, 20), stage("b", 20, 40)];
+        let plan = |input: &TopologyPlanningInput| {
+            plan_locked_topology_with_stage_admission(
+                input,
+                &locked,
+                |id, start, costs, ctx, lanes| {
+                    assert_eq!(costs.len(), 20);
+                    assert_eq!(start, if id == "a" { 0 } else { 20 });
+                    id == "a" || (ctx <= 65_536 && lanes <= 2)
+                },
+            )
+        };
+        let sized = plan(&request).unwrap();
+        assert_eq!((sized.context_length, sized.parallel_lanes), (65_536, 2));
+        request.parallel_lanes_override = Some(3);
+        assert!(matches!(
+            plan(&request),
+            Err(TopologyPlanError::LockedTopologyDoesNotFit { .. })
+        ));
+        request.parallel_lanes_override = None;
+        request.context_length_override = Some(131_072);
+        assert!(matches!(
+            plan(&request),
+            Err(TopologyPlanError::LockedTopologyDoesNotFit { .. })
+        ));
+    }
+
+    #[test]
+    fn locked_ring_prices_the_actual_hops_and_falls_back_on_partial_coverage() {
+        let mut request = input(vec![
+            node("a", 48),
+            node("b", 48),
+            node("c", 48),
+            node("d", 48),
+        ]);
+        let locked = [stage("a", 0, 12), stage("b", 12, 24), stage("c", 24, 40)];
+        request.target_decode_tpot_ms = Some(10);
+        request.nodes[1].stage_transfer_latency_ms = Some(1);
+        request.nodes[2].stage_transfer_latency_ms = Some(1);
+        request.nodes[3].stage_transfer_latency_ms = Some(8);
+        let mut rtt = crate::topology::PairwiseRtt::new();
+        rtt.insert("a", "b", 1);
+        rtt.insert("a", "c", 1);
+        request.pairwise_rtt = Some(rtt.clone());
+        let partial = plan_locked_topology(&request, &locked).unwrap();
+        assert_eq!(partial.estimated_decode_network_ms_per_token, Some(3));
+        assert_eq!(partial.decode_tpot_target_met, Some(true));
+
+        request.nodes[2].stage_transfer_latency_ms = None;
+        let imputed = plan_locked_topology(&request, &locked).unwrap();
+        assert_eq!(imputed.estimated_decode_network_ms_per_token, Some(24));
+        assert_eq!(imputed.decode_tpot_target_met, Some(false));
+
+        rtt.insert("b", "c", 80);
+        request.pairwise_rtt = Some(rtt);
+        let complete = plan_locked_topology(&request, &locked).unwrap();
+        assert_eq!(complete.estimated_decode_network_ms_per_token, Some(82));
+        assert_eq!(complete.decode_tpot_target_met, Some(false));
+        assert_eq!(complete.stages, partial.stages);
     }
 
     #[test]

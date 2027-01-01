@@ -147,7 +147,7 @@ impl StageOpenAiBackend {
         let _resident_capacity_reservation = match self.kv.as_ref() {
             Some(kv) => kv
                 .reserve_resident_capacity(
-                    &ids.session_label,
+                    &self.mode.runtime_session_key(&ids),
                     // The resident allocator adds its own n_batch-sized free
                     // watermark for decode. Passing the outer reservation
                     // (prompt + decode headroom) would charge that headroom a
@@ -416,11 +416,7 @@ impl StageOpenAiBackend {
                         downstream_wire_condition,
                         prefill_reply_credit_limit,
                         lane_pool,
-                        prediction_return: prediction_returns
-                            .as_ref()
-                            .map(|hub| hub.register(ids.request_id, ids.session_id))
-                            .transpose()
-                            .map_err(openai_backend_error)?,
+                        prediction_returns: prediction_returns.as_ref(),
                         upstream_return_target,
                         // Stood down with the proposers. Clearing `ngram` and
                         // `extension` while still handing over a draft runner

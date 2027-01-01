@@ -2,6 +2,7 @@ use std::io::{BufReader, Read, Seek};
 use std::path::Path;
 
 mod compact_meta;
+mod embedding;
 mod kv_cache;
 mod layer_loop;
 mod mtp_companion;
@@ -10,6 +11,7 @@ mod split_bundle;
 pub use compact_meta::{
     scan_gguf_compact_meta, scan_gguf_dflash_context_window, scan_gguf_dflash_target_layers,
 };
+pub use embedding::{scan_gguf_input_embedding_bytes, scan_gguf_tied_output_embedding_bytes};
 pub use kv_cache::{GgufKvCacheQuant, GgufKvCacheType};
 pub use layer_loop::GgufLayerLoop;
 pub use mtp_companion::is_mtp_companion;
@@ -510,6 +512,19 @@ impl GgufCompactMeta {
             .collect()
     }
 
+    /// Split stages can land on integrated devices. Budget their two native
+    /// sequences plus four resident checkpoints per lane, with the requested
+    /// rollback window on each cell. A full snapshot per step also covers
+    /// backends that replay pending inputs instead of copying the state.
+    pub fn split_recurrent_bytes_per_lane_by_layer(&self, rollback_tokens: u32) -> Vec<u64> {
+        const CELLS_PER_LANE: u64 = 2 + 4;
+        let planes = 1 + u64::from(rollback_tokens.min(64));
+        self.recurrent_plane_bytes_by_layer()
+            .into_iter()
+            .map(|bytes| bytes.saturating_mul(CELLS_PER_LANE * planes))
+            .collect()
+    }
+
     fn recurrent_layer_mask(&self) -> Vec<bool> {
         let layer_count = self.layer_count as usize;
         if self.recurrent_layers.len() == layer_count {
@@ -542,11 +557,13 @@ impl GgufCompactMeta {
         // explicit mask. Mirror llama.cpp's `%s.full_attention_interval`
         // contract: layers are one-based at the cadence boundary, so every
         // `interval`th layer is full attention and the intervening layers are
-        // recurrent. This is metadata-driven and does not name model families.
+        // recurrent. The cadence covers the trunk only. Appended NextN
+        // blocks use dense attention, including after an interval boundary.
         if self.full_attention_interval > 0 {
             let interval = self.full_attention_interval as usize;
+            let trunk = self.executable_layer_count().unwrap_or(self.layer_count) as usize;
             return (0..layer_count)
-                .map(|layer| (layer + 1) % interval != 0)
+                .map(|layer| layer < trunk && (layer + 1) % interval != 0)
                 .collect();
         }
 
@@ -1017,53 +1034,6 @@ pub fn scan_gguf_tensor_byte_profile(path: &Path) -> Option<GgufTensorByteProfil
     })
 }
 
-const TOKEN_EMBD_TENSOR: &str = "token_embd.weight";
-const OUTPUT_TENSOR: &str = "output.weight";
-
-/// Bytes of the token embeddings when the model has no separate output head
-/// (`output.weight`), so llama.cpp projects its output with
-/// `token_embd.weight` too. The weights buffer then holds the embeddings for
-/// the output projection, and the backend keeps another copy in a host buffer
-/// for the input lookup: on a device whose memory is the system RAM, that copy
-/// comes on top of the file's size. `Some(0)` for a model with its own output
-/// head or without token embeddings; `None` when the header cannot be read.
-/// Reads only the header and tensor-info tables.
-pub fn scan_gguf_tied_output_embedding_bytes(path: &Path) -> Option<u64> {
-    let GgufHeader {
-        file: mut f,
-        n_tensors,
-        n_kv,
-    } = open_gguf_header(path)?;
-    let file_len = f.get_ref().metadata().ok()?.len();
-    let mut alignment = 32u32;
-    for _ in 0..n_kv {
-        let key = read_gguf_string(&mut f).ok()?;
-        let vtype = GgufType::from_u32(read_u32(&mut f).ok()?)?;
-        if key == "general.alignment" {
-            if let Ok(Some(value)) = read_gguf_value_as_u32(&mut f, vtype) {
-                alignment = value.max(1);
-            }
-        } else {
-            skip_gguf_value(&mut f, vtype).ok()?;
-        }
-    }
-    let mut tensors = read_tensor_infos(&mut f, n_tensors).ok()?;
-    if tensors.iter().any(|tensor| tensor.name == OUTPUT_TENSOR) {
-        return Some(0);
-    }
-    let data_start = align_offset(f.stream_position().ok()?, alignment);
-    let data_len = file_len.checked_sub(data_start)?;
-    tensors.sort_by_key(|tensor| tensor.offset);
-    let Some(index) = tensors
-        .iter()
-        .position(|tensor| tensor.name == TOKEN_EMBD_TENSOR)
-    else {
-        return Some(0);
-    };
-    let next_offset = tensors.get(index + 1).map_or(data_len, |next| next.offset);
-    next_offset.checked_sub(tensors[index].offset)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1136,7 +1106,7 @@ mod tests {
         bytes.extend_from_slice(b"GGUF");
         bytes.extend_from_slice(&2u32.to_le_bytes());
         bytes.extend_from_slice(&0i64.to_le_bytes());
-        bytes.extend_from_slice(&7i64.to_le_bytes());
+        bytes.extend_from_slice(&10i64.to_le_bytes());
         push_gguf_string(&mut bytes, "general.architecture");
         bytes.extend_from_slice(&(GgufType::String as u32).to_le_bytes());
         push_gguf_string(&mut bytes, "qwen3next");
@@ -1145,6 +1115,9 @@ mod tests {
         push_u32_kv(&mut bytes, "qwen3next.ssm.inner_size", 2048);
         push_u32_kv(&mut bytes, "qwen3next.ssm.state_size", 128);
         push_u32_kv(&mut bytes, "qwen3next.ssm.group_count", 16);
+        push_u32_kv(&mut bytes, "qwen3next.attention.head_count_kv", 8);
+        push_u32_kv(&mut bytes, "qwen3next.attention.key_length", 128);
+        push_u32_kv(&mut bytes, "qwen3next.attention.value_length", 128);
         push_bool_array_kv(
             &mut bytes,
             "qwen3next.attention.recurrent_layers",
@@ -1157,10 +1130,24 @@ mod tests {
         let base_elements = 3u64 * (2048 + 2 * 16 * 128) + 128 * 2048;
         let expected = base_elements * 4 * 3;
         assert_eq!(native, vec![expected, expected, expected, 0]);
+        assert_eq!(meta.kv_cache_bytes_per_token_f16(), Some(4096));
+        assert_eq!(
+            GgufKvCacheQuant::F16
+                .kv_cache_bytes_per_token_by_layer(&meta)
+                .unwrap(),
+            [0, 0, 0, 4096]
+        );
         assert_eq!(
             meta.recurrent_bytes_per_configured_lane_by_layer(),
             vec![expected * 2, expected * 2, expected * 2, 0]
         );
+        for (rollback, planes) in [(0, 1), (5, 6), (u32::MAX, 65)] {
+            let cell_bytes = base_elements * 4 * planes * 6;
+            assert_eq!(
+                meta.split_recurrent_bytes_per_lane_by_layer(rollback),
+                [cell_bytes, cell_bytes, cell_bytes, 0],
+            );
+        }
         assert_eq!(
             meta.recurrent_plane_bytes_per_native_sequence(),
             3 * base_elements * 4
@@ -1741,6 +1728,7 @@ mod tests {
     fn tied_embeddings_report_their_bytes() {
         let path = embedding_model(false);
         assert_eq!(scan_gguf_tied_output_embedding_bytes(&path), Some(96));
+        assert_eq!(scan_gguf_input_embedding_bytes(&path), Some(96));
         let _ = std::fs::remove_file(path);
     }
 
@@ -1748,6 +1736,10 @@ mod tests {
     fn a_separate_output_head_reports_no_tied_bytes() {
         let path = embedding_model(true);
         assert_eq!(scan_gguf_tied_output_embedding_bytes(&path), Some(0));
+        assert_eq!(scan_gguf_input_embedding_bytes(&path), Some(96));
+        let file = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+        file.set_len(file.metadata().unwrap().len() - 80).unwrap();
+        assert_eq!(scan_gguf_input_embedding_bytes(&path), None);
         let _ = std::fs::remove_file(path);
     }
 

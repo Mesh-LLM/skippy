@@ -10,8 +10,9 @@ use crate::{
     chat::ChatCompletionResponse,
     generation::GenerationRequest,
     responses::{
-        CallerScope, PreparedResponsesTurn, ResponseContinuation, ResponsesSessionExecutor,
-        ResponsesStreamEvent, ResponsesTurn, caller_scope_for_http_peer, prepare_request,
+        CallerScope, ClientRequest, PreparedResponsesTurn, ResponseContinuation,
+        ResponsesSessionExecutor, ResponsesStreamEvent, ResponsesTurn, caller_scope_for_http_peer,
+        prepare_request,
     },
 };
 
@@ -20,21 +21,22 @@ pub(super) async fn responses(
     Extension(context): Extension<InferenceLifecycleContext>,
     connect_info: Option<Extension<ConnectInfo<SocketAddr>>>,
     headers: HeaderMap,
-    payload: Result<Json<Value>, JsonRejection>,
+    payload: Result<Json<ClientRequest>, JsonRejection>,
 ) -> Result<Response, InferenceError> {
-    let Json(value) = json_payload(payload)?;
+    let Json(request) = json_payload(payload)?;
     let peer = connect_info.map(|Extension(ConnectInfo(addr))| addr.ip());
     let continuation = ResponseContinuation::new(
         state.config.response_store.clone(),
         http_caller_scope(peer, &headers),
     );
     let header_session = agent_session_from_header(&state.config, &headers)?;
-    let previous_response_id = value
+    let previous_response_id = request
+        .body
         .get("previous_response_id")
         .and_then(Value::as_str)
         .map(ToString::to_string);
     let class = crate::InferenceRequestClass::from_headers(&headers);
-    let prepared = prepare_request(value, continuation, header_session, previous_response_id)?;
+    let prepared = prepare_request(request, continuation, header_session, previous_response_id)?;
     match prepared.response_adapter() {
         ResponseAdapterMode::OpenAiResponsesStream => {
             stream_responses(&state, &context, prepared, class).await

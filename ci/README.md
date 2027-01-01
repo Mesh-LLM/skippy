@@ -72,6 +72,12 @@ publisher App on `automation/llama-*` branches, and Dependabot's bot account
 | `packages` | Linux ARM64 CUDA 13 and macOS ARM64 Metal builds and packaged inference on real devices, after automation and any applicable source checks pass. |
 | `inference` | Qualification on each matching PR head, selected from its complete paginated file list by the protected controller. |
 
+`windows-tests.yml` is separate from these routes. On a GitHub-hosted
+`windows-2022` runner, it runs Clippy and the Rust tests that need neither a
+native engine nor the llama.cpp sources, when Rust code or its build inputs
+change. It uses no GPU and no secret. `PR checks` does not wait for it, so a
+failure there informs the author and the reviewer but does not gate.
+
 ## Approved fork PRs
 
 Keep **Settings → Actions → General → Approval for running fork pull request
@@ -649,17 +655,25 @@ with `gh workflow run ci-images.yml --ref main` after the workflow lands.
 
 Container jobs pull the compiler image by its planned digest. Private same-repository pulls use `GITHUB_TOKEN` with `packages: read`.
 
-### CUDA and ROCm compiler images
+### Linux runtime packaging and GPU compiler images
 
-The `CI images` workflow also builds
+The `CI images` workflow builds
+`ghcr.io/mesh-llm/skippy-ci-runtime`,
 `ghcr.io/mesh-llm/skippy-ci-cuda12`,
 `ghcr.io/mesh-llm/skippy-ci-cuda13`, and
-`ghcr.io/mesh-llm/skippy-ci-rocm` from digest-pinned vendor development
-images. CUDA 12.9.2 and 13.1.2 use separate images, matching `targets.json`, so
+`ghcr.io/mesh-llm/skippy-ci-rocm` on Ubuntu 22.04 (`glibc 2.35`, stock
+`libstdc++` `GLIBCXX_3.4.30`) from digest-pinned Ubuntu 22.04 and vendor
+development images. `skippy-ci-runtime` provides the non-GPU packaging baseline
+for Linux CPU and Vulkan runtime builds on x86_64 and ARM64 (`ubuntu2204` and
+`ubuntu2204-arm64` during cutover, leaving `latest` / `latest-arm64` on Ubuntu
+24.04 until `ci.yml` switches all Linux packaging jobs together). CUDA 12.9.2
+and 13.1.2 use separate images, matching
+`targets.json`, so
 each hosted runner only needs space for one toolkit. Both CUDA toolkits build
 on native x86_64 and ARM64 Ubuntu runners.
-Use `skippy-ci-cuda12:latest-arm64` and `skippy-ci-cuda13:latest-arm64` for
-Linux ARM64. The `latest` tags serve Linux x86_64. ROCm builds for Linux x86_64.
+Use `skippy-ci-runtime:ubuntu2204-arm64`, `skippy-ci-cuda12:ubuntu2204-arm64`,
+and `skippy-ci-cuda13:ubuntu2204-arm64` for
+Linux ARM64. The `ubuntu2204` tags serve Linux x86_64. ROCm builds for Linux x86_64.
 The ROCm image installs the Ubuntu libraries used by HSA and verifies the
 HIP loader dependency chain during the image build.
 Before pruning documentation, CUDA images retain the supplied toolkit's EULA
@@ -797,8 +811,9 @@ smoke commands use Python 3.9 or later. Release inventory uses Python
 3.11 or later for TOML parsing. With uv installed, Justfile recipes run Python
 on the interpreter `.python-version` names. Set `SKIPPY_PYTHON` to select
 another. The shell scripts read it too. Both profiles validate the full
-manifest. The short plan lists eight runtimes; the full plan adds seven
-`full_only` rows: Linux ROCm and Vulkan with GPU inference and five Windows packages.
+manifest. The short plan lists eight native runtimes. The full plan
+adds eight `full_only` rows covering Linux ROCm and Vulkan with GPU
+inference and six Windows packages.
 The three Windows CUDA/ROCm archives additionally require the two full-only Windows VM smoke jobs.
 When package checks are selected, short CI builds and runs device smoke for macOS ARM64 Metal and Linux
 ARM64 CUDA 13. The Linux x64 CUDA packages build in full CI and receive device
@@ -836,6 +851,62 @@ Native runtime manifests retain the upstream pin, patch digest, ABI and backend
 metadata. Product provenance hashes the complete file roster. Actions artifacts
 are same-run transfer inputs, never cross-run cache authority. CI has no
 publication or signing secrets.
+
+## Specialized engine packages
+
+The [engine registry](engines.json) maps each worker to a Cargo
+package, a binary, a descriptor, its build recipe and host targets.
+The engine build runs separately from the native product matrix. The
+first producer targets Linux x86-64 on Ubuntu 24.04. It builds the
+CPU example and the NInfer worker with its embedded PTX. Building the
+worker requires no model, NVIDIA driver or visible GPU. Model and
+device qualification is a separate step in the
+[author guide](../docs/design/SKIPPY_ENGINE_AUTHORING.md#qualifying-a-new-engine).
+
+The `engine_products` job runs for code changes and full CI, except
+for llama.cpp upgrade candidates. A candidate may change only the paths in
+[upgrade_source.py](../scripts/lib/upgrade_source.py), and no engine is built
+from those; `just engine-contracts` fails if that stops being true. The pull
+request that carries a finished upgrade builds the engines like any other. The
+job checks out the same admitted source as the other producers, with
+read-only repository access. `just engine-toolchains` installs the
+workspace toolchain and the toolchain each registered device image
+recipe pins in [engine_recipes.py](../scripts/lib/engine_recipes.py).
+For NInfer that is a nightly with `rust-src`, `llvm-bitcode-linker` and
+`llvm-tools`. The producer checks for them before it compiles the image.
+`just engine-prepare` fetches locked dependencies. The producer runs
+`just engine-products dist/release-engines`. Its same-run artifact
+is named `release-engines` during a release. Automation exercises the
+registry, archive and catalog contracts with offline fixtures.
+
+The job uses no Cargo or compiler cache, unlike the other producers. It
+compiles the executables that a release publishes, and other runs of the same
+workflow execute pull request and upgrade candidate code. `cache-mode: none`
+makes GitHub refuse its cache to every step. It does not cover the compiler
+cache that a Depot runner offers, so the job also never sets up sccache.
+Keep it that way: a cold build costs time, and a shared cache would let
+another run's code into a release.
+
+Only entries with `release` enabled enter the release roster. The
+artifact also holds `roster.json`, which lists the staged archives. With
+no released engine it lists none, and the release publishes an empty
+catalog. A missing artifact always fails. CI
+must cover every target of every such entry. If a new target lacks
+a producer, add one to the common workflow and the required gate,
+then extend the release roster checks and test both positive and
+negative cases. Do not place a new model format in `ci/targets.json`.
+
+The release verifier checks the archive contents against the candidate
+commit, registry, license, tool inputs, descriptor and hashes. It never
+executes programs from a downloaded release artifact. It creates the
+separate `engines.json` catalog from the verified packages. It also
+compares each executable with its
+[device qualification](engine-qualifications.json), and the publisher
+puts the result in the release notes. A CPU runner cannot qualify a
+device, so a build without a matching record is reported as pending. The
+publisher checks the same bytes before and after transfer. See the
+[release procedure](../RELEASE.md#specialized-engines) for the complete
+set of assets.
 
 ## Cut a release
 

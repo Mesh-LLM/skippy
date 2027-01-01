@@ -3,7 +3,7 @@ use super::protocol::{
     AnthropicContentBlock, AnthropicMessageContent, AnthropicMessagesRequest,
     AnthropicSystemPrompt, AnthropicToolChoice, AnthropicToolDefinition,
 };
-use crate::InferenceError;
+use crate::{InferenceError, generation::OrderedJson};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
@@ -35,21 +35,32 @@ pub(super) fn validate_request(request: &AnthropicMessagesRequest) -> Result<(),
             "mesh_hooks",
             "skippy_hooks",
             "mesh_guardrails",
+            "mesh_compact",
             "mesh_agent_session",
             "mesh_agent_session_source",
             "prompt_cache_key",
             "prompt_cache_retention",
-            "output_config",
             "thinking",
             "context_management",
         ],
         "request",
     )?;
-    if let Some(config) = request.extra.get("output_config") {
-        let object = config
-            .as_object()
-            .ok_or_else(|| InferenceError::invalid_request("output_config must be an object"))?;
-        for key in object.keys() {
+    if request
+        .extra
+        .get("mesh_compact")
+        .is_some_and(|value| !value.is_boolean())
+    {
+        return Err(InferenceError::invalid_request(
+            "mesh_compact must be a boolean",
+        ));
+    }
+    if let Some(config) = &request.output_config {
+        let OrderedJson::Object(members) = config else {
+            return Err(InferenceError::invalid_request(
+                "output_config must be an object",
+            ));
+        };
+        for (key, _) in members {
             if key != "effort" && key != "format" {
                 return Err(InferenceError::invalid_request(format!(
                     "output_config.{key} is not supported"

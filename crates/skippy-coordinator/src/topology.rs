@@ -3,16 +3,23 @@ use std::cmp::Ordering;
 mod capacity;
 mod locked;
 mod performance;
+mod residency;
 mod ring;
+mod selection;
+mod subsets;
 
-use capacity::{charge_final_layer_kv, layer_required_bytes};
+#[cfg(test)]
+use capacity::layer_required_bytes;
 pub use capacity::{
     context_scaled_kv_bytes, default_runtime_headroom_bytes, diagnostic_candidate_bytes_per_layer,
-    repriced_stage_weight_bytes, required_stage_bytes,
+    repriced_stage_weight_bytes, required_layer_bytes, required_stage_bytes,
 };
 
-pub use locked::{LockedTopologyStage, plan_locked_topology};
+pub use locked::{
+    LockedTopologyStage, plan_locked_topology, plan_locked_topology_with_stage_admission,
+};
 pub use performance::{PlacementObjective, StageDecodeEstimate, ThroughputEstimate};
+pub use residency::{PlacementInput, TokenEmbedding};
 pub use ring::{PairwiseRtt, ring_orders_by_cost};
 
 const MINIMUM_AUTO_CONTEXT_LENGTH: u32 = 65_536;
@@ -45,7 +52,15 @@ pub struct TopologyPlanningInput {
     pub layer_count: u32,
     pub model_weight_bytes: u64,
     pub layer_weight_bytes: Vec<u64>,
+    /// Resident bytes of the input token lookup table included in layer zero.
+    /// A decode reads a row, not the full table. Use zero for an unknown
+    /// layout or a live rate calibrated on the full resident byte count.
+    /// A known layout supplied to `with_embedding` takes precedence.
+    pub input_lookup_bytes: u64,
     pub kv_bytes_per_token: u64,
+    /// Exact KV split for heterogeneous layers. Empty uses the uniform
+    /// share of the total. When present the entries must sum to that total.
+    pub kv_bytes_per_token_by_layer: Vec<u64>,
     /// KV per token the final stage holds beyond its layers', such as a split
     /// DFlash draft's context. Charged to the last layer.
     pub final_layer_kv_bytes_per_token: u64,
@@ -59,18 +74,15 @@ pub struct TopologyPlanningInput {
     pub context_length_override: Option<u32>,
     pub parallel_lanes_override: Option<usize>,
     pub target_decode_tpot_ms: Option<u32>,
-    /// Re-cut layer boundaries so stage decode times are balanced by node
-    /// speed instead of packing the largest node first. Needs
-    /// `decode_bytes_per_second` on every placed node; otherwise the
-    /// memory-only placement stands.
+    /// Prefer a feasible pool with positive decode rates. Capacity placement
+    /// can still use unrated nodes when needed for the workload.
     pub auto_balance: bool,
-    /// What the re-cut optimises for. Only consulted when `auto_balance` is
+    /// What placement optimises for. Only consulted when `auto_balance` is
     /// set; defaults to `Throughput`, which is the behaviour `--auto-balance`
     /// has always had.
     pub placement_objective: PlacementObjective,
-    /// Measured round trips between node pairs. When it covers every node of
-    /// a candidate, stages are ordered along the cheapest ring (stage 0 to
-    /// the last stage and back) that still fits, instead of by VRAM.
+    /// Round trips between node pairs. A complete matrix prices the closed
+    /// ring for each order. Partial coverage falls back to stage probes.
     pub pairwise_rtt: Option<PairwiseRtt>,
 }
 
@@ -115,10 +127,18 @@ pub enum TopologyPlanError {
     MissingLayers,
     #[error("topology planning requires model weight bytes")]
     MissingModelWeights,
+    #[error("expected {expected} layer entries for {resource}, received {actual}")]
+    LayerCountMismatch {
+        resource: &'static str,
+        expected: u32,
+        actual: usize,
+    },
     #[error("topology planning requires KV bytes per token")]
     MissingKvBytesPerToken,
     #[error("topology planning requires at least one node")]
     MissingNodes,
+    #[error("topology planning received duplicate node {node_id}")]
+    DuplicateNode { node_id: String },
     #[error("requested context {requested} is below minimum valid context {minimum}")]
     ContextBelowMinimum { requested: u32, minimum: u32 },
     #[error("requested context {requested} exceeds native context {native}")]
@@ -161,15 +181,36 @@ pub enum TopologyPlanError {
     LockedTopologyDoesNotFit { minimum_context: u32 },
 }
 
-pub fn plan_topology(input: &TopologyPlanningInput) -> Result<TopologyPlan, TopologyPlanError> {
-    plan_topology_with_required_stage0(input, None).map(|plan| finish_plan(input, plan))
+pub fn plan_topology<'a>(
+    input: impl Into<PlacementInput<'a>>,
+) -> Result<TopologyPlan, TopologyPlanError> {
+    let input = input.into();
+    plan_topology_with_required_stage0(input, None, None).map(|plan| finish_plan(input, plan))
 }
 
-pub fn plan_topology_with_stage0(
-    input: &TopologyPlanningInput,
+pub fn plan_topology_with_stage0<'a>(
+    input: impl Into<PlacementInput<'a>>,
     stage0_node_id: &str,
 ) -> Result<TopologyPlan, TopologyPlanError> {
-    plan_topology_with_required_stage0(input, Some(stage0_node_id))
+    let input = input.into();
+    plan_topology_with_required_stage0(input, Some(stage0_node_id), None)
+        .map(|plan| finish_plan(input, plan))
+}
+
+type StageAdmission<'a> = Option<&'a dyn Fn(&str, usize, &[u64]) -> bool>;
+type StageAdmissionWithShape<'a> = Option<&'a dyn Fn(&str, usize, &[u64], u32, usize) -> bool>;
+
+/// Apply a host's additional device limits when testing each possible cut.
+/// The predicate receives the owner, first layer, resident costs of the
+/// contiguous range, context length and lane count. A different cut
+/// can shift whole layers between devices on the same host.
+pub fn plan_topology_with_stage_admission<'a>(
+    input: impl Into<PlacementInput<'a>>,
+    stage0_node_id: &str,
+    admits: impl Fn(&str, usize, &[u64], u32, usize) -> bool,
+) -> Result<TopologyPlan, TopologyPlanError> {
+    let input = input.into();
+    plan_topology_with_required_stage0(input, Some(stage0_node_id), Some(&admits))
         .map(|plan| finish_plan(input, plan))
 }
 
@@ -179,20 +220,77 @@ pub fn plan_topology_with_stage0(
 ///
 /// Returns `None` when a node lacks a speed, no feasible cut exists, or the
 /// balanced cut is the current one.
-pub fn rebalance_topology(
-    input: &TopologyPlanningInput,
+pub fn rebalance_topology<'a>(
+    input: impl Into<PlacementInput<'a>>,
     current: &TopologyPlan,
 ) -> Option<TopologyPlan> {
+    rebalance_with_limits(input.into(), current, None)
+}
+
+/// Re-cut the running order at its current workload, respecting the same
+/// per-range device limits as initial placement.
+#[must_use = "a replacement plan must be checked before changing the running topology"]
+pub fn rebalance_topology_with_stage_admission<'a>(
+    input: impl Into<PlacementInput<'a>>,
+    current: &TopologyPlan,
+    admits: impl Fn(&str, usize, &[u64], u32, usize) -> bool,
+) -> Option<TopologyPlan> {
+    rebalance_with_limits(
+        input.into(),
+        current,
+        Some(&|id, start, costs| {
+            admits(
+                id,
+                start,
+                costs,
+                current.context_length,
+                current.parallel_lanes,
+            )
+        }),
+    )
+}
+
+fn rebalance_with_limits(
+    request: PlacementInput<'_>,
+    current: &TopologyPlan,
+    admits: StageAdmission<'_>,
+) -> Option<TopologyPlan> {
+    let input = request.input;
+    validate_input(input).ok()?;
+    context_candidates(
+        input.native_context_length,
+        minimum_valid_context(input.native_context_length),
+        Some(current.context_length),
+    )
+    .ok()?;
+    parallel_lane_candidates(
+        Some(current.parallel_lanes),
+        current.context_length,
+        input.kv_bytes_per_token,
+        input.reserved_sequence_ids,
+    )
+    .ok()?;
+    let mut owners = std::collections::HashSet::new();
+    if current.stages.len() < input.minimum_nodes.max(2)
+        || current
+            .stages
+            .iter()
+            .any(|stage| !owners.insert(&stage.node_id))
+    {
+        return None;
+    }
     let nodes = usable_nodes(&input.nodes);
-    let layer_weights = layer_weight_bytes(input);
+    let layer_weights = request.decode_weights();
     let layer_required =
         input_layer_required_bytes(input, current.context_length, current.parallel_lanes)?;
-    let stages = performance::balance_stages(
+    let mut stages = performance::balance_stages(
         &current.stages,
         &nodes,
         &layer_weights,
         &layer_required,
         input.placement_objective,
+        current.parallel_lanes,
+        admits,
     )?;
     if stages
         .iter()
@@ -201,6 +299,7 @@ pub fn rebalance_topology(
     {
         return None;
     }
+    request.restore_residency(&mut stages);
     let throughput = performance::estimate_throughput(&stages, &nodes, &layer_weights);
     Some(TopologyPlan {
         stages,
@@ -210,31 +309,36 @@ pub fn rebalance_topology(
 }
 
 /// Estimate per-stage decode time for `plan` from the node speeds in `input`.
-pub fn estimate_plan_throughput(
-    input: &TopologyPlanningInput,
+pub fn estimate_plan_throughput<'a>(
+    request: impl Into<PlacementInput<'a>>,
     plan: &TopologyPlan,
 ) -> Option<ThroughputEstimate> {
+    let request = request.into();
+    let input = request.input;
+    if input.layer_count == 0
+        || (!input.layer_weight_bytes.is_empty()
+            && input.layer_weight_bytes.len() != input.layer_count as usize)
+    {
+        return None;
+    }
     performance::estimate_throughput(
         &plan.stages,
         &usable_nodes(&input.nodes),
-        &layer_weight_bytes(input),
+        &request.decode_weights(),
     )
 }
 
-fn finish_plan(input: &TopologyPlanningInput, plan: TopologyPlan) -> TopologyPlan {
-    let plan = if input.auto_balance {
-        rebalance_topology(input, &plan).unwrap_or(plan)
-    } else {
-        plan
-    };
+fn finish_plan(input: PlacementInput<'_>, plan: TopologyPlan) -> TopologyPlan {
     let throughput = estimate_plan_throughput(input, &plan);
     TopologyPlan { throughput, ..plan }
 }
 
 fn plan_topology_with_required_stage0(
-    input: &TopologyPlanningInput,
+    request: PlacementInput<'_>,
     required_stage0_node_id: Option<&str>,
+    admits: StageAdmissionWithShape<'_>,
 ) -> Result<TopologyPlan, TopologyPlanError> {
+    let input = request.input;
     validate_input(input)?;
 
     let minimum_context = minimum_valid_context(input.native_context_length);
@@ -243,25 +347,54 @@ fn plan_topology_with_required_stage0(
         minimum_context,
         input.context_length_override,
     )?;
-    let smallest_context = smallest_evaluated_context(&context_candidates, minimum_context);
-    let nodes = usable_nodes(&input.nodes);
-    // A matrix that misses any usable pair can't rank rings fairly (an
-    // unmeasured candidate would look free), so plan exactly as without one.
-    let without_partial_rtt;
-    let input = if rtt_covers_nodes(input, &nodes) {
-        input
-    } else {
-        without_partial_rtt = TopologyPlanningInput {
-            pairwise_rtt: None,
-            ..input.clone()
-        };
-        &without_partial_rtt
-    };
-    let latency_aware = latency_aware_planning(input, &nodes);
+    selection::plan(
+        request,
+        required_stage0_node_id,
+        &context_candidates,
+        admits,
+    )
+}
 
+fn normalize_probes(nodes: &mut [UsableNode], first: Option<&str>) {
+    let worst = nodes
+        .iter()
+        .filter(|node| Some(node.node_id.as_str()) != first)
+        .filter_map(|node| node.stage_transfer_latency_ms)
+        .max();
+    for node in nodes {
+        if Some(node.node_id.as_str()) == first {
+            // The coordinator has no self hop. With no probes at all the
+            // estimate remains unknown, including on a single-node plan.
+            node.stage_transfer_latency_ms = worst.map(|_| 0);
+        } else if node.stage_transfer_latency_ms.is_none() {
+            node.stage_transfer_latency_ms = worst;
+            node.probe_imputed = worst.is_some();
+        }
+    }
+}
+
+fn capacity_plan(
+    request: PlacementInput<'_>,
+    nodes: &[UsableNode],
+    required_stage0_node_id: Option<&str>,
+    context_candidates: &[u32],
+    admits: StageAdmissionWithShape<'_>,
+) -> Result<TopologyPlan, TopologyPlanError> {
+    let input = request.input;
+    let latency_aware = latency_aware_planning(input, nodes);
+    let first_capacity = match required_stage0_node_id {
+        Some(id) => {
+            nodes
+                .iter()
+                .find(|node| node.node_id == id)
+                .ok_or_else(|| no_fit(input, context_candidates))?
+                .usable_vram_bytes
+        }
+        None => nodes[0].usable_vram_bytes,
+    };
     let minimum_nodes = input.minimum_nodes.max(1);
     let mut best_latency_candidate: Option<CandidatePlan> = None;
-    for context_length in context_candidates {
+    for &context_length in context_candidates {
         let lane_candidates = parallel_lane_candidates(
             input.parallel_lanes_override,
             context_length,
@@ -269,28 +402,50 @@ fn plan_topology_with_required_stage0(
             input.reserved_sequence_ids,
         )?;
         for node_count in minimum_nodes..=nodes.len().min(input.layer_count as usize) {
+            let ceiling: u128 = nodes[..node_count]
+                .iter()
+                .map(|node| u128::from(node.usable_vram_bytes))
+                .sum();
+            let mut subsets = None;
             for parallel_lanes in lane_candidates.iter().copied() {
+                // Nodes are capacity-sorted. Do not enumerate every subset
+                // when even the largest budgets cannot admit the workload.
+                let Some(required) = request.required(context_length, parallel_lanes, node_count)
+                else {
+                    continue;
+                };
+                if first_capacity < required[0]
+                    || required.iter().map(|&b| u128::from(b)).sum::<u128>() > ceiling
+                    || !subsets::large_layers_fit(&nodes[..node_count], &required)
+                    || required
+                        .iter()
+                        .all(|&b| b > nodes[node_count - 1].usable_vram_bytes)
+                {
+                    continue;
+                }
                 let mut best_for_count: Option<CandidatePlan> = None;
-                for_each_node_subset(&nodes, node_count, |subset| {
+                let subsets = subsets.get_or_insert_with(|| {
+                    subsets::candidates(input, nodes, node_count, required_stage0_node_id)
+                });
+                for subset in subsets.iter() {
                     let Some(candidate) = fit_candidate(
-                        input,
+                        request,
                         subset,
+                        &required,
                         context_length,
                         parallel_lanes,
                         required_stage0_node_id,
+                        admits,
                     ) else {
-                        return;
+                        continue;
                     };
-                    if !candidate_has_required_stage0(&candidate, required_stage0_node_id) {
-                        return;
-                    }
                     if best_for_count
                         .as_ref()
                         .is_none_or(|current| candidate_better_for_same_shape(&candidate, current))
                     {
                         best_for_count = Some(candidate);
                     }
-                });
+                }
                 if let Some(candidate) = best_for_count {
                     if latency_aware {
                         if best_latency_candidate.as_ref().is_none_or(|current| {
@@ -310,9 +465,7 @@ fn plan_topology_with_required_stage0(
         return Ok(candidate.plan);
     }
 
-    Err(TopologyPlanError::NoValidTopology {
-        minimum_context: smallest_context,
-    })
+    Err(no_fit(input, context_candidates))
 }
 
 fn validate_input(input: &TopologyPlanningInput) -> Result<(), TopologyPlanError> {
@@ -324,6 +477,22 @@ fn validate_input(input: &TopologyPlanningInput) -> Result<(), TopologyPlanError
     }
     if input.model_weight_bytes == 0 {
         return Err(TopologyPlanError::MissingModelWeights);
+    }
+    for (resource, actual) in [
+        ("weights", input.layer_weight_bytes.len()),
+        ("KV", input.kv_bytes_per_token_by_layer.len()),
+        (
+            "recurrent state",
+            input.recurrent_bytes_per_sequence_by_layer.len(),
+        ),
+    ] {
+        if actual != 0 && actual != input.layer_count as usize {
+            return Err(TopologyPlanError::LayerCountMismatch {
+                resource,
+                expected: input.layer_count,
+                actual,
+            });
+        }
     }
     let recurrent_only = input.recurrent_bytes_per_sequence_by_layer.len()
         == input.layer_count as usize
@@ -337,6 +506,14 @@ fn validate_input(input: &TopologyPlanningInput) -> Result<(), TopologyPlanError
     if input.nodes.is_empty() {
         return Err(TopologyPlanError::MissingNodes);
     }
+    let mut seen = std::collections::HashSet::new();
+    for node in &input.nodes {
+        if !seen.insert(&node.node_id) {
+            return Err(TopologyPlanError::DuplicateNode {
+                node_id: node.node_id.clone(),
+            });
+        }
+    }
     Ok(())
 }
 
@@ -346,6 +523,12 @@ fn context_candidates(
     override_context: Option<u32>,
 ) -> Result<Vec<u32>, TopologyPlanError> {
     if let Some(requested) = override_context {
+        if requested == 0 {
+            return Err(TopologyPlanError::ContextBelowMinimum {
+                requested,
+                minimum: 1,
+            });
+        }
         if requested > native_context {
             return Err(TopologyPlanError::ContextExceedsNative {
                 requested,
@@ -373,6 +556,15 @@ fn context_candidates(
 /// would name a context the planner never evaluated.
 fn smallest_evaluated_context(candidates: &[u32], minimum_context: u32) -> u32 {
     candidates.iter().copied().min().unwrap_or(minimum_context)
+}
+
+fn no_fit(input: &TopologyPlanningInput, contexts: &[u32]) -> TopologyPlanError {
+    TopologyPlanError::NoValidTopology {
+        minimum_context: smallest_evaluated_context(
+            contexts,
+            minimum_valid_context(input.native_context_length),
+        ),
+    }
 }
 
 fn parallel_lane_candidates(
@@ -416,6 +608,7 @@ struct UsableNode {
     node_id: String,
     usable_vram_bytes: u64,
     stage_transfer_latency_ms: Option<u32>,
+    probe_imputed: bool,
     decode_bytes_per_second: Option<u64>,
 }
 
@@ -431,6 +624,7 @@ fn usable_nodes(nodes: &[TopologyNode]) -> Vec<UsableNode> {
                 node_id: node.node_id.clone(),
                 usable_vram_bytes: capped.saturating_sub(node.runtime_headroom_bytes),
                 stage_transfer_latency_ms: node.stage_transfer_latency_ms,
+                probe_imputed: false,
                 decode_bytes_per_second: node.decode_bytes_per_second,
             }
         })
@@ -444,44 +638,23 @@ fn usable_nodes(nodes: &[TopologyNode]) -> Vec<UsableNode> {
     nodes
 }
 
-fn for_each_node_subset(nodes: &[UsableNode], count: usize, mut visit: impl FnMut(&[UsableNode])) {
-    let mut current = Vec::with_capacity(count);
-    visit_node_subsets(nodes, count, 0, &mut current, &mut visit);
-}
-
-fn visit_node_subsets(
-    nodes: &[UsableNode],
-    count: usize,
-    start: usize,
-    current: &mut Vec<UsableNode>,
-    visit: &mut impl FnMut(&[UsableNode]),
-) {
-    if current.len() == count {
-        visit(current);
-        return;
-    }
-    let needed = count - current.len();
-    if nodes.len().saturating_sub(start) < needed {
-        return;
-    }
-    for index in start..=nodes.len() - needed {
-        current.push(nodes[index].clone());
-        visit_node_subsets(nodes, count, index + 1, current, visit);
-        current.pop();
-    }
-}
-
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct CandidatePlan {
     plan: TopologyPlan,
+    imputed_probes: usize,
     minimum_remaining_vram: u64,
     total_remaining_vram: u128,
 }
 
 impl Ord for CandidatePlan {
     fn cmp(&self, other: &Self) -> Ordering {
-        self.minimum_remaining_vram
-            .cmp(&other.minimum_remaining_vram)
+        other
+            .imputed_probes
+            .cmp(&self.imputed_probes)
+            .then_with(|| {
+                self.minimum_remaining_vram
+                    .cmp(&other.minimum_remaining_vram)
+            })
             .then_with(|| self.total_remaining_vram.cmp(&other.total_remaining_vram))
             .then_with(|| {
                 let left = self
@@ -508,20 +681,39 @@ impl PartialOrd for CandidatePlan {
 }
 
 fn fit_candidate(
-    input: &TopologyPlanningInput,
+    request: PlacementInput<'_>,
     nodes: &[UsableNode],
+    layer_required_bytes: &[u64],
     context_length: u32,
     parallel_lanes: usize,
     required_stage0_node_id: Option<&str>,
+    admits: StageAdmissionWithShape<'_>,
 ) -> Option<CandidatePlan> {
+    let input = request.input;
     let layer_count = input.layer_count as usize;
-    if nodes.len() > layer_count {
+    if nodes.len() > layer_count
+        || required_stage0_node_id.is_some_and(|id| !nodes.iter().any(|node| node.node_id == id))
+    {
         return None;
     }
 
-    let layer_weights = layer_weight_bytes(input);
-    let layer_required_bytes = input_layer_required_bytes(input, context_length, parallel_lanes)?;
-
+    let layer_weights = request.weights(nodes.len());
+    // Check the packed ranges before comparing rings or subsets. Rejecting
+    // only the eventual winner loses alternatives already examined here.
+    let allowed = |candidate: &CandidatePlan| {
+        admits.is_none_or(|admit| {
+            candidate.plan.stages.iter().all(|stage| {
+                let start = stage.layer_start as usize;
+                admit(
+                    &stage.node_id,
+                    start,
+                    &layer_required_bytes[start..stage.layer_end as usize],
+                    context_length,
+                    parallel_lanes,
+                )
+            })
+        })
+    };
     if let Some(rtt) = input.pairwise_rtt.as_ref().filter(|rtt| !rtt.is_empty()) {
         let ids = nodes
             .iter()
@@ -540,11 +732,13 @@ fn fit_candidate(
                     input,
                     &ordered,
                     &layer_weights,
-                    &layer_required_bytes,
+                    layer_required_bytes,
                     context_length,
                     parallel_lanes,
                     ring_ms,
-                ) {
+                )
+                .filter(allowed)
+                {
                     return Some(candidate);
                 }
             }
@@ -555,21 +749,33 @@ fn fit_candidate(
     }
 
     let mut capacities = nodes.to_vec();
-    capacities.sort_by(|left, right| {
-        right
-            .usable_vram_bytes
-            .cmp(&left.usable_vram_bytes)
-            .then_with(|| left.node_id.cmp(&right.node_id))
-    });
+    // Subsets retain capacity order. A pinned coordinator can have less
+    // memory than a worker, especially on recovery without a full RTT matrix.
+    if let Some(id) = required_stage0_node_id {
+        let index = capacities.iter().position(|node| node.node_id == id)?;
+        capacities[..=index].rotate_right(1);
+    }
+    // Even a capacity-ordered fallback has a measured ring when the
+    // heuristic order from the full matrix fails to pack.
+    let estimate = if let Some(rtt) = input.pairwise_rtt.as_ref().filter(|rtt| !rtt.is_empty()) {
+        let ids: Vec<_> = capacities
+            .iter()
+            .map(|node| node.node_id.as_str())
+            .collect();
+        rtt.ring_rtt_ms(&ids)
+    } else {
+        estimate_decode_network_ms_per_token(nodes.iter())
+    };
     pack_stages(
         input,
         &capacities,
         &layer_weights,
-        &layer_required_bytes,
+        layer_required_bytes,
         context_length,
         parallel_lanes,
-        estimate_decode_network_ms_per_token(nodes),
+        estimate,
     )
+    .filter(allowed)
 }
 
 /// Packs contiguous layers onto `capacities` in the given stage order.
@@ -640,6 +846,7 @@ fn pack_stages(
             ),
             throughput: None,
         },
+        imputed_probes: capacities.iter().filter(|node| node.probe_imputed).count(),
         minimum_remaining_vram,
         total_remaining_vram,
     })
@@ -652,22 +859,7 @@ fn input_layer_required_bytes(
     context_length: u32,
     parallel_lanes: usize,
 ) -> Option<Vec<u64>> {
-    let mut costs = layer_required_bytes(
-        &layer_weight_bytes(input),
-        &recurrent_bytes_by_layer(input),
-        input
-            .kv_bytes_per_token
-            .div_ceil(u64::from(input.layer_count)),
-        context_length,
-        parallel_lanes,
-    )?;
-    charge_final_layer_kv(
-        &mut costs,
-        input.final_layer_kv_bytes_per_token,
-        context_length,
-        parallel_lanes,
-    )?;
-    Some(costs)
+    PlacementInput::from(input).required(context_length, parallel_lanes, 2)
 }
 
 /// True when there is no matrix, or it measures every pair of usable nodes.
@@ -691,28 +883,15 @@ fn latency_aware_planning(input: &TopologyPlanningInput, nodes: &[UsableNode]) -
             .any(|node| node.stage_transfer_latency_ms.is_some())
 }
 
-fn candidate_has_required_stage0(
-    candidate: &CandidatePlan,
-    required_stage0_node_id: Option<&str>,
-) -> bool {
-    required_stage0_node_id.is_none_or(|required| {
-        candidate
-            .plan
-            .stages
-            .first()
-            .is_some_and(|stage| stage.node_id == required)
-    })
-}
-
 fn candidate_better_for_same_shape(candidate: &CandidatePlan, current: &CandidatePlan) -> bool {
     let candidate_estimate = candidate
         .plan
         .estimated_decode_network_ms_per_token
-        .unwrap_or_default();
+        .unwrap_or(u32::MAX);
     let current_estimate = current
         .plan
         .estimated_decode_network_ms_per_token
-        .unwrap_or_default();
+        .unwrap_or(u32::MAX);
     candidate_estimate < current_estimate
         || (candidate_estimate == current_estimate && candidate.cmp(current) == Ordering::Greater)
 }
@@ -733,21 +912,21 @@ fn latency_candidate_ordering(
     let left_estimate = left
         .plan
         .estimated_decode_network_ms_per_token
-        .unwrap_or_default();
+        .unwrap_or(u32::MAX);
     let right_estimate = right
         .plan
         .estimated_decode_network_ms_per_token
-        .unwrap_or_default();
+        .unwrap_or(u32::MAX);
     let left_target_met = decode_tpot_target_met(
         left.plan.estimated_decode_network_ms_per_token,
         input.target_decode_tpot_ms,
     )
-    .unwrap_or(true);
+    .unwrap_or(false);
     let right_target_met = decode_tpot_target_met(
         right.plan.estimated_decode_network_ms_per_token,
         input.target_decode_tpot_ms,
     )
-    .unwrap_or(true);
+    .unwrap_or(false);
 
     left_target_met
         .cmp(&right_target_met)
@@ -757,12 +936,18 @@ fn latency_candidate_ordering(
         .then_with(|| left.cmp(right))
 }
 
-fn estimate_decode_network_ms_per_token(nodes: &[UsableNode]) -> Option<u32> {
+fn estimate_decode_network_ms_per_token<'a>(
+    nodes: impl ExactSizeIterator<Item = &'a UsableNode>,
+) -> Option<u32> {
+    let count = nodes.len();
     let hop_latency = nodes
-        .iter()
         .filter_map(|node| node.stage_transfer_latency_ms)
         .max()?;
-    Some(hop_latency.saturating_mul(nodes.len() as u32))
+    Some(if count == 1 {
+        0
+    } else {
+        hop_latency.saturating_mul(count as u32)
+    })
 }
 
 fn decode_tpot_target_met(estimate: Option<u32>, target: Option<u32>) -> Option<bool> {
@@ -795,7 +980,9 @@ fn max_contiguous_layers_from(
     let mut total = 0u64;
     let mut count = 0u64;
     for bytes in layer_required_bytes.iter().skip(start).take(limit) {
-        let next = total.saturating_add(*bytes);
+        let Some(next) = total.checked_add(*bytes) else {
+            break;
+        };
         if next > capacity {
             break;
         }
@@ -814,6 +1001,8 @@ fn sum_u64(values: &[u64]) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    mod placement;
 
     const GIB: u64 = 1024 * 1024 * 1024;
     const QWEN_CODER_480B_NATIVE_CONTEXT: u32 = 262_144;
@@ -848,7 +1037,9 @@ mod tests {
             layer_count: 40,
             model_weight_bytes: 40 * GIB,
             layer_weight_bytes: Vec::new(),
+            input_lookup_bytes: 0,
             kv_bytes_per_token: 64 * 1024,
+            kv_bytes_per_token_by_layer: Vec::new(),
             recurrent_bytes_per_sequence_by_layer: Vec::new(),
             reserved_sequence_ids: 16,
             minimum_nodes: 1,
@@ -869,7 +1060,9 @@ mod tests {
             layer_count: QWEN_CODER_480B_LAYERS,
             model_weight_bytes: QWEN_CODER_480B_WEIGHT_BYTES,
             layer_weight_bytes: Vec::new(),
+            input_lookup_bytes: 0,
             kv_bytes_per_token: QWEN_CODER_480B_Q8_KV_BYTES_PER_TOKEN,
+            kv_bytes_per_token_by_layer: Vec::new(),
             recurrent_bytes_per_sequence_by_layer: Vec::new(),
             reserved_sequence_ids: 16,
             minimum_nodes: 2,
@@ -930,7 +1123,9 @@ mod tests {
             layer_count: LAYERS,
             model_weight_bytes: GIB,
             layer_weight_bytes: Vec::new(),
+            input_lookup_bytes: 0,
             kv_bytes_per_token: 24 * 1024,
+            kv_bytes_per_token_by_layer: Vec::new(),
             recurrent_bytes_per_sequence_by_layer: Vec::new(),
             reserved_sequence_ids: 0,
             minimum_nodes: 1,
@@ -950,6 +1145,7 @@ mod tests {
                 &layer_weights,
                 &vec![0; LAYERS as usize],
                 kv_per_layer,
+                &[],
                 request.native_context_length,
                 LANES,
             )

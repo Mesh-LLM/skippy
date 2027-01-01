@@ -1,5 +1,4 @@
 use crate::binary_transport::PredictionReturnHub;
-use crate::binary_transport::PredictionReturnReceiver;
 use crate::binary_transport::WireCondition;
 use crate::frontend::GenerationLifecycleConfig;
 use crate::frontend::GenerationReceiptConfig;
@@ -148,6 +147,17 @@ impl InferenceBackendMode {
             Self::EmbeddedStageZero { .. } => Self::EMBEDDED_STAGE_ZERO_LABEL,
         }
     }
+
+    /// The runtime session a text request fills: a split stage 0 names it by
+    /// the wire session ID its peers use, a whole model by the session label.
+    pub(in crate::frontend) fn runtime_session_key(&self, ids: &InferenceGenerationIds) -> String {
+        match self {
+            Self::EmbeddedStageZero { config, .. } if config.downstream.is_some() => {
+                ids.session_id_string()
+            }
+            _ => ids.session_label.clone(),
+        }
+    }
 }
 
 pub(in crate::frontend) struct PhaseTimer {
@@ -247,7 +257,7 @@ pub(in crate::frontend) struct EmbeddedStageZeroGeneration<'a> {
     pub(in crate::frontend) downstream_wire_condition: WireCondition,
     pub(in crate::frontend) prefill_reply_credit_limit: usize,
     pub(in crate::frontend) lane_pool: Option<Arc<PersistentStageLanePool>>,
-    pub(in crate::frontend) prediction_return: Option<PredictionReturnReceiver>,
+    pub(in crate::frontend) prediction_returns: Option<&'a Arc<PredictionReturnHub>>,
     pub(in crate::frontend) upstream_return_target:
         crate::binary_transport::direct_return::UpstreamReturnTarget,
     pub(in crate::frontend) draft: Option<Arc<Mutex<DraftRunner>>>,
@@ -415,13 +425,6 @@ impl EmbeddedStageZeroGeneration<'_> {
         }
     }
 
-    /// Whether this stage opened a stream for the final stage's replies.
-    pub(in crate::frontend) fn prediction_return_opened(&self) -> bool {
-        self.prediction_return
-            .as_ref()
-            .is_some_and(|prediction_return| prediction_return.opened())
-    }
-
     /// Draft depth to request of the final stage on decode and verify messages.
     pub(in crate::frontend) fn native_mtp_draft_tokens(&self) -> usize {
         if self.native_mtp_enabled {
@@ -443,7 +446,7 @@ pub(in crate::frontend) struct SplitMultimodalGeneration<'a> {
     pub(in crate::frontend) activation_width: i32,
     pub(in crate::frontend) downstream_wire_condition: WireCondition,
     pub(in crate::frontend) lane_pool: Arc<PersistentStageLanePool>,
-    pub(in crate::frontend) prediction_return: Option<PredictionReturnReceiver>,
+    pub(in crate::frontend) prediction_returns: Option<&'a Arc<PredictionReturnHub>>,
     pub(in crate::frontend) emulation_active: bool,
 }
 

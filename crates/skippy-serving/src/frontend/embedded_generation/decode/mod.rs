@@ -3,15 +3,30 @@
 use std::{borrow::Cow, net::TcpStream, sync::MutexGuard};
 
 use super::*;
+use crate::binary_transport::PredictionReturnReceiver;
 use crate::frontend::local_generation::AdaptiveBlocks;
 
 mod native;
 mod pipeline;
 mod serial;
 
+/// KV cells kept free for the next answer tokens of each lane. They are checked
+/// every half of it, so the other half covers verify windows in flight.
+const ANSWER_ROOM_TOKENS: usize = crate::frontend::DECODE_BATCH_HEADROOM_TOKENS;
+
+/// Cells to keep free before a lane decodes on. The other lanes write to the
+/// same pool until its next check.
+fn answer_room(remaining_tokens: usize, lane_count: u32) -> u64 {
+    let other_lanes = u64::from(lane_count.saturating_sub(1));
+    other_lanes
+        .saturating_mul(ANSWER_ROOM_TOKENS as u64)
+        .saturating_add(remaining_tokens.min(ANSWER_ROOM_TOKENS) as u64)
+}
+
 pub(super) struct EmbeddedDecodeInput<'a, 'request> {
     pub(super) request: &'a EmbeddedStageZeroGeneration<'request>,
     pub(super) downstream: &'a mut TcpStream,
+    pub(super) prediction_return: Option<&'a PredictionReturnReceiver>,
     pub(super) session_key: &'a str,
     pub(super) wire_sampling: &'a Option<WireSamplingConfig>,
     pub(super) prefill_token_count: usize,
@@ -30,6 +45,7 @@ pub(super) fn run_embedded_decode(
     let EmbeddedDecodeInput {
         request,
         downstream,
+        prediction_return,
         session_key,
         wire_sampling,
         prefill_token_count,
@@ -135,6 +151,7 @@ pub(super) fn run_embedded_decode(
         backend,
         request,
         downstream,
+        prediction_return,
         session_key,
         wire_sampling,
         prefill_token_count,
@@ -144,6 +161,7 @@ pub(super) fn run_embedded_decode(
         native,
         draft,
         pipeline,
+        next_room_check: 0,
     };
     decode.run(fused_reached_stop, lifecycle_cancelled, on_token)?;
     decode.finish(cache_stats, decode_timer)
@@ -153,6 +171,7 @@ struct DecodeLoop<'a, 'request> {
     backend: &'a StageOpenAiBackend,
     request: &'a EmbeddedStageZeroGeneration<'request>,
     downstream: &'a mut TcpStream,
+    prediction_return: Option<&'a PredictionReturnReceiver>,
     session_key: &'a str,
     wire_sampling: &'a Option<WireSamplingConfig>,
     prefill_token_count: usize,
@@ -163,6 +182,8 @@ struct DecodeLoop<'a, 'request> {
     // Drop outstanding verification and its writer before releasing the draft lock.
     pipeline: VerifyPipeline,
     draft: DraftDecode<'a>,
+    /// Decoded tokens at which the answer's room is checked again.
+    next_room_check: usize,
 }
 
 struct DecodeTokens {
@@ -348,14 +369,11 @@ impl VerifyPipeline {
         has_draft: bool,
         direct_prediction_return: Option<DirectPredictionReturnPath>,
     ) -> InferenceResult<Self> {
-        let mut verify_window_scheduler =
-            VerifyWindowScheduler::new(if speculative.verify_window.runahead_max_tokens > 0 {
-                VerifyWindowPipelineConfig::with_runahead(
-                    speculative.verify_window.runahead_max_tokens,
-                )
-            } else {
-                VerifyWindowPipelineConfig::new(speculative.verify_window.pipeline_depth)
-            });
+        let pipeline_config = if speculative.verify_window.runahead_max_tokens > 0 {
+            VerifyWindowPipelineConfig::with_runahead(speculative.verify_window.runahead_max_tokens)
+        } else {
+            VerifyWindowPipelineConfig::new(speculative.verify_window.pipeline_depth)
+        };
         // Draft fallback keeps the draft model resident purely as a
         // proposal source for the pipelined path when the N-gram proposer
         // misses; the classic serial draft loop stays disabled. Pipelined
@@ -364,7 +382,7 @@ impl VerifyPipeline {
         let ngram_fallback_draft_enabled = speculative.ngram_fallback_draft
             && speculative.ngram.is_some()
             && has_draft
-            && verify_window_scheduler.depth() > 1;
+            && pipeline_config.depth() > 1;
         let draft_blocks_pipeline = has_draft && !ngram_fallback_draft_enabled;
         let composite_sidecar_enabled = native_mtp_options.ngram_hybrid && !draft_blocks_pipeline;
         // A standalone N-gram plan (no native MTP, no draft model) can drive
@@ -376,22 +394,23 @@ impl VerifyPipeline {
         let native_mtp_verify_windows_enabled =
             (request.native_mtp_enabled || composite_sidecar_enabled) && !draft_blocks_pipeline;
         let pipelined_decode_enabled = (composite_sidecar_enabled || standalone_ngram_pipelining)
-            && verify_window_scheduler.depth() > 1;
-        if native_mtp_verify_windows_enabled || pipelined_decode_enabled {
-            let direct_return_path = direct_prediction_return.ok_or_else(|| {
+            && pipeline_config.depth() > 1;
+        // The final stage first consumes the upstream-opened sink, then
+        // falls back to opening the v11 direct-return stream back to the
+        // registered stage-0 receiver. A transient failure opening the
+        // preferred sink must not fail an otherwise healthy request.
+        let active_direct_return = if native_mtp_verify_windows_enabled || pipelined_decode_enabled
+        {
+            Some(direct_prediction_return.ok_or_else(|| {
                 InferenceError::backend(
                     "native MTP verify windows require direct prediction return",
                 )
-            })?;
-            // The final stage first consumes the upstream-opened sink, then
-            // falls back to opening the v11 direct-return stream back to the
-            // registered stage-0 receiver. A transient failure opening the
-            // preferred sink must not fail an otherwise healthy request.
-            verify_window_scheduler.mark_direct_prediction_return(matches!(
-                direct_return_path,
-                DirectPredictionReturnPath::UpstreamOpened
-            ));
-        }
+            })?)
+        } else {
+            None
+        };
+        let verify_window_scheduler =
+            VerifyWindowScheduler::new(pipeline_config, active_direct_return);
         Ok(Self {
             scheduler: verify_window_scheduler,
             forwarder: None,
@@ -426,6 +445,7 @@ impl DecodeLoop<'_, '_> {
                 *lifecycle_cancelled = true;
                 break;
             }
+            self.keep_answer_room()?;
             let token_timer = PhaseTimer::start();
             let remaining = (self.request.max_tokens as usize).saturating_sub(self.tokens.decoded);
             let split_dflash_drafts = self.native.next_split_dflash_drafts(remaining);
@@ -473,6 +493,21 @@ impl DecodeLoop<'_, '_> {
             }
         }
         Ok(())
+    }
+
+    /// Evict cached prefixes before a long answer runs out of cells. Stage 0
+    /// evicts nowhere else once the prompt is prefilled.
+    fn keep_answer_room(&mut self) -> InferenceResult<()> {
+        if self.tokens.decoded < self.next_room_check {
+            return Ok(());
+        }
+        self.next_room_check = self.tokens.decoded + ANSWER_ROOM_TOKENS / 2;
+        let remaining = (self.request.max_tokens as usize).saturating_sub(self.tokens.decoded);
+        self.backend.evict_embedded_stage0_resident_prefix(
+            self.session_key,
+            self.request.ids,
+            answer_room(remaining, self.request.config.lane_count),
+        )
     }
 
     fn finish(
@@ -539,5 +574,18 @@ impl DecodeLoop<'_, '_> {
             },
         );
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ANSWER_ROOM_TOKENS, answer_room};
+
+    #[test]
+    fn an_answer_keeps_room_for_the_lanes_that_share_its_pool() {
+        let room = ANSWER_ROOM_TOKENS as u64;
+        assert_eq!(answer_room(4_096, 1), room);
+        assert_eq!(answer_room(100, 1), 100);
+        assert_eq!(answer_room(100, 4), 3 * room + 100);
     }
 }

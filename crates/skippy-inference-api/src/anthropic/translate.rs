@@ -19,7 +19,7 @@ use crate::common::{FinishReason, Usage};
 use crate::errors::InferenceError;
 use crate::generation::{
     GenerationEvent, GenerationMessage, GenerationRequest, GenerationResponse, MessageContent,
-    MessageContentPart, REQUIRES_TRANSFORM_KEY,
+    MessageContentPart, REQUIRES_TRANSFORM_KEY, ResponseFormat,
 };
 
 /// Anthropic stop reasons. `refusal` maps from the OpenAI content-filter
@@ -73,14 +73,15 @@ fn translate_request(
         .and_then(|choice| choice.extra.get("disable_parallel_tool_use"))
         .and_then(Value::as_bool)
         .map(|disabled| !disabled);
-    let output_config = request.extra.remove("output_config").unwrap_or(json!({}));
+    let client_config = request.output_config.take();
+    let output_config = client_config.clone().map_or(json!({}), Value::from);
     let (reasoning, reasoning_effort) = super::reasoning::translate_thinking(
         request.extra.remove("thinking"),
         output_config.get("effort"),
         thinking_budget_limit,
     )?;
     request.extra.remove("context_management");
-    let response_format = match output_config.get("format") {
+    let mut response_format: Option<ResponseFormat> = match output_config.get("format") {
         None => None,
         Some(format)
             if format["type"] == "json_schema"
@@ -100,6 +101,13 @@ fn translate_request(
             ));
         }
     };
+    if let Some(format) = &mut response_format
+        && let Some(schema) = client_config
+            .as_ref()
+            .and_then(|config| config.get("format")?.get("schema"))
+    {
+        format.order_schema_as(schema);
+    }
     let prompt_cache_key = request
         .extra
         .remove("prompt_cache_key")

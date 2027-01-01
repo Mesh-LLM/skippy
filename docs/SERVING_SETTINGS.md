@@ -509,6 +509,7 @@ known size. Use them without `--prompt` or `--stage-transport`.
 | `--prefix-cache-record-limit` | `prefix_cache_record_limit` | Maximum shared-prefix checkpoints per recording |
 | `--prefix-cache-retention-tokens` | `prefix_cache_retention_tokens` | KV cells finished requests keep resident for reuse: a token count or unbounded |
 | `--prefill-admission` | `prefill_admission` | How a prompt's uncached suffix is prefilled: cooperative or serialized |
+| `--prefix-cache-pending-record-wait` | `prefix_cache_pending_record_wait` | Whether a prompt lookup waits for a checkpoint of its own conversation that is captured but not yet published to the in-process cache: `bounded` (default) waits at most the estimated prefill of the tokens it would save; `off` looks up published checkpoints only. `SKIPPY_KV_PENDING_RECORD_WAIT=off` overrides it. |
 | `--prefix-cache-record-format` | `prefix_cache_record_format` | How a prefix is written to the disk tier: `append-only-delta` (default) chains a capture onto its longest durable ancestor and writes only the tokens beyond it; `full-snapshot` re-exports the whole prefix. |
 | `--prefix-cache-turn-persistence` | `prefix_cache_turn_persistence` | When finished turns' resident prefixes are captured to the disk tier: `idle-only` (default, only while the runtime is idle between requests), `turn-end` (also at once when a turn completes, as work the step policy runs ahead of idle captures and behind waiting prompts), or `off` (no resident captures and no shutdown flush; restore still works, and a nonresident runtime still writes its exact-state checkpoint through to the tier). A finished turn shorter than `--prefix-cache-min-tokens` is not offered. |
 | `--prefix-cache-flush-on-shutdown` | `prefix_cache_flush_on_shutdown` | Flush hot resident prefixes to the disk tier when the model unloads or the server stops (bounded). On by default once `--kv-cache-disk` is on; inert without it. |
@@ -695,7 +696,7 @@ and Responses) or the legacy `reasoning_budget_tokens`, `thinking_budget_tokens`
 | `--guardrails-retry-exhaustion` | `guardrails_retry_exhaustion` | Retry exhaustion: error or pass-last-text |
 | `--guardrails-reserved-tool-prefix` | `guardrails_reserved_tool_prefix` | Tool-name prefix reserved by guardrails |
 | `--guardrails-all-models` | `guardrails_all_models` | Apply guardrails to every model |
-| `--compact` | `compact` | Automatically compact chat history |
+| `--compact` | `compact` | Remove old tool results near the context limit; off by default |
 | `--compact-drop-reasoning` | `compact_drop_reasoning` | Allow compaction to drop historical reasoning |
 | `--guardrails-small-model-threshold` | `guardrails_small_model_threshold` | Small-model threshold in billions of parameters |
 | `--bind-addr` | `bind_addr` | See `skippy serve --help` for values and defaults. |
@@ -711,7 +712,7 @@ and Responses) or the legacy `reasoning_budget_tokens`, `thinking_budget_tokens`
 | `--activation-codec` | `activation_codec` | Stage activation codec: raw-f32-v1, f16-rne-v1, bf16-rne-v1, s8-row-f32-rne-v1, fp8-e4m3-row-f32-rne-v1, fp8-e4m3-block32-e8m0-rne-v1, fp8-e5m2-row-f32-rne-v1, turbo4-group128-v1 |
 | `--activation-codec-policy` | `activation_codec_policy` | Stage activation policy: fixed or auto-lossless-v1 |
 | `--config` | `config` | See `skippy serve --help` for values and defaults. |
-| `--topology` | `topology` | See `skippy serve --help` for values and defaults. |
+| `--topology` | `topology` | Topology JSON of the split plan. A binary stage defaults to the `topology.json` next to its `--config` file when both have the same topology ID. With three or more stages, the final stage needs it to reach stage 0 and refuses to start without it |
 | `--stage-transport` | `stage_transport` | See `skippy serve --help` for values and defaults. |
 | `--worker-only` | `worker_only` | See `skippy serve --help` for values and defaults. |
 | `--max-inflight` | `max_inflight` | See `skippy serve --help` for values and defaults. |

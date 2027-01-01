@@ -354,6 +354,30 @@ fn partial_cached_v2_fetches_the_carrier_at_the_cached_commit() {
     );
 }
 
+/// A download that stops after the manifest leaves a snapshot without its
+/// metadata carrier. The next download completes that snapshot.
+#[test]
+fn download_completes_a_cached_snapshot_that_only_holds_its_manifest() {
+    let (_, files) = v2_files();
+    let manifest_only = BTreeMap::from([(
+        "model-package.json".into(),
+        files["model-package.json"].clone(),
+    )]);
+    for reference in [REFERENCE.to_owned(), format!("{REFERENCE}@{COMMIT}")] {
+        let cache = tempfile::tempdir().unwrap();
+        let snapshot = cache_ref(cache.path(), COMMIT, &manifest_only);
+        let server = PackageServer::new(files.clone());
+        let acquisition = acquisition(cache.path(), &server.endpoint);
+        let package_dir = acquisition
+            .download_package_v2_to_local(&reference)
+            .unwrap_or_else(|error| panic!("{reference}: {error:#}"));
+        assert_eq!(package_dir, snapshot, "{reference}");
+        for file in [CARRIER, PAYLOAD] {
+            assert_eq!(fs::read(snapshot.join(file)).unwrap(), files[file]);
+        }
+    }
+}
+
 #[test]
 fn malformed_cached_metadata_and_carrier_digest_fail_without_refresh() {
     let cache = tempfile::tempdir().unwrap();

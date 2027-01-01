@@ -69,11 +69,6 @@ impl StageOpenAiBackend {
                 let lane_pool = lane_pool.ok_or_else(|| {
                     InferenceError::backend("embedded stage 0 has no downstream lane pool")
                 })?;
-                let prediction_return = prediction_returns
-                    .as_ref()
-                    .map(|hub| hub.register(ids.request_id, ids.session_id))
-                    .transpose()
-                    .map_err(openai_backend_error)?;
                 let emulation_active = emulation_generation_active(hook_request.as_ref(), &prompt);
                 return self.generate_split_multimodal_text(
                     SplitMultimodalGeneration {
@@ -87,7 +82,7 @@ impl StageOpenAiBackend {
                         activation_width,
                         downstream_wire_condition,
                         lane_pool,
-                        prediction_return,
+                        prediction_returns: prediction_returns.as_ref(),
                         emulation_active,
                     },
                     on_text_chunk,

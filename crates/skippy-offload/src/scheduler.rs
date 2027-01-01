@@ -2328,7 +2328,7 @@ mod tests {
         let guard = scheduler
             .post_hint(
                 OffloadHint::new(dflash, MockWorkload::Graph, HintEta::from_millis(5))
-                    .with_ttl(HintTtl::from_millis(NonZeroU32::new(500).unwrap())),
+                    .with_ttl(HintTtl::from_millis(NonZeroU32::new(60_000).unwrap())),
             )
             .unwrap();
         assert_eq!(scheduler.snapshot().active_hints, 1);
@@ -2344,15 +2344,11 @@ mod tests {
             thread::sleep(Duration::from_millis(2));
         }
 
-        let wake_start = Instant::now();
+        // Dropping the hint grants the waiter before it returns.
         drop(guard);
+        assert_eq!(scheduler.snapshot().waiting, 0);
         let assigned = waiter.join().unwrap().unwrap();
         assert!(matches!(assigned, OffloadAssignment::Device(_)));
-        assert!(
-            wake_start.elapsed() < Duration::from_millis(40),
-            "expected prompt wake on hint drop, took {:?}",
-            wake_start.elapsed()
-        );
         assert_eq!(scheduler.snapshot().active_hints, 0);
     }
 
@@ -2371,14 +2367,16 @@ mod tests {
         let bg_req = OffloadRequest::new(depth, MockWorkload::Graph)
             .with_priority(OffloadPriority::Background)
             .with_units(OffloadCostUnits::new(20.0).unwrap());
-        let start = Instant::now();
+        {
+            let mut state = scheduler.inner.lock_state().unwrap();
+            let expires_at = state.hints.values().next().unwrap().expires_at;
+            let now = expires_at - Duration::from_millis(15);
+            state.enqueue(bg_req, now, None);
+            assert_eq!(state.next_wake_timeout(now), Duration::from_millis(15));
+            state.waiting.clear();
+        }
         let assigned = scheduler.schedule_blocking(bg_req, None).unwrap();
-        let elapsed = start.elapsed();
         assert!(matches!(assigned, OffloadAssignment::Device(_)));
-        assert!(
-            elapsed < Duration::from_millis(45),
-            "expected wake near 15ms TTL expiry instead of 50ms poll, took {elapsed:?}"
-        );
         assert_eq!(scheduler.snapshot().active_hints, 0);
     }
 
@@ -2587,7 +2585,6 @@ mod tests {
     #[test]
     fn primary_device_deferral_holds_until_notify_idle_and_ages_past_max_wait() {
         use std::sync::atomic::AtomicBool;
-        use std::time::Instant;
 
         let busy = Arc::new(AtomicBool::new(true));
         struct AtomicPrimaryHost(Arc<AtomicBool>);
@@ -2610,7 +2607,7 @@ mod tests {
             policy: Box::new(LatencyBoundedPolicy::new(
                 LatencyBoundedParams::default()
                     .with_primary_device_deferral(PrimaryDeviceDeferral::DeferWhileBusy)
-                    .with_max_wait(MaxWait::from_millis(NonZeroU32::new(120).unwrap())),
+                    .with_max_wait(MaxWait::from_millis(NonZeroU32::new(60_000).unwrap())),
             )),
             host_metrics: Box::new(AtomicPrimaryHost(Arc::clone(&busy))),
             ..OffloadSchedulerConfig::default()
@@ -2621,27 +2618,19 @@ mod tests {
         assert!(scheduler.try_schedule_sync(req).unwrap().is_none());
 
         let sched_wait = Arc::clone(&scheduler);
-        let waiter = thread::spawn(move || {
-            let started = Instant::now();
-            let assignment = sched_wait.schedule_blocking(req, None).unwrap();
-            (assignment, started.elapsed())
-        });
+        let waiter = thread::spawn(move || sched_wait.schedule_blocking(req, None).unwrap());
 
-        // Wait until waiter is queued, then transition to Idle and wake immediately.
+        // Wait until waiter is queued, then transition to Idle: the notification
+        // grants it before it returns.
         while scheduler.snapshot().waiting == 0 {
             thread::yield_now();
         }
         busy.store(false, Ordering::SeqCst);
-        let wake_t0 = Instant::now();
         scheduler.notify_host_activity_changed();
+        assert_eq!(scheduler.snapshot().waiting, 0);
 
-        let (assignment, _total) = waiter.join().unwrap();
-        let wake_latency = wake_t0.elapsed();
+        let assignment = waiter.join().unwrap();
         assert!(matches!(assignment, OffloadAssignment::Device(_)));
-        assert!(
-            wake_latency < Duration::from_millis(40),
-            "expected immediate wakeup on idle transition, got {wake_latency:?}"
-        );
         drop(assignment);
 
         // Continuous primary activity still admits once max_wait ages out.
@@ -2809,7 +2798,7 @@ mod tests {
     #[test]
     fn service_ewma_tracks_real_elapsed_instead_of_cost_prediction() {
         let fixed_terms = OffloadCostTerms {
-            fixed_ms: 250.0,
+            fixed_ms: 600_000.0,
             per_unit_ms: 0.0,
             per_concurrent_ms: 0.0,
             concurrent_per_unit_ms: 0.0,
@@ -2823,22 +2812,31 @@ mod tests {
         });
         let req = OffloadRequest::new(OffloadModelKey::from_name("ewma"), MockWorkload::Graph);
 
-        let g1 = scheduler.try_schedule_sync(req).unwrap().unwrap();
-        thread::sleep(Duration::from_millis(8));
-        drop(g1);
-        let first_ewma = scheduler.queue_eta_snapshot().ewma_service_time.unwrap();
+        // A busy machine can stretch a sleep, so the bounds come from the time each
+        // grant was really held.
+        let hold = |millis| {
+            let started = Instant::now();
+            let grant = scheduler.try_schedule_sync(req).unwrap().unwrap();
+            thread::sleep(Duration::from_millis(millis));
+            drop(grant);
+            (
+                scheduler.queue_eta_snapshot().ewma_service_time.unwrap(),
+                started.elapsed(),
+            )
+        };
+
+        let (first_ewma, first_hold) = hold(8);
         assert!(
-            first_ewma >= Duration::from_millis(7) && first_ewma < Duration::from_millis(60),
-            "expected EWMA near real 8ms hold instead of predicted 250ms, got {first_ewma:?}"
+            first_ewma >= Duration::from_millis(7) && first_ewma <= first_hold,
+            "expected EWMA near the real {first_hold:?} hold, got {first_ewma:?}"
         );
 
-        let g2 = scheduler.try_schedule_sync(req).unwrap().unwrap();
-        thread::sleep(Duration::from_millis(24));
-        drop(g2);
-        let second_ewma = scheduler.queue_eta_snapshot().ewma_service_time.unwrap();
+        let (second_ewma, second_hold) = hold(24);
+        let low = first_ewma.min(Duration::from_millis(23));
+        let high = first_ewma.max(second_hold);
         assert!(
-            second_ewma > first_ewma && second_ewma < Duration::from_millis(60),
-            "expected EWMA to advance toward 24ms sample: first={first_ewma:?}, second={second_ewma:?}"
+            second_ewma != first_ewma && second_ewma > low && second_ewma < high,
+            "expected EWMA to move toward the {second_hold:?} hold: first={first_ewma:?}, second={second_ewma:?}"
         );
     }
 

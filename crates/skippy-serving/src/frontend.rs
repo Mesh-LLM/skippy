@@ -6,6 +6,7 @@ mod decode_scheduler;
 mod embedded_execution;
 mod embedded_generation;
 mod generation;
+pub(crate) use generation::LaneSlot;
 mod generation_commit_batcher;
 mod generation_flow;
 mod generation_receipt;
@@ -50,6 +51,7 @@ use self::{
 };
 
 pub use self::admission::DECODE_BATCH_HEADROOM_TOKENS;
+pub(crate) use self::generation::MAX_EXACT_REPLAY_TOKENS;
 pub use self::generation::StageShutdown;
 pub(crate) use self::generation::openai_http_telemetry;
 pub(crate) use self::generation::serve_embedded_openai_with_scheduler;

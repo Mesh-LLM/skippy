@@ -24,8 +24,9 @@ use crate::{
     http_exchange::{HttpExchangePolicy, WebSocketTurnAdmission},
     request_lifecycle::RequestLifecycle,
     responses::{
-        PendingResponseStorage, ResponsesSession, ResponsesSessionExecutor, WebSocketErrorEvent,
-        caller_scope_for_http_peer, websocket_idle_timeout_error as idle_timeout_error,
+        ClientRequest, PendingResponseStorage, ResponsesSession, ResponsesSessionExecutor,
+        WebSocketErrorEvent, caller_scope_for_http_peer,
+        websocket_idle_timeout_error as idle_timeout_error,
     },
     wire_bytes::{WireBytesIncomplete, WireBytesTap},
 };
@@ -283,7 +284,7 @@ impl Connection {
     fn handle_message(
         &self,
         message: Message,
-        pending: &mut VecDeque<Value>,
+        pending: &mut VecDeque<ClientRequest>,
         active: &mut JoinSet<()>,
         max_pending: usize,
         events: &mpsc::Sender<OutboundFrame>,
@@ -311,13 +312,13 @@ impl Connection {
     fn handle_text(
         &self,
         text: &str,
-        pending: &mut VecDeque<Value>,
+        pending: &mut VecDeque<ClientRequest>,
         active: &mut JoinSet<()>,
         max_pending: usize,
         events: &mpsc::Sender<OutboundFrame>,
     ) -> bool {
-        let value = match serde_json::from_str::<Value>(text) {
-            Ok(value) => value,
+        let request = match serde_json::from_str::<ClientRequest>(text) {
+            Ok(request) => request,
             Err(error) => {
                 let error =
                     InferenceError::invalid_request(format!("invalid WebSocket JSON: {error}"));
@@ -325,15 +326,16 @@ impl Connection {
             }
         };
         if active.is_empty() {
-            pending.push_back(value);
+            pending.push_back(request);
             return start_pending(pending, active, self, events.clone());
         }
         if pending.len() < max_pending {
-            pending.push_back(value);
+            pending.push_back(request);
             return true;
         }
+        let previous = request.body.get("previous_response_id");
         self.session
-            .evict_referenced(value.get("previous_response_id").and_then(Value::as_str));
+            .evict_referenced(previous.and_then(Value::as_str));
         let error = InferenceError::from_kind(
             StatusCode::TOO_MANY_REQUESTS,
             InferenceErrorKind::RateLimit,
@@ -364,13 +366,13 @@ impl ConnectionExit {
 }
 
 fn start_pending(
-    pending: &mut VecDeque<Value>,
+    pending: &mut VecDeque<ClientRequest>,
     active: &mut JoinSet<()>,
     connection: &Connection,
     events: mpsc::Sender<OutboundFrame>,
 ) -> bool {
     while active.is_empty() {
-        let Some(value) = pending.pop_front() else {
+        let Some(request) = pending.pop_front() else {
             return true;
         };
         let context = InferenceLifecycleContext::new(
@@ -386,12 +388,12 @@ fn start_pending(
         let exchange = policy.as_ref().map(|_| {
             (
                 Arc::clone(&connection.headers),
-                serde_json::to_vec(&value).unwrap_or_default(),
+                serde_json::to_vec(&request.body).unwrap_or_default(),
             )
         });
         let prepared = match connection
             .session
-            .prepare_create(value, connection.header_session.clone())
+            .prepare_client_create(request, connection.header_session.clone())
         {
             Ok(prepared) => prepared,
             Err(error) => {

@@ -117,7 +117,10 @@ impl DecodeLoop<'_, '_> {
         message.state.set_split_dflash(self.request.split_dflash());
         let verify = self.backend.execute_embedded_stage_message(
             self.request,
-            self.downstream,
+            crate::frontend::embedded_execution::EmbeddedStageChannel {
+                downstream: self.downstream,
+                prediction_return: self.prediction_return,
+            },
             self.session_key,
             &message,
             &verify_inputs,
@@ -358,6 +361,7 @@ impl DecodeLoop<'_, '_> {
                     .then_some(self.request.sampling),
                 None,
                 true,
+                None,
                 reservation,
             )
         })?;
@@ -431,7 +435,7 @@ impl DecodeLoop<'_, '_> {
         let wait_timer = PhaseTimer::start();
         let reply = crate::frontend::embedded_execution::receive_embedded_stage_reply(
             self.downstream,
-            self.request.prediction_return.as_ref(),
+            self.prediction_return,
             WireReplyKind::PredictedToken,
             self.request.cancellation,
         )?;
