@@ -3,6 +3,7 @@ pub mod config;
 pub mod disk_policy;
 pub mod fsinfo;
 pub mod identity;
+pub mod inflight_fills;
 pub mod l2;
 pub mod l3;
 pub mod l3_remote;
@@ -22,6 +23,10 @@ pub use identity::{
     numerical_model_identity_for_stage, prefix_hash, prefix_hash_with_namespace, prefix_identity,
     prefix_identity_with_namespace, prefix_namespace_hash,
 };
+pub use inflight_fills::{
+    FillAcquireOutcome, FillLeader, FillWaitOutcome, FillWaitStatus, FillWaiter, FillWakeHandle,
+    InflightFillTable,
+};
 pub use l2::{
     ExactStatePayloadMirror, L2Eviction, L2Hit, L2InsertRefusal, L2Origin, L2Peek, L2Stats, L2Tier,
     l2_cache_key,
@@ -36,7 +41,8 @@ pub use l3::{
     LEGACY_PER_SEGMENT_IDENTITY_MANIFEST_VERSION, LruEvictionRanker, MANIFEST_VERSION, ManifestPin,
     ModelCharge, ModelLimits, PayloadCodec, PayloadGeometry, Reservation, SegmentCodecIdentity,
     SegmentHold, SegmentPut, StoreLimits, StorePressure, StoreReconciliation, StoreUsage,
-    StoredSegment, WriteRefusal, chained_payload_digest, segment_digest,
+    StoredSegment, UNCHAINED_MANIFEST_DIGEST_DOMAIN, WriteRefusal, chained_payload_digest,
+    segment_digest, unchained_manifest_digest,
 };
 pub use l3_remote::{
     FetchStats, KvFetchClient, serve_connection, serve_store, serve_store_with_timeout,

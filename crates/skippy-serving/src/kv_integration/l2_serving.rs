@@ -96,10 +96,11 @@ impl StageL2 {
             .and_then(|desc| serde_json::to_string(desc).ok());
         let admitted = self
             .tier
-            .admit_payload(
+            .admit_manifest_payload(
                 key,
                 tokens.len() as u64,
                 expected_payload_digest,
+                None,
                 payload,
                 kv_desc_json,
                 L2Origin::FromL3,
@@ -256,5 +257,34 @@ mod tests {
         let changed = location(3, skippy_cache::segment_digest(b"changed"));
         assert!(l2.get(&identity, &changed).is_none());
         assert_eq!(l2.stats().entries, 0);
+    }
+
+    #[test]
+    fn chained_manifest_key_promotes_and_serves_warm_l2_hits() {
+        let l2 = StageL2::new(1 << 20, "model".to_string(), "state".to_string());
+        let bytes = vec![0xAB; 256];
+        let seg_digest = skippy_cache::segment_digest(&bytes);
+        let parent_digest = skippy_cache::segment_digest(b"parent-prefix");
+        let chained_key =
+            skippy_cache::chained_payload_digest(&parent_digest, 3, [(0, seg_digest.as_str())])
+                .expect("valid chained manifest digest");
+        assert_ne!(chained_key, seg_digest);
+
+        let payload = skippy_cache::ExactStatePayload::full_state(bytes);
+        let identity = identity(vec![10, 20, 30, 40]);
+        let location = location(3, chained_key.clone());
+
+        assert!(l2.promote(
+            &identity.namespace,
+            &identity.token_ids[..3],
+            &chained_key,
+            &payload,
+            &ExactStateExtra { kv_desc: None },
+        ));
+        let (_, hit) = l2
+            .get(&identity, &location)
+            .expect("chained v5 manifest key must hit L2 on subsequent warm restore");
+        assert_eq!(hit.token_count, 3);
+        assert_eq!(hit.payload_digest, chained_key);
     }
 }

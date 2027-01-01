@@ -42,6 +42,23 @@ pub fn prefix_hash(config: &StageConfig, token_start: u64, token_ids: &[i32]) ->
     prefix_hash_with_namespace(config, token_start, token_ids, None)
 }
 
+fn update_framed_str(hasher: &mut blake3::Hasher, value: &str) {
+    hasher.update(&(value.len() as u64).to_le_bytes());
+    hasher.update(value.as_bytes());
+}
+
+fn update_framed_opt_str(hasher: &mut blake3::Hasher, value: Option<&str>) {
+    match value {
+        Some(value) => {
+            hasher.update(&[1u8]);
+            update_framed_str(hasher, value);
+        }
+        None => {
+            hasher.update(&[0u8]);
+        }
+    }
+}
+
 /// Hash the identity of the *machine* the page bytes were produced on.
 ///
 /// Exported KV state is raw runtime memory whose interpretation depends on the
@@ -79,11 +96,11 @@ fn update_layout_identity(hasher: &mut blake3::Hasher, config: &StageConfig) {
     // numerical state seen by downstream stages, so it must produce a distinct
     // cache namespace even when the model, layers, and KV layout are equal.
     hasher.update(b"activation-codec:");
-    hasher.update(
+    update_framed_str(
+        hasher,
         config
             .activation_codec_policy
-            .identity(config.activation_codec)
-            .as_bytes(),
+            .identity(config.activation_codec),
     );
     for (tag, values) in [
         (
@@ -110,9 +127,10 @@ fn update_layout_identity(hasher: &mut blake3::Hasher, config: &StageConfig) {
             hasher.update(value.as_bytes());
         }
     }
-    hasher.update(config.cache_type_k.as_bytes());
-    hasher.update(b"/");
-    hasher.update(config.cache_type_v.as_bytes());
+    hasher.update(b"cache-k:");
+    update_framed_str(hasher, &config.cache_type_k);
+    hasher.update(b"cache-v:");
+    update_framed_str(hasher, &config.cache_type_v);
     // Flash attention changes the KV layout the runtime allocates.
     hasher.update(match config.flash_attn_type {
         FlashAttentionType::Auto => b"fa:auto",
@@ -133,10 +151,14 @@ fn update_layout_identity(hasher: &mut blake3::Hasher, config: &StageConfig) {
         hasher.update(&layers.end.to_le_bytes());
     }
     // Backend identity: CUDA/Metal/Vulkan/CPU pages are not interchangeable.
-    match config.selected_device.as_ref() {
-        Some(device) => hasher.update(device.backend_device.as_bytes()),
-        None => hasher.update(b"<no-selected-device>"),
-    };
+    hasher.update(b"device:");
+    update_framed_opt_str(
+        hasher,
+        config
+            .selected_device
+            .as_ref()
+            .map(|device| device.backend_device.as_str()),
+    );
     hasher.update(b"kv-unified:");
     hasher.update(match config.kv_unified {
         Some(true) => b"true",
@@ -170,23 +192,16 @@ fn update_layout_identity(hasher: &mut blake3::Hasher, config: &StageConfig) {
 /// change when the bytes change and only then. Both are hashed when present,
 /// with the absent case tagged distinctly so `None` cannot alias a real value.
 fn update_weight_identity(hasher: &mut blake3::Hasher, config: &StageConfig) {
-    hasher.update(b"kv-weight-identity-v1");
-    hasher.update(config.model_id.as_bytes());
+    hasher.update(b"kv-weight-identity-v2");
+    hasher.update(b"model:");
+    update_framed_str(hasher, &config.model_id);
     for (tag, value) in [
         (&b"manifest:"[..], config.manifest_sha256.as_deref()),
         (&b"source:"[..], config.source_model_sha256.as_deref()),
         (&b"package:"[..], config.package_ref.as_deref()),
     ] {
         hasher.update(tag);
-        match value {
-            Some(value) => {
-                hasher.update(b"=");
-                hasher.update(value.as_bytes());
-            }
-            None => {
-                hasher.update(b"<absent>");
-            }
-        }
+        update_framed_opt_str(hasher, value);
     }
     // Keep the original GGUF defaults in the hash for existing cached state.
     hasher.update(b"checkpoint-quantization:PRESERVEcheckpoint-imatrix:<absent>");
@@ -253,8 +268,8 @@ fn prefix_namespace_hasher(
     update_platform_identity(&mut hasher);
     hasher.update(format!("ctx:{}", config.ctx_size).as_bytes());
     if let Some(cache_namespace) = cache_namespace {
-        hasher.update(b"openai-cache-namespace-v1");
-        hasher.update(cache_namespace.as_bytes());
+        hasher.update(b"openai-cache-namespace-v2");
+        update_framed_str(&mut hasher, cache_namespace);
     }
     hasher.update(&token_start.to_le_bytes());
     hasher
@@ -280,7 +295,7 @@ pub fn exact_state_identity_for_stage(config: &StageConfig, payload_kind: &str) 
     hasher.update(&config.ctx_size.to_le_bytes());
     hasher.update(&config.lane_count.to_le_bytes());
     hasher.update(b"payload:");
-    hasher.update(payload_kind.as_bytes());
+    update_framed_str(&mut hasher, payload_kind);
     // Native remains byte-for-byte compatible with the pre-selector identity.
     // Opt-in lossy storage gets a distinct namespace so disabling the codec
     // can never restore an archive written by an earlier process.
@@ -308,34 +323,23 @@ pub fn exact_state_identity_for_stage(config: &StageConfig, payload_kind: &str) 
 /// without one fall back to their materialized manifest/package identity.
 pub fn numerical_model_identity_for_stage(config: &StageConfig) -> String {
     let mut hasher = blake3::Hasher::new();
-    hasher.update(b"numerical-model-identity-v1");
+    hasher.update(b"numerical-model-identity-v2");
     match config.source_model_sha256.as_deref() {
         Some(digest) => {
             hasher.update(b"source:");
-            hasher.update(digest.as_bytes());
+            update_framed_str(&mut hasher, digest);
         }
         None => {
-            hasher.update(b"source:<absent>");
+            hasher.update(b"source:");
+            update_framed_opt_str(&mut hasher, None);
             hasher.update(b"manifest:");
-            hasher.update(
-                config
-                    .manifest_sha256
-                    .as_deref()
-                    .unwrap_or("<absent>")
-                    .as_bytes(),
-            );
+            update_framed_opt_str(&mut hasher, config.manifest_sha256.as_deref());
             hasher.update(b"package:");
-            hasher.update(
-                config
-                    .package_ref
-                    .as_deref()
-                    .unwrap_or("<absent>")
-                    .as_bytes(),
-            );
+            update_framed_opt_str(&mut hasher, config.package_ref.as_deref());
             // The fallback must not collapse unrelated legacy configurations
             // that have no content digest at all.
             hasher.update(b"model:");
-            hasher.update(config.model_id.as_bytes());
+            update_framed_str(&mut hasher, &config.model_id);
         }
     }
     // Keep the original GGUF defaults in the hash for existing cached state.
@@ -388,10 +392,10 @@ pub struct ExactStateIdentityParams<'a> {
 
 pub fn exact_state_identity(params: &ExactStateIdentityParams<'_>) -> String {
     let mut hasher = blake3::Hasher::new();
-    hasher.update(b"exact-state-identity-v1");
-    hasher.update(NATIVE_KV_RUNTIME_ABI_VERSION.as_bytes());
+    hasher.update(b"exact-state-identity-v2");
+    update_framed_str(&mut hasher, NATIVE_KV_RUNTIME_ABI_VERSION);
     hasher.update(b"model:");
-    hasher.update(params.model_id.as_bytes());
+    update_framed_str(&mut hasher, params.model_id);
     for (tag, value) in [
         (&b"revision:"[..], params.model_revision),
         (&b"file:"[..], params.model_file),
@@ -401,22 +405,15 @@ pub fn exact_state_identity(params: &ExactStateIdentityParams<'_>) -> String {
         (&b"device:"[..], params.backend_device),
     ] {
         hasher.update(tag);
-        match value {
-            Some(value) => {
-                hasher.update(b"=");
-                hasher.update(value.as_bytes());
-            }
-            None => {
-                hasher.update(b"<absent>");
-            }
-        }
+        update_framed_opt_str(&mut hasher, value);
     }
     hasher.update(b"kv:");
     hasher.update(b"load:");
-    hasher.update(params.load_mode.as_bytes());
-    hasher.update(params.cache_type_k.as_bytes());
-    hasher.update(b"/");
-    hasher.update(params.cache_type_v.as_bytes());
+    update_framed_str(&mut hasher, params.load_mode);
+    hasher.update(b"k:");
+    update_framed_str(&mut hasher, params.cache_type_k);
+    hasher.update(b"v:");
+    update_framed_str(&mut hasher, params.cache_type_v);
     hasher.update(match params.flash_attn_type {
         FlashAttentionType::Auto => b"fa:auto",
         FlashAttentionType::Disabled => b"fa:offf",
@@ -428,7 +425,7 @@ pub fn exact_state_identity(params: &ExactStateIdentityParams<'_>) -> String {
     hasher.update(&params.ctx_size.to_le_bytes());
     hasher.update(&params.lane_count.to_le_bytes());
     hasher.update(b"kind:");
-    hasher.update(params.payload_kind.as_bytes());
+    update_framed_str(&mut hasher, params.payload_kind);
     update_platform_identity(&mut hasher);
     format!("blake3:{}", hasher.finalize().to_hex())
 }
@@ -451,7 +448,7 @@ pub fn page_id(
 }
 
 pub fn activation_page_id(page_id: &str, activation_width: i32) -> String {
-    format!("act:{}:w{}", page_id, activation_width.max(0))
+    format!("act:{page_id}:w{activation_width}")
 }
 
 #[cfg(test)]
@@ -1270,6 +1267,64 @@ mod identity_stability_tests {
         assert_ne!(
             prefix_identity(&base, 0, &tokens).page_id,
             prefix_identity(&other_layers, 0, &tokens).page_id
+        );
+    }
+
+    #[test]
+    fn identity_builders_prevent_delimiter_and_negative_width_collisions() {
+        let base = || ExactStateIdentityParams {
+            model_id: "org/model",
+            model_revision: Some("rev1"),
+            model_file: Some("model.gguf"),
+            manifest_sha256: Some("1111"),
+            source_model_sha256: Some("2222"),
+            package_ref: Some("pkg"),
+            load_mode: "runtime-slice",
+            cache_type_k: "f16",
+            cache_type_v: "f16",
+            flash_attn_type: FlashAttentionType::Auto,
+            n_gpu_layers: 32,
+            backend_device: Some("metal0"),
+            layer_start: 0,
+            layer_end: 32,
+            ctx_size: 4096,
+            lane_count: 1,
+            payload_kind: "full-state",
+        };
+        let mut load_a = base();
+        load_a.load_mode = "ab";
+        load_a.cache_type_k = "c";
+        let mut load_b = base();
+        load_b.load_mode = "a";
+        load_b.cache_type_k = "bc";
+        assert_ne!(exact_state_identity(&load_a), exact_state_identity(&load_b));
+
+        let mut slash_a = base();
+        slash_a.cache_type_k = "f16/q8";
+        slash_a.cache_type_v = "f16";
+        let mut slash_b = base();
+        slash_b.cache_type_k = "f16";
+        slash_b.cache_type_v = "q8/f16";
+        assert_ne!(
+            exact_state_identity(&slash_a),
+            exact_state_identity(&slash_b)
+        );
+
+        let mut tag_a = base();
+        tag_a.model_revision = Some("rfile:=f");
+        tag_a.model_file = Some("g");
+        let mut tag_b = base();
+        tag_b.model_revision = Some("r");
+        tag_b.model_file = Some("ffile:=g");
+        assert_ne!(exact_state_identity(&tag_a), exact_state_identity(&tag_b));
+
+        assert_ne!(
+            activation_page_id("page:1", -1),
+            activation_page_id("page:1", 0)
+        );
+        assert_ne!(
+            activation_page_id("page:1", -2),
+            activation_page_id("page:1", -1)
         );
     }
 }

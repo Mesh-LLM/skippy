@@ -783,7 +783,7 @@ impl HandoffSegmentStore {
             return Ok(Some(freeable));
         }
         self.remove_dangling_prefix_links()?;
-        self.collect_unreferenced_segments()?;
+        self.collect_unreferenced_segments_locked()?;
         tracing::debug!(
             model_identity,
             evicted,

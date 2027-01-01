@@ -58,7 +58,8 @@ pub fn l3_prefix_key(namespace: &str, token_ids: &[i32]) -> String {
 
 fn l3_prefix_hasher(namespace: &str) -> blake3::Hasher {
     let mut hasher = blake3::Hasher::new();
-    hasher.update(b"l3-prefix-key-v1");
+    hasher.update(b"l3-prefix-key-v2");
+    hasher.update(&(namespace.len() as u64).to_le_bytes());
     hasher.update(namespace.as_bytes());
     hasher
 }
@@ -172,6 +173,8 @@ pub struct L3RestoreShape {
     /// The larger of the assembled payload and the decoded KV plus recurrent
     /// state. Archive overhead can make a small page larger on disk.
     pub bytes: u64,
+    /// Compressed/raw wire bytes read from disk for staging and bus pricing.
+    pub wire_bytes: u64,
     /// How many records precede this one in its delta chain; zero for a
     /// complete write.
     pub chain_depth: u16,
@@ -189,6 +192,7 @@ impl L3RestoreShape {
         };
         Self {
             bytes,
+            wire_bytes: manifest.total_bytes,
             chain_depth: manifest.chain_depth(),
         }
     }
@@ -560,7 +564,6 @@ impl L3Tier {
             payload.kind().as_str().to_string(),
         );
         manifest.total_bytes = wire.len() as u64;
-        manifest.payload_digest = wire.digest();
         manifest.kv_bytes = kv_bytes;
         manifest.kv_decoded_bytes = kv_decoded_bytes;
         manifest.recurrent_bytes = recurrent_bytes;
@@ -639,6 +642,10 @@ impl L3Tier {
                 plan.finish(&new_digests, &mut manifest)?;
             }
             None => {
+                let raw_wire_digest = wire.digest();
+                manifest.wire_digest = Some(raw_wire_digest.clone());
+                manifest.payload_digest =
+                    crate::l3::unchained_manifest_digest(&manifest, &raw_wire_digest)?;
                 manifest.segments = cuts
                     .iter()
                     .zip(&new_digests)
@@ -1018,6 +1025,18 @@ impl L3Tier {
         result
     }
 
+    /// Unlink a single corrupt manifest and its packed index without running
+    /// synchronous full-store segment GC on the restore path. Unreferenced
+    /// segments are reclaimed lazily by normal eviction/reconciliation.
+    /// Returns `Ok(true)` if unlinked, `Ok(false)` if missing, pinned, or
+    /// lifecycle maintenance is active.
+    pub fn invalidate_manifest(&self, manifest_key: &str) -> Result<bool> {
+        let Some(_operation) = self.manager.try_operation_guard() else {
+            return Ok(false);
+        };
+        self.store().unlink_manifest_if_unpinned(manifest_key)
+    }
+
     /// The shape of the record at `location`, from its manifest alone: no
     /// segment is read, so a caller can price the restore before paying for
     /// it. As for [`Self::load`], the manifest must belong to this model and
@@ -1156,7 +1175,8 @@ mod tests {
             hashed = end;
 
             let mut original = blake3::Hasher::new();
-            original.update(b"l3-prefix-key-v1");
+            original.update(b"l3-prefix-key-v2");
+            original.update(&(namespace.len() as u64).to_le_bytes());
             original.update(namespace.as_bytes());
             for token in &tokens[..end] {
                 original.update(&token.to_le_bytes());
@@ -1168,6 +1188,11 @@ mod tests {
                 format!("blake3:{}", digest.to_hex()),
             );
         }
+        let split_tok = i32::from_le_bytes(*b"ABCD");
+        assert_ne!(
+            l3_prefix_key("ns", &[split_tok, 7]),
+            l3_prefix_key("nsABCD", &[7]),
+        );
     }
 
     fn temp_root(name: &str) -> std::path::PathBuf {
@@ -1436,12 +1461,14 @@ mod tests {
             load_error(16).downcast_ref::<L3RestoreInvalidation>(),
             Some(L3RestoreInvalidation::Corrupt(_))
         ));
-        std::fs::write(&manifest, bytes).unwrap();
+        std::fs::write(&manifest, &bytes).unwrap();
+        let decoded: HandoffManifest = serde_json::from_slice(&bytes).unwrap();
+        let pack_digest = &decoded.segments[0].digest;
         let pack = tier
             .store()
             .root()
             .join("packs")
-            .join(format!("{digest}.pack"));
+            .join(format!("{pack_digest}.pack"));
         std::fs::write(&pack, [2; 16]).unwrap();
         let error = load_error(16);
         assert!(matches!(
@@ -1470,6 +1497,7 @@ mod tests {
             tier.restore_shape(&location).expect("shape"),
             L3RestoreShape {
                 bytes,
+                wire_bytes: bytes,
                 chain_depth: 0
             }
         );
@@ -1603,6 +1631,7 @@ mod tests {
                     .expect("shape from the manifest alone"),
                 L3RestoreShape {
                     bytes: raw.len().max(archive_bytes.len()) as u64 + recurrent.len() as u64,
+                    wire_bytes: archive_bytes.len() as u64 + recurrent.len() as u64,
                     chain_depth: 0
                 },
                 "an archive must fit both its wire and decoded representations"
@@ -2615,5 +2644,154 @@ mod tests {
             error.to_string().contains("only a chained spill takes one"),
             "{error}"
         );
+    }
+
+    #[test]
+    fn identical_wire_bytes_under_distinct_identities_or_token_counts_never_clobber() {
+        let root = temp_root("identical-wire-distinct-meta");
+        let manager = std::sync::Arc::new(
+            L3CacheManager::acquire(&root, StoreLimits::new(0, 0)).expect("open l3"),
+        );
+        let tier_a = manager.tier_for_model("model-a".to_string(), "state-a".to_string(), 1024);
+        let tier_b = manager.tier_for_model("model-b".to_string(), "state-b".to_string(), 1024);
+
+        let identical_bytes = vec![0x5Au8; 4096];
+        let payload = ExactStatePayload::full_state(identical_bytes.clone());
+
+        let key_a_4 = tier_a
+            .spill("ns-a", &[1, 2, 3, 4], &payload, None, None)
+            .expect("spill a-4");
+        let key_a_8 = tier_a
+            .spill("ns-a", &[1, 2, 3, 4, 5, 6, 7, 8], &payload, None, None)
+            .expect("spill a-8");
+        let key_b_4 = tier_b
+            .spill("ns-b", &[1, 2, 3, 4], &payload, None, None)
+            .expect("spill b-4");
+
+        assert_ne!(key_a_4, key_a_8);
+        assert_ne!(key_a_4, key_b_4);
+        assert_ne!(key_a_8, key_b_4);
+
+        let found_a_4 = tier_a
+            .locate_longest_at_least("ns-a", &[1, 2, 3, 4], 4, 1)
+            .expect("locate a-4")
+            .expect("a-4 present");
+        let found_a_8 = tier_a
+            .locate_longest_at_least("ns-a", &[1, 2, 3, 4, 5, 6, 7, 8], 4, 1)
+            .expect("locate a-8")
+            .expect("a-8 present");
+        let found_b_4 = tier_b
+            .locate_longest_at_least("ns-b", &[1, 2, 3, 4], 4, 1)
+            .expect("locate b-4")
+            .expect("b-4 present");
+
+        assert_eq!(found_a_4.token_count, 4);
+        assert_eq!(found_a_8.token_count, 8);
+        assert_eq!(found_b_4.token_count, 4);
+        assert_eq!(
+            tier_a
+                .load(&found_a_4)
+                .expect("load a-4")
+                .payload
+                .byte_len(),
+            identical_bytes.len() as u64
+        );
+        assert_eq!(
+            tier_a
+                .load(&found_a_8)
+                .expect("load a-8")
+                .payload
+                .byte_len(),
+            identical_bytes.len() as u64
+        );
+        assert_eq!(
+            tier_b
+                .load(&found_b_4)
+                .expect("load b-4")
+                .payload
+                .byte_len(),
+            identical_bytes.len() as u64
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn chained_v5_manifest_promotes_to_l2_and_serves_warm_hits() {
+        let root = temp_root("chained-v5-l2-promote");
+        let manager = std::sync::Arc::new(
+            L3CacheManager::acquire(&root, StoreLimits::new(0, 0)).expect("open l3"),
+        );
+        let tier = manager.tier("blake3:chained-l2".to_string(), 1024);
+        let l2 = crate::L2Tier::new(8 << 20);
+
+        let parent_tokens = tokens(100);
+        let parent_payload = kv_payload(2, 100, 16, 16);
+        let _parent_key = tier
+            .spill_with_cost(
+                "ns-chain",
+                &parent_tokens,
+                &parent_payload,
+                Some(runtime_kv_desc(0, 100, 100 * 64)),
+                Some(&kv_geometry(2, 100, 16, 16, 64)),
+                None,
+            )
+            .expect("spill parent")
+            .expect("parent admitted");
+        let ancestor = tier
+            .locate_longest("ns-chain", &tokens(200), 4)
+            .expect("locate parent")
+            .expect("parent present");
+
+        let child_tokens = tokens(200);
+        let child_delta = kv_payload_range(2, 64, 200, 16, 16);
+        let chain_ref = ChainRef::for_ancestor(&ancestor);
+        let child_key = tier
+            .spill_chained_with_cost(
+                "ns-chain",
+                &child_tokens,
+                &child_delta,
+                runtime_kv_desc(0, 200, 200 * 64),
+                ChainedDelta {
+                    delta: &kv_geometry(2, 136, 16, 16, 64),
+                    parent: &chain_ref,
+                },
+                None,
+            )
+            .expect("spill chained child")
+            .expect("admitted");
+
+        let child_loc = tier
+            .locate_longest_at_least("ns-chain", &child_tokens, 4, 1)
+            .expect("locate chained child")
+            .expect("chained child present");
+        assert_eq!(child_loc.manifest_key, child_key);
+        let fill = tier.load(&child_loc).expect("load chained child");
+        assert!(fill.chained);
+        let cache_key = crate::l2_cache_key(
+            "blake3:chained-l2",
+            "blake3:chained-l2",
+            "ns-chain",
+            &child_tokens,
+        );
+        l2.admit_manifest_payload(
+            cache_key.clone(),
+            fill.token_count,
+            &child_loc.manifest_key,
+            None,
+            &fill.payload,
+            fill.kv_desc_json.clone(),
+            crate::L2Origin::FromL3,
+        )
+        .expect("chained v5 manifest must promote to L2 RAM");
+
+        let hit = l2
+            .get(&cache_key)
+            .expect("warm L2 hit for chained v5 manifest");
+        assert_eq!(hit.payload_digest, child_loc.manifest_key);
+        assert_eq!(hit.token_count, 200);
+        assert_eq!(hit.to_payload().byte_len(), fill.payload.byte_len());
+        assert_eq!(l2.remove_by_digest(&child_loc.manifest_key).len(), 1);
+        assert!(l2.get(&cache_key).is_none());
+        let _ = std::fs::remove_dir_all(root);
     }
 }

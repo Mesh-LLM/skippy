@@ -147,6 +147,7 @@ struct L3ManagerInner {
     store: Arc<HandoffSegmentStore>,
     activity: Arc<L3Activity>,
     fill_claims: Arc<Mutex<std::collections::BTreeSet<String>>>,
+    inflight_fills: Arc<crate::InflightFillTable>,
     record_claims: Mutex<BTreeMap<String, Arc<Mutex<std::collections::BTreeSet<String>>>>>,
     effective: Mutex<L3EffectiveStatus>,
     transitions: Mutex<VecDeque<L3StateTransition>>,
@@ -604,6 +605,11 @@ impl L3CacheManager {
         self.inner.fill_claims.clone()
     }
 
+    /// Reactive single-flight registry shared across stages on this L3 root.
+    pub fn inflight_fills(&self) -> Arc<crate::InflightFillTable> {
+        self.inner.inflight_fills.clone()
+    }
+
     /// Record claims are shared only by stages with the same full numerical
     /// state identity. This prevents duplicate exports and temporary writes
     /// across placement replicas without suppressing a different payload or
@@ -653,7 +659,11 @@ impl L3CacheManager {
         let current = self.effective_status();
         if matches!(
             current.reason,
-            Some(L3StateReason::ReadOnlyLowSpace | L3StateReason::InsufficientSpace)
+            Some(
+                L3StateReason::ReadOnlyLowSpace
+                    | L3StateReason::InsufficientSpace
+                    | L3StateReason::StorageError
+            )
         ) {
             self.transition_to(L3EffectiveStatus::default());
         }
@@ -1053,5 +1063,21 @@ mod tests {
         assert!(manager.store().load_manifest(&key_b).is_ok());
         assert_eq!(model_a.status().unwrap().restorable_manifests, 0);
         assert_eq!(model_b.status().unwrap().restorable_manifests, 1);
+    }
+
+    #[test]
+    fn successful_write_recovers_from_storage_error_degraded_state() {
+        let root = temp_root("storage-error-recovery");
+        let manager = L3CacheManager::acquire(root, StoreLimits::new(1024 * 1024, 0)).unwrap();
+        manager.record_storage_error();
+        assert_eq!(
+            manager.effective_status(),
+            L3EffectiveStatus {
+                state: L3EffectiveState::Degraded,
+                reason: Some(L3StateReason::StorageError),
+            }
+        );
+        manager.record_successful_write();
+        assert_eq!(manager.effective_status(), L3EffectiveStatus::default());
     }
 }

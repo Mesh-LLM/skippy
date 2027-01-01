@@ -636,6 +636,12 @@ fn payload_wire(payload: &ExactStatePayload) -> Result<(Vec<u8>, u64, u64), L2In
     }
 }
 
+#[derive(Clone, Copy)]
+enum SegmentVerification {
+    VerifyCallerLayout,
+    SelfChunked,
+}
+
 impl L2Tier {
     pub fn new(budget_bytes: u64) -> Self {
         Self {
@@ -663,19 +669,55 @@ impl L2Tier {
         kv_desc_json: Option<String>,
         origin: L2Origin,
     ) -> Result<Vec<L2Eviction>, L2InsertRefusal> {
-        let (wire, kv_bytes, recurrent_bytes) = payload_wire(payload)?;
-        let payload_digest = segment_digest(&wire);
-        if payload_digest != expected_payload_digest {
+        self.admit_manifest_payload(
+            cache_key,
+            token_count,
+            expected_payload_digest,
+            Some(expected_payload_digest),
+            payload,
+            kv_desc_json,
+            origin,
+        )
+    }
+
+    /// Admit an exact-state payload keyed by an L3 `manifest_key` (which may
+    /// be a v5 chained digest or a metadata-bound unchained manifest key that
+    /// differs from `blake3(wire)`).
+    ///
+    /// When `expected_wire_digest` is `Some`, whole-wire equality is verified
+    /// up front; pooled segments are self-chunked and hashed in a single
+    /// BLAKE3 pass (`SegmentVerification::SelfChunked`) before touching the
+    /// pool.
+    #[allow(clippy::too_many_arguments)]
+    pub fn admit_manifest_payload(
+        &self,
+        cache_key: String,
+        token_count: u64,
+        manifest_key: &str,
+        expected_wire_digest: Option<&str>,
+        payload: &ExactStatePayload,
+        kv_desc_json: Option<String>,
+        origin: L2Origin,
+    ) -> Result<Vec<L2Eviction>, L2InsertRefusal> {
+        if !is_valid_digest(manifest_key) {
             self.stats.admission_rejects.fetch_add(1, Ordering::Relaxed);
-            return Err(L2InsertRefusal::DigestMismatch {
-                expected: expected_payload_digest.to_string(),
-                actual: payload_digest,
-            });
+            return Err(L2InsertRefusal::MalformedDigest);
+        }
+        let (wire, kv_bytes, recurrent_bytes) = payload_wire(payload)?;
+        if let Some(expected_wire) = expected_wire_digest {
+            let actual_wire = segment_digest(&wire);
+            if actual_wire != expected_wire {
+                self.stats.admission_rejects.fetch_add(1, Ordering::Relaxed);
+                return Err(L2InsertRefusal::DigestMismatch {
+                    expected: expected_wire.to_string(),
+                    actual: actual_wire,
+                });
+            }
         }
         let mut manifest = HandoffManifest::new(String::new(), payload.kind().to_string());
         manifest.version = MANIFEST_VERSION;
         manifest.total_bytes = wire.len() as u64;
-        manifest.payload_digest = expected_payload_digest.to_string();
+        manifest.payload_digest = manifest_key.to_string();
         manifest.kv_bytes = kv_bytes;
         manifest.recurrent_bytes = recurrent_bytes;
         manifest.kv_desc_json = kv_desc_json;
@@ -697,13 +739,15 @@ impl L2Tier {
             })
             .collect();
         let mirror = ExactStatePayloadMirror::from_manifest(&manifest)?;
-        self.admit(
+        self.admit_inner(
             cache_key,
             token_count,
-            expected_payload_digest.to_string(),
+            manifest_key.to_string(),
+            None,
             &wire,
             mirror,
             origin,
+            SegmentVerification::SelfChunked,
         )
     }
 
@@ -736,19 +780,44 @@ impl L2Tier {
         mirror: ExactStatePayloadMirror,
         origin: L2Origin,
     ) -> Result<Vec<L2Eviction>, L2InsertRefusal> {
+        let expected_wire = payload_digest.clone();
+        self.admit_inner(
+            cache_key,
+            token_count,
+            payload_digest,
+            Some(&expected_wire),
+            wire,
+            mirror,
+            origin,
+            SegmentVerification::VerifyCallerLayout,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn admit_inner(
+        &self,
+        cache_key: String,
+        token_count: u64,
+        payload_digest: String,
+        expected_wire_digest: Option<&str>,
+        wire: &[u8],
+        mirror: ExactStatePayloadMirror,
+        origin: L2Origin,
+        segment_verification: SegmentVerification,
+    ) -> Result<Vec<L2Eviction>, L2InsertRefusal> {
         if !is_valid_digest(&payload_digest) {
             self.stats.admission_rejects.fetch_add(1, Ordering::Relaxed);
             return Err(L2InsertRefusal::MalformedDigest);
         }
-        // The one integrity check on the whole wire: it must hash to the
-        // claimed manifest-key digest.
-        let actual = segment_digest(wire);
-        if actual != payload_digest {
-            self.stats.admission_rejects.fetch_add(1, Ordering::Relaxed);
-            return Err(L2InsertRefusal::DigestMismatch {
-                expected: payload_digest,
-                actual,
-            });
+        if let Some(expected_wire) = expected_wire_digest {
+            let actual = segment_digest(wire);
+            if actual != expected_wire {
+                self.stats.admission_rejects.fetch_add(1, Ordering::Relaxed);
+                return Err(L2InsertRefusal::DigestMismatch {
+                    expected: expected_wire.to_string(),
+                    actual,
+                });
+            }
         }
         let payload_bytes = mirror.byte_len();
         if payload_bytes == 0 {
@@ -761,9 +830,20 @@ impl L2Tier {
                 wire.len()
             )));
         }
-        // Every segment slice is hashed against its claimed digest before
-        // any pool mutation: pool reuse trusts content, not digest text.
-        let segments = validate_layout(&mirror, wire)?;
+        let segments: Vec<ValidatedSegment<'_>> = match segment_verification {
+            SegmentVerification::SelfChunked => mirror
+                .layout()
+                .segments
+                .iter()
+                .map(|(digest, range)| {
+                    (
+                        digest.as_str(),
+                        &wire[range.start as usize..range.end as usize],
+                    )
+                })
+                .collect(),
+            SegmentVerification::VerifyCallerLayout => validate_layout(&mirror, wire)?,
+        };
 
         let mut inner = self.inner.lock().expect("L2 map lock poisoned");
         // Distinct-byte charge: segments the pool already holds with
@@ -1347,13 +1427,16 @@ pub fn l2_cache_key(
     let namespace_key = crate::tier::l3_namespace_key(namespace);
     let prefix_key = crate::tier::l3_prefix_key(namespace, token_ids);
     let mut hasher = blake3::Hasher::new();
-    hasher.update(b"l2-cache-key-v1");
-    hasher.update(model_identity.as_bytes());
-    hasher.update(b"\0");
-    hasher.update(state_identity.as_bytes());
-    hasher.update(b"\0");
-    hasher.update(namespace_key.as_bytes());
-    hasher.update(prefix_key.as_bytes());
+    hasher.update(b"l2-cache-key-v2");
+    for field in [
+        model_identity.as_bytes(),
+        state_identity.as_bytes(),
+        namespace_key.as_bytes(),
+        prefix_key.as_bytes(),
+    ] {
+        hasher.update(&(field.len() as u64).to_le_bytes());
+        hasher.update(field);
+    }
     format!("blake3:{}", hasher.finalize().to_hex())
 }
 
@@ -1948,6 +2031,14 @@ mod tests {
         assert_eq!(a, a2);
         // Different token paths differ.
         assert_ne!(a, l2_cache_key("model-a", "state-a", "ns", &[1, 3]));
+        assert_ne!(
+            l2_cache_key("a\0b", "c", "ns", &[1, 2, 3]),
+            l2_cache_key("a", "b\0c", "ns", &[1, 2, 3]),
+        );
+        assert_ne!(
+            l2_cache_key("ab", "c", "ns", &[1]),
+            l2_cache_key("a", "bc", "ns", &[1]),
+        );
     }
 
     #[test]
@@ -1966,6 +2057,7 @@ mod tests {
             payload_kind: "kv-recurrent".to_string(),
             total_bytes: wire_bytes.len() as u64,
             payload_digest: digest.clone(),
+            wire_digest: None,
             segments: vec![
                 HandoffSegmentRef {
                     index: 0,
@@ -2027,6 +2119,7 @@ mod tests {
             payload_kind: "blob".to_string(),
             total_bytes: 10,
             payload_digest: "blake3:aa".to_string(),
+            wire_digest: None,
             segments: Vec::new(),
             kv_bytes: 10,
             kv_decoded_bytes: 10,
@@ -2405,8 +2498,15 @@ mod tests {
         let segment_len = 16u64;
         let total = segment_len * 3;
         let tier = L2Tier::new(1 << 20);
-        let short = key("ns", &[1]);
-        let long = key("ns", &[2]);
+        let key_a = key("ns", &[1]);
+        let key_b = key("ns", &[2]);
+        // Pick the lexicographically lower key as `long` so it deterministically
+        // owns the shared pool before `short` is evicted.
+        let (long, short) = if key_a < key_b {
+            (key_a, key_b)
+        } else {
+            (key_b, key_a)
+        };
         let (w, digest) = wire(total as usize, 70);
         let short_len = segment_len * 2;
         tier.admit(
@@ -2775,6 +2875,7 @@ mod tests {
             payload_kind: "full-state".to_string(),
             total_bytes: 32,
             payload_digest: digest.clone(),
+            wire_digest: None,
             segments: vec![HandoffSegmentRef {
                 index,
                 offset,
