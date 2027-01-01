@@ -1,5 +1,5 @@
 diff --git a/llama_cpp/patches/generated/0038-family-inkling2.patch b/llama_cpp/patches/generated/0038-family-inkling2.patch
-index 28f5ad25..b685c2dd 100644
+index 28f5ad25..4a35388e 100644
 --- a/llama_cpp/patches/generated/0038-family-inkling2.patch
 +++ b/llama_cpp/patches/generated/0038-family-inkling2.patch
 @@ -9,10 +9,10 @@ separately and remain outside the primary decoder stage interval.
@@ -38,7 +38,7 @@ index 28f5ad25..b685c2dd 100644
   }
  diff --git a/src/models/inkling2.cpp b/src/models/inkling2.cpp
 -index 656b7aec618ebda28f402c9dd45b4dec66d525ca..ac5be9231fd09d28adee1658ce631b09b6e6cf1c 100644
-+index 7b8c53681382c344c964542fbd63f9af677b8276..643afbf64d32ba012479015199d2060724223afd 100644
++index 1aefa8deaa831721b13e0ce1a083896c0f95ed84..01bc7382b0e52bedf107b5c77dd565c05d7fc35e 100644
  --- a/src/models/inkling2.cpp
  +++ b/src/models/inkling2.cpp
 -@@ -917,9 +917,12 @@ llama_model_inkling2::graph::graph(const llm_graph_params & params) : llm_graph_
@@ -47,13 +47,13 @@ index 28f5ad25..b685c2dd 100644
       std::vector<ggml_tensor *> blocks;
       for (int il = 0; il < n_layer; ++il) {
 diff --git a/llama_cpp/patches/generated/series.json b/llama_cpp/patches/generated/series.json
-index 723113ac..b242ca09 100644
+index 723113ac..5f264d6e 100644
 --- a/llama_cpp/patches/generated/series.json
 +++ b/llama_cpp/patches/generated/series.json
 @@ -1,5 +1,5 @@
  {
 -  "full_patch_sha256": "16446443d535915e33530b0147ab52d71fc8ae5ecd90c029725f6f62f883069c",
-+  "full_patch_sha256": "1d716566e4fa32ebf146531208c20eb19840cce2557cb71471efc8f016890c6c",
++  "full_patch_sha256": "5deb0f2eabfd17033d6476d93d9d0788767c814013e8f3621c7d0d28544f2fd5",
    "generator_version": "0.5.0",
    "schema_version": 1,
    "shards": [
@@ -62,7 +62,7 @@ index 723113ac..b242ca09 100644
        ],
        "file": "0038-family-inkling2.patch",
 -      "sha256": "86343e16989fe112225a5d5501743aa223deefc588f8d7f11c32d712c81c723b",
-+      "sha256": "e9d7ca798b9cb86345dd5eed110b38d0495ba596731b4f21a3c441460bb257ae",
++      "sha256": "5d49dfc2ba623f4b91adae91fc9b8e6d60b97d59276298a8d8850e40ff41fc62",
        "sources": [
          "src/models/inkling2-loop.cpp",
          "src/models/inkling2.cpp"

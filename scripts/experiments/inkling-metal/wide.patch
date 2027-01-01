@@ -1,6 +1,6 @@
-From 6028935121f0674e3ceae9d6b5fd4741a8c0ca3f Mon Sep 17 00:00:00 2001
+From 8e0b559443984dcaa1f300e4b11f0b0059807d8b Mon Sep 17 00:00:00 2001
 From: Skippy CI <ci@skippy.local>
-Date: Thu, 31 Dec 2026 07:10:10 +1300
+Date: Fri, 1 Jan 2027 20:27:59 +1300
 Subject: [PATCH] perf(metal): share packed inputs and tile wide Inkling
  prefill
 
@@ -11,7 +11,7 @@ Subject: [PATCH] perf(metal): share packed inputs and tile wide Inkling
  ggml/src/ggml-metal/ggml-metal-device.m       | 121 ++-
  ggml/src/ggml-metal/ggml-metal-ops.cpp        | 519 ++++++++++--
  ggml/src/ggml-metal/ggml-metal-ops.h          |   6 +
- ggml/src/ggml-metal/ggml-metal.cpp            |   9 +
+ ggml/src/ggml-metal/ggml-metal.cpp            |  19 +
  ggml/src/ggml-metal/kernels/fa_aux.metal      |  26 +-
  ggml/src/ggml-metal/kernels/fa_tensor.metal   | 295 ++++++-
  ggml/src/ggml-metal/kernels/misc.metal        |  91 ++
@@ -22,11 +22,11 @@ Subject: [PATCH] perf(metal): share packed inputs and tile wide Inkling
  src/llama-context.h                           |   5 +
  src/llama-graph.cpp                           |  54 +-
  src/llama-graph.h                             |  11 +
- src/llama-kv-cache.cpp                        | 202 ++++-
+ src/llama-kv-cache.cpp                        | 215 ++++-
  src/llama-kv-cache.h                          |   5 +
  src/models/inkling2-loop.cpp                  |  23 +-
  src/models/inkling2.cpp                       |  92 +-
- 21 files changed, 2273 insertions(+), 127 deletions(-)
+ 21 files changed, 2296 insertions(+), 127 deletions(-)
 
 diff --git a/ggml/src/ggml-metal/ggml-metal-common.cpp b/ggml/src/ggml-metal/ggml-metal-common.cpp
 index 3333c54cb..255b03853 100644
@@ -980,7 +980,7 @@ index 0347907b0..48ae0837d 100644
  struct ggml_metal_buffer_id ggml_metal_mask_storage(struct ggml_metal * ctx, size_t size);
  void ggml_metal_op_share(ggml_metal_op_t ctx, struct ggml_metal_marks * marks);
 diff --git a/ggml/src/ggml-metal/ggml-metal.cpp b/ggml/src/ggml-metal/ggml-metal.cpp
-index 68c2899cb..c12d4c054 100644
+index 68c2899cb..f7efd6072 100644
 --- a/ggml/src/ggml-metal/ggml-metal.cpp
 +++ b/ggml/src/ggml-metal/ggml-metal.cpp
 @@ -1154,7 +1154,26 @@ static bool ggml_backend_metal_supports_compact_ctrl(ggml_backend_dev_t dev) {
@@ -2736,7 +2736,7 @@ index f17308d2b..0b89432db 100644
              return false;
          }
 diff --git a/src/llama-kv-cache.cpp b/src/llama-kv-cache.cpp
-index 9e3a9bfd7..b83114396 100644
+index 9e3a9bfd7..e56512d6f 100644
 --- a/src/llama-kv-cache.cpp
 +++ b/src/llama-kv-cache.cpp
 @@ -445,6 +445,16 @@ llama_kv_cache::llama_kv_cache(
@@ -3122,7 +3122,7 @@ index 2dfdc383f..86650a8a4 100644
          LLAMA_LOG_INFO(
              "inkling2: cached %zu expert pairs and %zu dense matrices for INT8 prefill (%.2f MiB) in %.1f ms\n",
 diff --git a/src/models/inkling2.cpp b/src/models/inkling2.cpp
-index 656b7aec6..7b8c53681 100644
+index 656b7aec6..1aefa8dea 100644
 --- a/src/models/inkling2.cpp
 +++ b/src/models/inkling2.cpp
 @@ -412,7 +412,7 @@ ggml_tensor * llama_model_inkling2::graph::mix_stack(const std::vector<ggml_tens
@@ -3244,7 +3244,7 @@ index 656b7aec6..7b8c53681 100644
  
  void llama_model_inkling2::graph::build_inputs() {
      inp  = build_inp_mem_hybrid_iswa_rel(hparams.n_relative_extent, hparams.n_swa);
-+    inp->compact_rel_ready = !getenv("INKLING2_COMPACT_REL_DISABLE");
++    inp->compact_rel_ready = cparams.offload_kqv && !getenv("INKLING2_COMPACT_REL_DISABLE");
      recr = inp->get_recr();
  
      ggml_tensor * inp_pos = build_inp_pos();
