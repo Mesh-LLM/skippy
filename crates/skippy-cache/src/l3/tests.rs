@@ -2620,12 +2620,18 @@ fn an_eviction_updates_the_tracked_usage_without_a_rescan() {
         .expect("register cap");
     let scans = store.model_budget.scans.load(Ordering::Acquire);
     assert_eq!(scans, 1);
-    for fill in 1u8..=2 {
-        std::thread::sleep(std::time::Duration::from_millis(20));
-        spill_for_model(&store, "A", fill).expect("record");
+    // Both eviction passes rank manifests by mtime. Set distinct times
+    // even on coarse clocks, leaving B's later write newer than every A.
+    for fill in 1u8..=3 {
+        let manifest = spill_for_model(&store, "A", fill).expect("record");
+        let modified = std::time::UNIX_EPOCH + std::time::Duration::from_secs(u64::from(fill));
+        fs::OpenOptions::new()
+            .write(true)
+            .open(store.manifest_path(&manifest.payload_digest))
+            .expect("open manifest")
+            .set_times(fs::FileTimes::new().set_modified(modified))
+            .expect("set manifest recency");
     }
-    std::thread::sleep(std::time::Duration::from_millis(20));
-    spill_for_model(&store, "A", 3).expect("a3 is admitted after eviction");
     let manifests = committed_digests(&store);
     assert!(
         !manifests.contains(&digest_of(1)),
