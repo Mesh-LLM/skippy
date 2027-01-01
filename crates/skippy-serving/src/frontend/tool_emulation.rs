@@ -23,7 +23,7 @@
 //! tool-trained model (e.g. Qwen3-0.6B) keeps native tool calling and sees
 //! **zero behavior change**.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Map, Value};
 use skippy_inference_api::{MessageContent, MessageContentPart, generation::GenerationMessage};
@@ -36,7 +36,7 @@ pub(super) const TOOL_CALL_MARKER: &str = "TOOL_CALL";
 /// lets the model call none.
 pub(super) const PAST_TOOL_CALLS_INSTRUCTION: &str = "# Earlier tool calls\n\n\
      A line beginning with TOOL_CALL is a tool call that already ran, and a \
-     message beginning with \"Tool result:\" holds its output. No tool can be \
+     message beginning with \"Tool result\" holds its output. No tool can be \
      called now: answer from what is there, in plain text.";
 
 /// A `tools` value for asking a template whether it supports tool calling.
@@ -107,7 +107,7 @@ fn should_emulate_tool_calls_with_override(metadata_json: &str, force_emulation:
     force_emulation || !template_supports_native_tool_calls(metadata_json)
 }
 
-fn force_emulation_enabled() -> bool {
+pub(super) fn force_emulation_enabled() -> bool {
     let value = std::env::var(FORCE_EMULATION_ENV).ok();
     force_emulation_value_enabled(value.as_deref())
 }
@@ -301,7 +301,11 @@ fn content_text(content: Option<&MessageContent>) -> String {
 
 /// Renders an assistant message's `tool_calls` (from history) back into the
 /// `TOOL_CALL {json}` text convention so the template never sees tool roles.
-fn assistant_tool_calls_as_text(extra: &BTreeMap<String, Value>) -> Option<String> {
+/// A call whose id is in `named_ids` carries it.
+fn assistant_tool_calls_as_text(
+    extra: &BTreeMap<String, Value>,
+    named_ids: &BTreeSet<&str>,
+) -> Option<String> {
     let calls = extra.get("tool_calls").and_then(Value::as_array)?;
     let mut lines = Vec::new();
     for call in calls {
@@ -317,7 +321,10 @@ fn assistant_tool_calls_as_text(extra: &BTreeMap<String, Value>) -> Option<Strin
             .and_then(|function| function.get("arguments"))
             .map(arguments_to_json_value)
             .unwrap_or(Value::Object(Map::new()));
-        let payload = serde_json::json!({ "name": name, "arguments": arguments });
+        let mut payload = serde_json::json!({ "name": name, "arguments": arguments });
+        if let Some(id) = call_id(call).filter(|id| named_ids.contains(id)) {
+            payload["id"] = id.into();
+        }
         lines.push(format!("{TOOL_CALL_MARKER} {payload}"));
     }
     if lines.is_empty() {
@@ -325,6 +332,36 @@ fn assistant_tool_calls_as_text(extra: &BTreeMap<String, Value>) -> Option<Strin
     } else {
         Some(lines.join("\n"))
     }
+}
+
+fn call_id(call: &Value) -> Option<&str> {
+    call.get("id").and_then(Value::as_str)
+}
+
+fn result_call_id(message: &GenerationMessage) -> Option<&str> {
+    message.extra.get("tool_call_id").and_then(Value::as_str)
+}
+
+/// The ids of the calls that waited for their results together, as parallel
+/// calls do. Their results can come in any order, so the text has to say which
+/// call each one answers. The result of a lone call follows it and needs no id.
+fn ids_of_concurrent_calls(messages: &[GenerationMessage]) -> BTreeSet<&str> {
+    let mut waiting: Vec<Option<&str>> = Vec::new();
+    let mut concurrent = BTreeSet::new();
+    for message in messages {
+        if message.role == "tool" {
+            let id = result_call_id(message);
+            if let Some(answered) = waiting.iter().position(|call| *call == id) {
+                waiting.remove(answered);
+            }
+        } else if let Some(calls) = message.extra.get("tool_calls").and_then(Value::as_array) {
+            waiting.extend(calls.iter().map(call_id));
+            if waiting.len() > 1 {
+                concurrent.extend(waiting.iter().flatten());
+            }
+        }
+    }
+    concurrent
 }
 
 /// Tool-call `arguments` on the wire may be a JSON string or an object. Return
@@ -343,7 +380,8 @@ fn arguments_to_json_value(arguments: &Value) -> Value {
 /// - assistant `tool_calls` become assistant text using the `TOOL_CALL`
 ///   convention (so the model sees its own prior calls in the same form),
 /// - `role: "tool"` messages become `user` messages prefixed with
-///   `Tool result:`.
+///   `Tool result:`, or `Tool result for "<id>":` when several calls waited for
+///   their results together. Those calls then carry their id too.
 ///
 /// The emulation instruction is prepended to (or merged into) the first system
 /// message, or inserted as a new leading system message.
@@ -353,6 +391,7 @@ pub(super) fn rewrite_history_for_emulation(
 ) -> Vec<GenerationMessage> {
     let mut rewritten: Vec<GenerationMessage> = Vec::with_capacity(messages.len() + 1);
     let mut instruction_placed = false;
+    let named_ids = ids_of_concurrent_calls(messages);
 
     for message in messages {
         match message.role.as_str() {
@@ -369,12 +408,16 @@ pub(super) fn rewrite_history_for_emulation(
                 rewritten.push(plain_message("system", merged));
             }
             "tool" => {
-                let result = content_with_lead("Tool result: ", message.content.as_ref());
+                let lead = match result_call_id(message).filter(|id| named_ids.contains(id)) {
+                    Some(id) => format!("Tool result for {}: ", Value::from(id)),
+                    None => "Tool result: ".to_string(),
+                };
+                let result = content_with_lead(&lead, message.content.as_ref());
                 rewritten.push(plain_message("user", result));
             }
             "assistant" => {
                 let content = message.content.as_ref();
-                let content = match assistant_tool_calls_as_text(&message.extra) {
+                let content = match assistant_tool_calls_as_text(&message.extra, &named_ids) {
                     Some(tool_text) if content_is_blank(content) => MessageContent::Text(tool_text),
                     Some(tool_text) => content_with_tail(content, tool_text),
                     None => content_with_lead("", content),
@@ -944,6 +987,76 @@ mod tests {
                 ]),
             ]
         );
+    }
+
+    fn calls(ids: &[&str]) -> GenerationMessage {
+        let calls: Vec<Value> = ids
+            .iter()
+            .map(|id| {
+                serde_json::json!({
+                    "id": id,
+                    "type": "function",
+                    "function": {"name": "lookup", "arguments": {"path": format!("{id}.txt")}}
+                })
+            })
+            .collect();
+        GenerationMessage {
+            content: None,
+            extra: [("tool_calls".to_string(), Value::from(calls))].into(),
+            ..msg("assistant", "")
+        }
+    }
+
+    fn result(id: &str, content: &str) -> GenerationMessage {
+        GenerationMessage {
+            extra: [("tool_call_id".to_string(), Value::from(id))].into(),
+            ..msg("tool", content)
+        }
+    }
+
+    fn rewritten_texts(messages: &[GenerationMessage]) -> Vec<String> {
+        rewrite_history_for_emulation(messages, "I")[1..]
+            .iter()
+            .map(|message| content_text(message.content.as_ref()))
+            .collect()
+    }
+
+    #[test]
+    fn results_of_parallel_calls_name_the_call_they_answer() {
+        let in_order = [calls(&["a", "b"]), result("a", "7341"), result("b", "3")];
+        let reversed = [calls(&["a", "b"]), result("b", "3"), result("a", "7341")];
+        let swapped = [calls(&["a", "b"]), result("b", "7341"), result("a", "3")];
+
+        let texts = rewritten_texts(&in_order);
+        for (line, id) in texts[0].lines().zip(["a", "b"]) {
+            let call: Value =
+                serde_json::from_str(line.strip_prefix(TOOL_CALL_MARKER).unwrap()).unwrap();
+            assert_eq!(call["id"], id);
+            assert_eq!(call["arguments"]["path"], format!("{id}.txt"));
+        }
+        assert_eq!(
+            texts[1..],
+            ["Tool result for \"a\": 7341", "Tool result for \"b\": 3"]
+        );
+        assert_eq!(
+            rewritten_texts(&reversed)[1..],
+            ["Tool result for \"b\": 3", "Tool result for \"a\": 7341"]
+        );
+        assert_ne!(rewritten_texts(&swapped), texts);
+    }
+
+    #[test]
+    fn calls_made_one_at_a_time_carry_no_id() {
+        let texts = rewritten_texts(&[
+            calls(&["a"]),
+            result("a", "7341"),
+            calls(&["b"]),
+            result("b", "3"),
+        ]);
+        assert!(!texts[0].contains("\"id\""), "{texts:?}");
+        assert!(!texts[2].contains("\"id\""), "{texts:?}");
+        assert_eq!(texts[1], "Tool result: 7341");
+        assert_eq!(texts[3], "Tool result: 3");
     }
 
     #[test]

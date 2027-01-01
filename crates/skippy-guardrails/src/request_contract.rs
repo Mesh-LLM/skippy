@@ -130,6 +130,11 @@ impl RawToolChoice {
                 "required" => Self::Required,
                 other => Self::OtherString(other.to_string()),
             },
+            Some(Value::Object(object))
+                if object.get("type").and_then(Value::as_str) == Some("none") =>
+            {
+                Self::None
+            }
             Some(Value::Object(object)) => object
                 .get("function")
                 .and_then(Value::as_object)
@@ -257,5 +262,16 @@ mod tests {
         assert_eq!(contract.mesh_guardrails, MeshGuardrailsOverride::Enabled);
         assert!(contract.requests_structured_output());
         assert!(contract.has_supported_structured_output());
+    }
+
+    #[test]
+    fn both_forms_of_none_disable_tool_calls() {
+        for choice in [json!("none"), json!({"type": "none"})] {
+            assert_eq!(
+                RawToolChoice::from_value(Some(&choice)),
+                RawToolChoice::None,
+                "{choice}"
+            );
+        }
     }
 }

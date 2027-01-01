@@ -143,14 +143,14 @@ fn prompt_text(
     template: &str,
     messages: &[Value],
 ) -> InferenceResult<String> {
-    prompt_text_with_tool_choice(backend, template, messages, "auto")
+    prompt_text_with_tool_choice(backend, template, messages, json!("auto"))
 }
 
 fn prompt_text_with_tool_choice(
     backend: &StageOpenAiBackend,
     template: &str,
     messages: &[Value],
-    tool_choice: &str,
+    tool_choice: Value,
 ) -> InferenceResult<String> {
     let request: GenerationRequest = serde_json::from_value::<ChatCompletionRequest>(json!({
         "model": "test",
@@ -224,13 +224,18 @@ fn a_template_without_tool_support_renders_the_turn_after_tool_calls() -> Result
 
     let prompt = prompt_text(&backend, GEMMA3_TEMPLATE, &two_results)?;
     assert!(
-        prompt.contains("Tool result: door code: 7341\n\nTool result: floor: 3<end_of_turn>"),
+        prompt.contains(
+            "Tool result for \"call_1\": door code: 7341\n\n\
+             Tool result for \"call_2\": floor: 3<end_of_turn>"
+        ),
         "{prompt}"
     );
 
-    let prompt = prompt_text_with_tool_choice(&backend, GEMMA3_TEMPLATE, &one_result, "none")?;
-    assert!(prompt.contains("# Earlier tool calls"), "{prompt}");
-    assert!(!prompt.contains("- lookup: Read a file"), "{prompt}");
+    for none in [json!("none"), json!({"type": "none"})] {
+        let prompt = prompt_text_with_tool_choice(&backend, GEMMA3_TEMPLATE, &one_result, none)?;
+        assert!(prompt.contains("# Earlier tool calls"), "{prompt}");
+        assert!(!prompt.contains("- lookup: Read a file"), "{prompt}");
+    }
     Ok(())
 }
 
@@ -250,7 +255,17 @@ fn a_conversation_no_rendering_accepts_reports_the_native_error() -> Result<()> 
     // rendering that would carry them as text.
     let mut messages = tool_call_messages();
     messages[1]["tool_calls"][0]["function"]["arguments"] = json!("[1");
-    let error = prompt_text(&backend, QWEN3_TEMPLATE, &messages).unwrap_err();
-    assert!(error.message().contains("tool call arguments"), "{error}");
+    let strict_template = QWEN3_TEMPLATE.replace(
+        "{%- for tool in tools %}",
+        "{%- for tool in tools %}
+        {%- if not tool.function.parameters.properties %}
+            {{- raise_exception('a tool needs properties') }}
+        {%- endif %}",
+    );
+    assert_ne!(strict_template, QWEN3_TEMPLATE);
+    for template in [QWEN3_TEMPLATE, &strict_template] {
+        let error = prompt_text(&backend, template, &messages).unwrap_err();
+        assert!(error.message().contains("tool call arguments"), "{error}");
+    }
     Ok(())
 }

@@ -46,10 +46,10 @@ SmolLM2-135M) is routed through emulation.
 A template without tool support may also reject the second turn: the Gemma 3 and
 Mistral Small 3.1 templates raise on a `tool` message. When the native rendering
 fails and the conversation uses tools, the template is asked to render one user
-message with one tool. Without tool support there either, the conversation goes
-through emulation; a template with tool support keeps its error, which names
-what it rejects. If the emulated rendering fails too, the native error is
-returned.
+message with the tools of the request, or with a sample tool when it has none.
+If that renders without tool support, the conversation goes through emulation.
+Otherwise the request keeps the error of the template, which names what it
+rejects. If the emulated rendering fails too, the native error is returned.
 
 ## Request adaptation
 
@@ -65,13 +65,16 @@ re-rendered:
 3. Conversation history is rewritten so the template never sees tool roles:
    assistant `tool_calls` become assistant text in the `TOOL_CALL {json}`
    convention, and `role: "tool"` messages become `user` messages prefixed with
-   `Tool result:`. If the template rejects them, user messages that follow each
-   other are joined, since some templates require the turns to alternate.
+   `Tool result:`. When several calls waited for their results together, as
+   parallel calls do, each call line carries its `id` and each result starts with
+   `Tool result for "<id>":`. If the template rejects the messages, user messages
+   that follow each other are joined, since some templates require the turns to
+   alternate.
 
 A conversation that holds tool calls while the request lets the model call none
-(no `tools`, or `tool_choice: "none"`) gets the same rewriting when its native
-rendering fails. Its instruction says what the rewritten lines are and that no
-tool can be called.
+(no `tools`, or a `tool_choice` of `"none"` or `{"type": "none"}`) gets the same
+rewriting when its native rendering fails. Its instruction says what the
+rewritten lines are and that no tool can be called.
 
 The convention the model is taught is a single line:
 

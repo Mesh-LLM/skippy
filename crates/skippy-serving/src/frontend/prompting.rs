@@ -8,6 +8,7 @@ use crate::frontend::generation::parsed_chat_message_from_json;
 use crate::frontend::generation::request_allowed_tool_names;
 use crate::frontend::generation::run_blocking_generation_worker;
 use crate::frontend::generation::tool_calls_requested;
+use crate::frontend::request::has_requested_tools;
 use crate::frontend::tool_declaration;
 use crate::frontend::tool_emulation;
 use crate::frontend::util::{openai_backend_error, openai_text_error};
@@ -161,7 +162,9 @@ impl StageOpenAiBackend {
         // strip tools, inject a text-convention instruction, and rewrite
         // history so the template never sees tool roles. Tool-capable
         // templates keep the native prompt unchanged.
-        if let Some(instruction) = self.emulation_instruction(request, &options, &marker, &native) {
+        if let Some(instruction) =
+            self.emulation_instruction(request, &options, &marker, &native, &native_tools)
+        {
             let no_tools = RenderedToolInputs::without_tools(&options);
             let (rewritten, emulated) = match self.render_emulated_prompt(
                 request,
@@ -237,6 +240,7 @@ impl StageOpenAiBackend {
         options: &ChatTemplateOptions,
         marker: &str,
         native: &InferenceResult<RenderedChatPrompt>,
+        native_tools: &RenderedToolInputs,
     ) -> Option<String> {
         let tools_requested = tool_calls_requested(request);
         let emulates = match native {
@@ -248,7 +252,8 @@ impl StageOpenAiBackend {
             Err(error) => {
                 error.kind() == InferenceErrorKind::ServiceUnavailable
                     && (tools_requested || tool_emulation::has_tool_history(&request.messages))
-                    && self.template_needs_emulation(request, options, marker)
+                    && (tool_emulation::force_emulation_enabled()
+                        || self.template_lacks_tool_support(request, options, marker, native_tools))
             }
         };
         if !emulates {
@@ -261,28 +266,40 @@ impl StageOpenAiBackend {
         }
     }
 
-    /// Whether the template lacks tool support, read from one user message and
-    /// one tool when the conversation itself does not render. A template with
-    /// tool support then keeps its error, which names what it rejects.
-    fn template_needs_emulation(
+    /// Whether the template is known to lack tool support, read from one user
+    /// message and the tools of the request when the conversation itself does
+    /// not render. Otherwise the request keeps the error of the template, which
+    /// names what it rejects. A template that rejects this rendering too says
+    /// nothing about its tool support.
+    fn template_lacks_tool_support(
         &self,
         request: &GenerationRequest,
         options: &ChatTemplateOptions,
         marker: &str,
+        native_tools: &RenderedToolInputs,
     ) -> bool {
         let messages = [ChatMessage {
             role: "user".to_string(),
             content: Some(MessageContent::Text("hi".to_string())),
             extra: BTreeMap::new(),
         }];
-        let tools = RenderedToolInputs {
-            tools_json: Some(tool_emulation::SUPPORT_PROBE_TOOLS.to_string()),
-            ..RenderedToolInputs::without_tools(options)
+        let tools = if request.tools.as_ref().is_some_and(has_requested_tools) {
+            RenderedToolInputs {
+                tools_json: native_tools.tools_json.clone(),
+                chat_template_kwargs: native_tools.chat_template_kwargs.clone(),
+                // The choice may be to call none, which hides the support.
+                tool_choice_json: None,
+            }
+        } else {
+            RenderedToolInputs {
+                tools_json: Some(tool_emulation::SUPPORT_PROBE_TOOLS.to_string()),
+                ..RenderedToolInputs::without_tools(options)
+            }
         };
-        match self.render_chat_prompt(request, options, marker, Some(&messages), &tools) {
-            Ok(rendered) => tool_emulation::should_emulate_tool_calls(&rendered.metadata_json),
-            Err(_) => true,
-        }
+        self.render_chat_prompt(request, options, marker, Some(&messages), &tools)
+            .is_ok_and(|rendered| {
+                !tool_emulation::template_supports_native_tool_calls(&rendered.metadata_json)
+            })
     }
 
     /// Renders the conversation with its tool calls and results as text, and
