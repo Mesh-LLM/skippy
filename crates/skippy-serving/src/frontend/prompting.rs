@@ -143,6 +143,11 @@ impl StageOpenAiBackend {
                 && !generation_prompt_opens_reasoning(prepared.chat_parse_metadata.as_deref())
             {
                 prepared.text.push_str(&continued);
+                // After blank text the model still starts its answer.
+                if !continued.trim().is_empty() {
+                    prepared.chat_parse_metadata =
+                        prepared.chat_parse_metadata.map(with_continued_text);
+                }
                 return Ok(prepared);
             }
         }
@@ -339,11 +344,9 @@ impl StageOpenAiBackend {
         metadata: &str,
         is_partial: bool,
     ) -> InferenceResult<Option<ParsedChatMessage>> {
-        if serde_json::from_str::<Value>(metadata)
-            .ok()
-            .and_then(|value| value.get("skip_chat_parsing").and_then(Value::as_bool))
-            .unwrap_or(false)
-        {
+        let fields = serde_json::from_str::<Value>(metadata).unwrap_or_default();
+        let is_set = |name| fields.get(name).and_then(Value::as_bool).unwrap_or(false);
+        if is_set("skip_chat_parsing") {
             return Ok(Some(ParsedChatMessage {
                 content: Some(text.to_string()),
                 reasoning_content: None,
@@ -360,10 +363,27 @@ impl StageOpenAiBackend {
             return Ok(parse_emulated_chat_output(text, request, is_partial));
         }
 
+        // The parser reads `text` as the start of an answer: it can skip the
+        // whitespace there, or take the end of the generation prompt for more
+        // of it. In the middle of an answer that whitespace is the model's.
+        let continued = is_set(CONTINUES_TEXT);
+        let (space, text) = if continued {
+            text.split_at(text.len() - text.trim_start().len())
+        } else {
+            ("", text)
+        };
         let parsed_json = model
             .parse_chat_response_json(text, metadata, is_partial)
             .map_err(openai_backend_error)?;
-        Ok(parsed_chat_message_from_json(&parsed_json, request))
+        let mut parsed = parsed_chat_message_from_json(&parsed_json, request);
+        if continued && let Some(message) = &mut parsed {
+            let mut content = message.content.as_deref().unwrap_or_default();
+            if message.reasoning_content.is_none() {
+                content = content.trim_start();
+            }
+            message.content = Some([space, content].concat()).filter(|text| !text.is_empty());
+        }
+        Ok(parsed)
     }
 
     pub(super) fn tokenize(&self, prompt: &str) -> InferenceResult<Vec<i32>> {
@@ -581,6 +601,19 @@ fn prefill_at_content_boundary(with_generation_prompt: &str, probe_render: &str)
     probe_render
         .strip_prefix(with_generation_prompt)
         .is_some_and(|rest| rest.starts_with(CONTENT_PROBE))
+}
+
+/// Set in the chat metadata of a prompt that ends in the middle of an answer.
+const CONTINUES_TEXT: &str = "continues_text";
+
+fn with_continued_text(metadata: String) -> String {
+    match serde_json::from_str(&metadata) {
+        Ok(Value::Object(mut fields)) => {
+            fields.insert(CONTINUES_TEXT.into(), Value::Bool(true));
+            Value::Object(fields).to_string()
+        }
+        _ => metadata,
+    }
 }
 
 /// Whether the rendered generation prompt ends inside a reasoning block: it

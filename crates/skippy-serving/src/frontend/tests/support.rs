@@ -151,6 +151,16 @@ pub(super) fn local_openai_backend(
     model_id: impl Into<String>,
 ) -> Result<StageOpenAiBackend> {
     let runtime = load_runtime(&config)?.context("load local test runtime")?;
+    openai_backend_on(runtime, config, model_id)
+}
+
+/// [`local_openai_backend`] on a runtime that is already there, such as a
+/// modelless one.
+pub(super) fn openai_backend_on(
+    runtime: Arc<Mutex<RuntimeState>>,
+    config: StageConfig,
+    model_id: impl Into<String>,
+) -> Result<StageOpenAiBackend> {
     let ctx_size = usize::try_from(config.ctx_size).unwrap_or(usize::MAX);
     let telemetry = Telemetry::new(
         None,
