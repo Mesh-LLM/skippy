@@ -122,8 +122,24 @@ pub(super) fn openai_backend_error(error: anyhow::Error) -> InferenceError {
 pub(super) fn openai_media_error(error: anyhow::Error) -> InferenceError {
     match error.downcast_ref::<skippy_runtime::MediaRejected>() {
         Some(rejected) => InferenceError::invalid_request(rejected.to_string()),
-        None => openai_backend_error(error),
+        None => openai_text_error(error),
     }
+}
+
+/// Maps a failure on text the request sent: the native library takes C strings,
+/// so a NUL character in that text is the client's error.
+pub(super) fn openai_text_error(error: anyhow::Error) -> InferenceError {
+    if is_nul_in_text(&error) {
+        InferenceError::invalid_request(NUL_IN_TEXT)
+    } else {
+        openai_backend_error(error)
+    }
+}
+
+pub(super) const NUL_IN_TEXT: &str = "text must not contain a NUL character (U+0000)";
+
+pub(super) fn is_nul_in_text(error: &anyhow::Error) -> bool {
+    error.downcast_ref::<std::ffi::NulError>().is_some()
 }
 
 /// Frontend I/O is stage-socket I/O, and those sockets carry read and write

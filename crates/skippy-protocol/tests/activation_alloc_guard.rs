@@ -1,6 +1,7 @@
 use std::alloc::{GlobalAlloc, Layout, System};
+use std::cell::Cell;
 use std::io::Cursor;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use skippy_protocol::StageActivationCodec;
 use skippy_protocol::binary::{
@@ -12,7 +13,10 @@ use skippy_protocol::binary::{
 
 struct CountingAllocator;
 
-static COUNTING: AtomicBool = AtomicBool::new(false);
+thread_local! {
+    /// Set only in the measuring thread: the test harness allocates in its own.
+    static COUNTING: Cell<bool> = const { Cell::new(false) };
+}
 static ALLOC_COUNT: AtomicUsize = AtomicUsize::new(0);
 static ALLOC_BYTES: AtomicUsize = AtomicUsize::new(0);
 
@@ -21,7 +25,7 @@ static GLOBAL: CountingAllocator = CountingAllocator;
 
 unsafe impl GlobalAlloc for CountingAllocator {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        if COUNTING.load(Ordering::Relaxed) {
+        if COUNTING.get() {
             ALLOC_COUNT.fetch_add(1, Ordering::Relaxed);
             ALLOC_BYTES.fetch_add(layout.size(), Ordering::Relaxed);
         }
@@ -33,7 +37,7 @@ unsafe impl GlobalAlloc for CountingAllocator {
     }
 
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-        if COUNTING.load(Ordering::Relaxed) {
+        if COUNTING.get() {
             ALLOC_COUNT.fetch_add(1, Ordering::Relaxed);
             ALLOC_BYTES.fetch_add(new_size, Ordering::Relaxed);
         }
@@ -44,9 +48,9 @@ unsafe impl GlobalAlloc for CountingAllocator {
 fn measure_allocs<T>(f: impl FnOnce() -> T) -> (T, usize, usize) {
     ALLOC_COUNT.store(0, Ordering::SeqCst);
     ALLOC_BYTES.store(0, Ordering::SeqCst);
-    COUNTING.store(true, Ordering::SeqCst);
+    COUNTING.set(true);
     let result = f();
-    COUNTING.store(false, Ordering::SeqCst);
+    COUNTING.set(false);
     (
         result,
         ALLOC_COUNT.load(Ordering::SeqCst),

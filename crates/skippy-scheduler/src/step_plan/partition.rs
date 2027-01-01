@@ -402,12 +402,12 @@ impl CacheCapturePolicy {
         cost: &dyn StepCostModel,
     ) -> Result<Option<StepDecision>, PlanError> {
         let cap = effective_stall_cap(self.stall_cap, view, cost);
-        self.last_effective_stall_cap = cap;
         let Some(decision) =
             plan_capture_from_view(view, cost, cap, self.last_step_stalled_decode)?
         else {
             return Ok(None);
         };
+        self.last_effective_stall_cap = cap;
         self.last_step_stalled_decode =
             !view.generating().is_empty() || view.engine().off_primary_cycling;
         Ok(Some(decision))

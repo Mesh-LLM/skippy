@@ -808,6 +808,7 @@ async fn completions(
     let trusted_agent_session = header_session.is_some();
     request.set_agent_session(header_session);
     request.validate()?;
+    state.backend.validate_completion(&request)?;
     let prompt_count = request.prompt.prompts().len();
     let choices = request.n.unwrap_or(1).max(1) as usize;
     if prompt_count > 1 || choices > 1 {
@@ -1443,6 +1444,10 @@ fn lifecycle_route(uri: &Uri) -> InferenceFrontendRoute {
 #[cfg(test)]
 #[path = "router/max_tool_calls_tests.rs"]
 mod max_tool_calls_tests;
+
+#[cfg(test)]
+#[path = "router/stream_delta_usage_tests.rs"]
+mod stream_delta_usage_tests;
 #[cfg(test)]
 #[path = "router_tests.rs"]
 mod tests;

@@ -42,6 +42,9 @@ pub async fn run(
             crate::model_source::resolve(model).await.with_context(|| {
                 format!("resolve {}", crate::multi_model::describe_model(model))
             })?;
+            if !args.print_effective_config {
+                crate::model_source::record_use(model);
+            }
             let onnx = crate::onnx::bundle(model)?.is_some();
             has_onnx |= onnx;
             has_native |= !onnx;
@@ -55,6 +58,9 @@ pub async fn run(
         return crate::multi_model::run(args).await;
     }
     crate::model_source::resolve(&mut args.public).await?;
+    if !args.print_effective_config {
+        crate::model_source::record_use(&args.public);
+    }
     if let Some(speech) = crate::speech::detect(&args)? {
         if args.native_startup_receipt {
             bail!("--native-startup-receipt is unavailable for Whisper serving");
@@ -125,6 +131,10 @@ pub(crate) fn validate(args: &ServeCommandArgs) -> Result<()> {
 fn validate_public_settings(args: &ServeOpenAiArgs) -> Result<()> {
     if let Some(model) = args.model.as_deref() {
         skippy_commands::models::reject_safetensors_model_ref(model)?;
+        skippy_commands::models::reject_ninfer_model_ref(model)?;
+    }
+    if let Some(path) = args.model_path.as_deref() {
+        skippy_commands::models::reject_ninfer_model_ref(&path.to_string_lossy())?;
     }
     args.settings.tuning(args.openai_guardrails)?;
     let mut stage = skippy_protocol::StageConfig::default();

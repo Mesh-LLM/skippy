@@ -923,6 +923,7 @@ fn future_version_raw_manifest_is_refused_at_commit_and_leaves_no_manifest() {
     let error = store
         .commit(&manifest)
         .expect_err("a future manifest version must not commit");
+    assert!(!error.is::<L3RestoreInvalidation>());
     assert!(
         error.to_string().contains("version"),
         "commit error should name the version: {error}"
@@ -1070,6 +1071,10 @@ fn stripping_identity_from_a_v5_segment_rejects_everywhere() {
     let error = store
         .load_manifest(&manifest.payload_digest)
         .expect_err("a stripped v5 segment identity must not load");
+    assert!(matches!(
+        error.downcast_ref::<L3RestoreInvalidation>(),
+        Some(L3RestoreInvalidation::Corrupt(_))
+    ));
     assert!(
         error.to_string().contains("per-segment codec identity"),
         "load error should name the missing per-segment identity: {error}"
@@ -1725,6 +1730,16 @@ fn tampered_new_segment_fails_chain_or_digest_verification() {
     drop(held);
     let child_path = store.manifest_path(&child.payload_digest);
     let child_bytes = fs::read(&child_path).expect("read chained manifest");
+    let mut wrong_key = child.clone();
+    wrong_key.payload_digest = parent.payload_digest.clone();
+    let error = store
+        .assemble(&wrong_key)
+        .expect_err("a different chain key must fail");
+    assert!(matches!(
+        error.downcast_ref::<L3RestoreInvalidation>(),
+        Some(L3RestoreInvalidation::Corrupt(_))
+    ));
+    assert!(error.to_string().contains("chains to"), "{error}");
 
     // Bytes that no longer match their ref fail the per-segment digest. A
     // failed verification quarantines the corrupt bytes, so the restore
@@ -1759,6 +1774,10 @@ fn tampered_new_segment_fails_chain_or_digest_verification() {
     let error = store
         .load_manifest(&child.payload_digest)
         .expect_err("a swapped new segment must not load");
+    assert!(matches!(
+        error.downcast_ref::<L3RestoreInvalidation>(),
+        Some(L3RestoreInvalidation::Corrupt(_))
+    ));
     assert!(error.to_string().contains("chains to"), "{error}");
 
     // An inherited ref swapped for another stored segment breaks the key the
@@ -1770,6 +1789,10 @@ fn tampered_new_segment_fails_chain_or_digest_verification() {
     let error = store
         .load_manifest(&child.payload_digest)
         .expect_err("a swapped inherited ref must not load");
+    assert!(matches!(
+        error.downcast_ref::<L3RestoreInvalidation>(),
+        Some(L3RestoreInvalidation::Corrupt(_))
+    ));
     assert!(error.to_string().contains("chains to"), "{error}");
 }
 

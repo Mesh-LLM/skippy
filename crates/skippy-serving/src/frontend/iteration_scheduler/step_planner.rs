@@ -7,11 +7,11 @@ use super::iteration_work::IterationWork;
 use crate::runtime_state::RuntimeState;
 use skippy_protocol::{BatchMixing, BatchPolicyKind, PrefillPrompts};
 use skippy_scheduler::step_plan::{
-    CacheCaptureOffer, CacheCapturePolicy, CacheCaptureShape, CaptureMode, ChunkGrid, ChunkOffer,
-    DecodeRows, EngineFacts, GeneratingRequest, GenerationMode, HoldReason, MinChunk,
-    OnlineStepCost, OutputBoundHint, PartitionParams, PrefixKey, PrefixReuse, SetupAwarePartition,
-    StallCap, StepClass, StepCostModel, StepCostTerms, StepLimits, StepMixing, StepPolicy,
-    StepShape, StepTokens, StepView, Ubatch, WaitingPrompt,
+    CacheCaptureOffer, CacheCapturePolicy, CacheCaptureShape, CacheCaptureUrgency, CaptureMode,
+    ChunkGrid, ChunkOffer, DecodeRows, EngineFacts, GeneratingRequest, GenerationMode, HoldReason,
+    MinChunk, OnlineStepCost, OutputBoundHint, PartitionParams, PlanError, PrefixKey, PrefixReuse,
+    SetupAwarePartition, StallCap, StepClass, StepCostModel, StepCostTerms, StepDecision,
+    StepLimits, StepMixing, StepPolicy, StepShape, StepTokens, StepView, Ubatch, WaitingPrompt,
 };
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::num::{NonZeroU32, NonZeroUsize};
@@ -76,6 +76,13 @@ enum StepPolicyKind {
     CaptureOnly(CacheCapturePolicy),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ShapedCaptureSelection {
+    Admitted(usize),
+    HeldByPolicy { max_urgency: CacheCaptureUrgency },
+    Unplannable,
+}
+
 impl StepPolicyKind {
     fn last_step_stalled_decode(&self) -> bool {
         match self {
@@ -88,6 +95,17 @@ impl StepPolicyKind {
         match self {
             Self::Full(policy) => policy.note_unshaped_capture_step(),
             Self::CaptureOnly(gate) => gate.note_unshaped_capture_step(),
+        }
+    }
+
+    fn plan_capture(
+        &mut self,
+        view: &StepView<'_>,
+        cost: &dyn StepCostModel,
+    ) -> Result<Option<StepDecision>, PlanError> {
+        match self {
+            Self::Full(policy) => policy.plan_capture(view, cost),
+            Self::CaptureOnly(gate) => gate.plan(view, cost),
         }
     }
 }
@@ -314,7 +332,10 @@ impl StepPlannerState {
     pub(super) fn observe_restores(&mut self, runtime: &mut RuntimeState) {
         let mut observed = false;
         for sample in runtime.take_restore_samples() {
-            self.cost.observe_restore(&sample.shape, sample.took);
+            // This rate prices an entire durable restore against prefill.
+            // Only lock-held work enters the scheduler's compute meter.
+            self.cost
+                .observe_restore(&sample.shape, sample.staging + sample.import);
             observed = true;
         }
         if observed {
@@ -357,6 +378,126 @@ impl StepPlannerState {
         self.run_capture_step_with_engine(runtime, queue, limits, EngineFacts::default())
     }
 
+    fn select_shaped_capture_with(
+        &mut self,
+        queued: &QueuedView,
+        engine: EngineFacts,
+        mut plan_capture: impl FnMut(
+            &mut StepPolicyKind,
+            &StepView<'_>,
+            &OnlineStepCost,
+        ) -> Result<Option<StepDecision>, PlanError>,
+    ) -> ShapedCaptureSelection {
+        if let Some(selection) = self.select_batch_capture_with(queued, engine, &mut plan_capture) {
+            return selection;
+        }
+        self.select_single_capture_with(queued, engine, plan_capture)
+    }
+
+    fn admitted_capture_index(&self, decision: &StepDecision) -> Option<usize> {
+        let index = decision
+            .plan
+            .captures()
+            .first()
+            .map(|c| c.capture)
+            .filter(|&index| index < self.capture_offers.len());
+        if index.is_none() {
+            tracing::warn!(
+                offers = self.capture_offers.len(),
+                "capture policy admitted empty or out-of-range capture; ignoring decision"
+            );
+        }
+        index
+    }
+
+    fn held_capture_selection(&self) -> ShapedCaptureSelection {
+        match self.capture_offers.iter().map(|offer| offer.urgency).max() {
+            Some(max_urgency) => ShapedCaptureSelection::HeldByPolicy { max_urgency },
+            None => ShapedCaptureSelection::Unplannable,
+        }
+    }
+
+    fn select_batch_capture_with(
+        &mut self,
+        queued: &QueuedView,
+        engine: EngineFacts,
+        plan_capture: &mut impl FnMut(
+            &mut StepPolicyKind,
+            &StepView<'_>,
+            &OnlineStepCost,
+        ) -> Result<Option<StepDecision>, PlanError>,
+    ) -> Option<ShapedCaptureSelection> {
+        let Some(view) = queued
+            .view(&self.capture_offers)
+            .map(|view| view.with_engine(engine))
+        else {
+            tracing::warn!(
+                offers = self.capture_offers.len(),
+                "capture step view rejected offer batch; scanning single offers"
+            );
+            return None;
+        };
+        match plan_capture(&mut self.policy, &view, &self.cost) {
+            Ok(Some(decision)) if decision.class == StepClass::CacheCapture => {
+                Some(match self.admitted_capture_index(&decision) {
+                    Some(index) => ShapedCaptureSelection::Admitted(index),
+                    None => ShapedCaptureSelection::Unplannable,
+                })
+            }
+            Ok(_) => Some(self.held_capture_selection()),
+            Err(error) => {
+                tracing::warn!(?error, "capture policy plan failed; scanning single offers");
+                None
+            }
+        }
+    }
+
+    /// Defensive fallback against `StepView::new_with_captures` rejection (e.g. order collision or
+    /// invalid delta) or `PlanError`.
+    fn select_single_capture_with(
+        &mut self,
+        queued: &QueuedView,
+        engine: EngineFacts,
+        mut plan_capture: impl FnMut(
+            &mut StepPolicyKind,
+            &StepView<'_>,
+            &OnlineStepCost,
+        ) -> Result<Option<StepDecision>, PlanError>,
+    ) -> ShapedCaptureSelection {
+        let mut indices: Vec<usize> = (0..self.capture_offers.len()).collect();
+        indices.sort_by_key(|&index| {
+            let offer = &self.capture_offers[index];
+            (std::cmp::Reverse(offer.urgency), offer.order, index)
+        });
+        let mut max_held_urgency: Option<CacheCaptureUrgency> = None;
+        for index in indices {
+            let offer = &self.capture_offers[index];
+            let Some(view) = queued
+                .view(std::slice::from_ref(offer))
+                .map(|view| view.with_engine(engine))
+            else {
+                continue;
+            };
+            match plan_capture(&mut self.policy, &view, &self.cost) {
+                Ok(Some(decision)) if decision.class == StepClass::CacheCapture => {
+                    return ShapedCaptureSelection::Admitted(index);
+                }
+                Ok(_) => {
+                    max_held_urgency = Some(
+                        max_held_urgency.map_or(offer.urgency, |prev| prev.max(offer.urgency)),
+                    );
+                }
+                Err(error) => {
+                    tracing::warn!(?error, order = offer.order, "capture policy plan failed");
+                }
+            }
+        }
+        match max_held_urgency {
+            Some(max_urgency) => ShapedCaptureSelection::HeldByPolicy { max_urgency },
+            None => ShapedCaptureSelection::Unplannable,
+        }
+    }
+
     /// Run the pending capture's next step when the policy admits it, carrying
     /// live engine facts (including active off-primary speculative cycling).
     pub(super) fn run_capture_step_with_engine(
@@ -366,6 +507,27 @@ impl StepPlannerState {
         limits: BatchLimits,
         engine: EngineFacts,
     ) -> Option<crate::runtime_state::CaptureStepOutcome> {
+        self.run_capture_step_with_engine_and_planner(
+            runtime,
+            queue,
+            limits,
+            engine,
+            |policy, view, cost| policy.plan_capture(view, cost),
+        )
+    }
+
+    fn run_capture_step_with_engine_and_planner(
+        &mut self,
+        runtime: &mut RuntimeState,
+        queue: &VecDeque<DirectIteration>,
+        limits: BatchLimits,
+        engine: EngineFacts,
+        plan_capture: impl FnMut(
+            &mut StepPolicyKind,
+            &StepView<'_>,
+            &OnlineStepCost,
+        ) -> Result<Option<StepDecision>, PlanError>,
+    ) -> Option<crate::runtime_state::CaptureStepOutcome> {
         self.observe_restores(runtime);
         if runtime.has_unshaped_shutdown_capture() {
             return self.timed_capture_step(|| runtime.run_unshaped_prefix_capture_step());
@@ -373,21 +535,19 @@ impl StepPlannerState {
         runtime.prefix_capture_offers_into(&mut self.capture_offers);
         if !self.capture_offers.is_empty()
             && let Some(queued) = self.queued_view(queue, limits)
-            && let Some(view) = queued
-                .view(&self.capture_offers)
-                .map(|view| view.with_engine(engine))
         {
-            let decision = match &mut self.policy {
-                StepPolicyKind::Full(policy) => policy.plan_capture(&view, &self.cost),
-                StepPolicyKind::CaptureOnly(gate) => gate.plan(&view, &self.cost),
-            };
-            if let Ok(Some(decision)) = decision
-                && decision.class == StepClass::CacheCapture
-                && let Some(selected_idx) = decision.plan.captures().first().map(|c| c.capture)
-                && let Some(order) = self.capture_offers.get(selected_idx).map(|o| o.order)
-            {
-                return self
-                    .timed_capture_step(|| runtime.run_prefix_capture_step_for_order(order));
+            match self.select_shaped_capture_with(&queued, engine, plan_capture) {
+                ShapedCaptureSelection::Admitted(offer_index) => {
+                    return self.timed_capture_step(|| {
+                        runtime.run_prefix_capture_step_for_offer_index(offer_index)
+                    });
+                }
+                ShapedCaptureSelection::HeldByPolicy { max_urgency } => {
+                    if !runtime.has_unshaped_capture_outranking(max_urgency) {
+                        return None;
+                    }
+                }
+                ShapedCaptureSelection::Unplannable => {}
             }
         }
         let has_waiting_prompt = queue
@@ -1016,7 +1176,8 @@ mod tests {
                 bytes: 4 << 20,
                 chain_depth: 1,
             },
-            Duration::from_millis(9),
+            Duration::from_millis(6),
+            Duration::from_millis(3),
         );
         let empty = VecDeque::new();
 
@@ -1550,5 +1711,273 @@ mod tests {
                 Some(crate::runtime_state::CaptureStepOutcome::Finished { copied: 0 })
             );
         }
+    }
+
+    #[test]
+    fn held_shaped_background_blocks_peer_unshaped_probe_but_allows_turn_end_probe() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        for kind in [
+            BatchPolicyKind::ShortestFirst,
+            BatchPolicyKind::ArrivalOrder,
+        ] {
+            let mut planner = StepPlannerState::for_scheduler(kind, Some(512), NonZeroU32::new(1));
+            let mut runtime = RuntimeState::split_dflash_final_stage_for_test();
+
+            let held_shape = PrefixCaptureShape {
+                tokens: NonZeroUsize::new(4096).unwrap(),
+                bytes: NonZeroU64::new(512 << 20).unwrap(),
+                parent_tokens: None,
+            };
+            runtime.push_prefix_capture_for_test(
+                "bg-held",
+                CacheCaptureUrgency::Background,
+                0,
+                Some(held_shape),
+                |_, _| CaptureStep::Break { copied: 512 << 20 },
+            );
+
+            let bg2_steps = Arc::new(AtomicUsize::new(0));
+            let bg2_counter = Arc::clone(&bg2_steps);
+            assert!(runtime.offer_prefix_capture(
+                "bg-peer",
+                CacheCaptureUrgency::Background,
+                move |_, _| {
+                    bg2_counter.fetch_add(1, Ordering::AcqRel);
+                    CaptureStep::Break { copied: 0 }
+                },
+            ));
+
+            let decode_only = VecDeque::from([decode_iter("dec-1", 4096)]);
+            assert_eq!(
+                planner.run_capture_step(&mut runtime, &decode_only, limits(4, 2048)),
+                None
+            );
+            assert_eq!(planner.capture_offers.len(), 1);
+            assert_eq!(
+                planner.capture_offers[0].urgency,
+                CacheCaptureUrgency::Background
+            );
+            assert_eq!(planner.capture_offers[0].order, 0);
+            assert_eq!(bg2_steps.load(Ordering::Acquire), 0);
+
+            let turn_steps = Arc::new(AtomicUsize::new(0));
+            let turn_counter = Arc::clone(&turn_steps);
+            assert!(runtime.offer_prefix_capture(
+                "turn-probe",
+                CacheCaptureUrgency::TurnEnd,
+                move |_, _| {
+                    turn_counter.fetch_add(1, Ordering::AcqRel);
+                    CaptureStep::Break { copied: 0 }
+                },
+            ));
+            assert!(runtime.has_unshaped_capture_outranking(CacheCaptureUrgency::Background));
+            assert_eq!(
+                planner.run_capture_step(&mut runtime, &decode_only, limits(4, 2048)),
+                Some(crate::runtime_state::CaptureStepOutcome::Finished { copied: 0 })
+            );
+            assert_eq!(planner.capture_offers.len(), 1);
+            assert_eq!(
+                planner.capture_offers[0].urgency,
+                CacheCaptureUrgency::Background
+            );
+            assert!(!runtime.has_unshaped_capture_outranking(CacheCaptureUrgency::Background));
+            assert_eq!(turn_steps.load(Ordering::Acquire), 1);
+            assert_eq!(bg2_steps.load(Ordering::Acquire), 0);
+        }
+    }
+
+    #[test]
+    fn duplicate_offer_in_batch_does_not_stall_valid_shutdown_offer() {
+        let valid_shape = PrefixCaptureShape {
+            tokens: NonZeroUsize::new(512).unwrap(),
+            bytes: NonZeroU64::new(1 << 20).unwrap(),
+            parent_tokens: None,
+        };
+
+        for kind in [
+            BatchPolicyKind::ShortestFirst,
+            BatchPolicyKind::ArrivalOrder,
+        ] {
+            let mut planner = StepPlannerState::for_scheduler(kind, Some(512), None);
+            let mut runtime = RuntimeState::new_modelless_for_test(1);
+            runtime.insert_detached_lane_for_test("active");
+
+            runtime.push_prefix_capture_for_test(
+                "dup-a",
+                CacheCaptureUrgency::TurnEnd,
+                7,
+                Some(valid_shape),
+                |_, _| CaptureStep::Break { copied: 1 },
+            );
+            runtime.push_prefix_capture_for_test(
+                "dup-b",
+                CacheCaptureUrgency::TurnEnd,
+                7,
+                Some(valid_shape),
+                |_, _| CaptureStep::Break { copied: 2 },
+            );
+            runtime.push_prefix_capture_for_test(
+                "",
+                CacheCaptureUrgency::Shutdown,
+                8,
+                Some(valid_shape),
+                |_, _| CaptureStep::Break { copied: 1 << 20 },
+            );
+
+            let queue = VecDeque::from([prompt_iter("waiting", 1, 256, 256, 0, true, true)]);
+            let batch_limits = limits(4, 2048);
+            let mut offers = Vec::new();
+            runtime.prefix_capture_offers_into(&mut offers);
+            let queued = planner
+                .queued_view(&queue, batch_limits)
+                .expect("valid queued view");
+            assert!(
+                queued.view(&offers).is_none(),
+                "duplicate capture orders must reject the batch StepView"
+            );
+
+            assert_eq!(
+                planner.run_capture_step(&mut runtime, &queue, batch_limits),
+                Some(crate::runtime_state::CaptureStepOutcome::Finished { copied: 1 << 20 })
+            );
+        }
+    }
+
+    #[test]
+    fn duplicate_order_fallback_runs_the_exact_admitted_offer_not_earlier_held_peer() {
+        let oversized_shape = PrefixCaptureShape {
+            tokens: NonZeroUsize::new(4096).unwrap(),
+            bytes: NonZeroU64::new(512 << 20).unwrap(),
+            parent_tokens: None,
+        };
+        let small_shape = PrefixCaptureShape {
+            tokens: NonZeroUsize::new(64).unwrap(),
+            bytes: NonZeroU64::new(64 << 10).unwrap(),
+            parent_tokens: None,
+        };
+
+        let mut planner = StepPlannerState::for_scheduler(
+            BatchPolicyKind::ShortestFirst,
+            Some(512),
+            NonZeroU32::new(10),
+        );
+        let mut runtime = RuntimeState::new_modelless_for_test(1);
+        runtime.insert_detached_lane_for_test("active");
+
+        runtime.push_prefix_capture_for_test(
+            "dup-held",
+            CacheCaptureUrgency::TurnEnd,
+            7,
+            Some(oversized_shape),
+            |_, _| CaptureStep::Break { copied: 111 },
+        );
+        runtime.push_prefix_capture_for_test(
+            "dup-admitted",
+            CacheCaptureUrgency::TurnEnd,
+            7,
+            Some(small_shape),
+            |_, _| CaptureStep::Break { copied: 222 },
+        );
+
+        let decode_only = VecDeque::from([decode_iter("dec-1", 4096)]);
+        assert_eq!(
+            planner.run_capture_step(&mut runtime, &decode_only, limits(4, 2048)),
+            Some(crate::runtime_state::CaptureStepOutcome::Finished { copied: 222 })
+        );
+    }
+
+    #[test]
+    fn unplannable_shaped_offer_does_not_starve_unshaped_peer_capture() {
+        let valid_shape = PrefixCaptureShape {
+            tokens: NonZeroUsize::new(512).unwrap(),
+            bytes: NonZeroU64::new(1 << 20).unwrap(),
+            parent_tokens: None,
+        };
+
+        for kind in [
+            BatchPolicyKind::ShortestFirst,
+            BatchPolicyKind::ArrivalOrder,
+        ] {
+            let mut planner = StepPlannerState::for_scheduler(kind, Some(512), NonZeroU32::new(1));
+            let mut runtime = RuntimeState::new_modelless_for_test(1);
+            runtime.insert_detached_lane_for_test("active");
+
+            runtime.push_prefix_capture_for_test(
+                "unplannable-shaped",
+                CacheCaptureUrgency::TurnEnd,
+                0,
+                Some(valid_shape),
+                |_, _| CaptureStep::Break { copied: 999 },
+            );
+            assert!(runtime.offer_prefix_capture(
+                "unshaped-peer",
+                CacheCaptureUrgency::TurnEnd,
+                |_, _| CaptureStep::Break { copied: 42 },
+            ));
+
+            let decode_only = VecDeque::from([decode_iter("dec-1", 4096)]);
+            assert_eq!(
+                planner.run_capture_step_with_engine_and_planner(
+                    &mut runtime,
+                    &decode_only,
+                    limits(4, 2048),
+                    EngineFacts::default(),
+                    |_, _, _| Err(PlanError::Empty),
+                ),
+                Some(crate::runtime_state::CaptureStepOutcome::Finished { copied: 42 })
+            );
+        }
+    }
+
+    #[test]
+    fn plan_error_falls_back_to_single_offers_and_reports_unplannable_when_all_fail() {
+        let valid_shape = PrefixCaptureShape {
+            tokens: NonZeroUsize::new(512).unwrap(),
+            bytes: NonZeroU64::new(1 << 20).unwrap(),
+            parent_tokens: None,
+        };
+        let mut planner =
+            StepPlannerState::for_scheduler(BatchPolicyKind::ShortestFirst, Some(512), None);
+        let mut runtime = RuntimeState::new_modelless_for_test(1);
+        runtime.insert_detached_lane_for_test("active");
+        runtime.push_prefix_capture_for_test(
+            "turn-a",
+            CacheCaptureUrgency::TurnEnd,
+            1,
+            Some(valid_shape),
+            |_, _| CaptureStep::Break { copied: 1 },
+        );
+        runtime.push_prefix_capture_for_test(
+            "",
+            CacheCaptureUrgency::Shutdown,
+            2,
+            Some(valid_shape),
+            |_, _| CaptureStep::Break { copied: 2 },
+        );
+        runtime.prefix_capture_offers_into(&mut planner.capture_offers);
+
+        let queue = VecDeque::from([prompt_iter("waiting", 1, 256, 256, 0, true, true)]);
+        let queued = planner
+            .queued_view(&queue, limits(4, 2048))
+            .expect("valid queued view");
+
+        let selection = planner.select_shaped_capture_with(
+            &queued,
+            EngineFacts::default(),
+            |policy, view, cost| {
+                if view.captures().len() > 1 {
+                    return Err(PlanError::Empty);
+                }
+                policy.plan_capture(view, cost)
+            },
+        );
+        assert_eq!(selection, ShapedCaptureSelection::Admitted(1));
+
+        let all_err =
+            planner.select_shaped_capture_with(&queued, EngineFacts::default(), |_, _, _| {
+                Err(PlanError::Empty)
+            });
+        assert_eq!(all_err, ShapedCaptureSelection::Unplannable);
     }
 }

@@ -441,7 +441,7 @@ just skippy-llama-api-planner-probe <model.gguf>      # plan/probe a model
   `llama_model_has_decoder` for all but T5ENCODER), and the label test the
   upstream API suggests fails the fixture: `bge-reranker-v2-m3` ships no
   labels, and its default count of 1 *is* its real score head. Gate the count
-  on the `cls.output.weight` tensor in the inventory, never on family; unknown
+  on the head tensor in the inventory (`ClassifierHead::detect`), never on family; unknown
   architectures keep the conservative default. Pinned by
   `end_to_end.rs::a_causal_decoder_is_not_a_reranker`.
 - **A throwing `std` call inside `noexcept` is `std::terminate` on the worst
@@ -730,6 +730,24 @@ just skippy-llama-api-planner-probe <model.gguf>      # plan/probe a model
   Would have caught: `Mesh-LLM/skippy#517` (silently compiled-out Laya tests under ASan).
   Why not rung 1–3: conditional compilation of optional native backends is a build-matrix property
   that only test-execution reporting can make visible; applies to `skippy_api/tests/`.
+- **Feature-test branches of one function can drift apart.**
+  `tokens_from_native` has a zero-copy body behind `__cpp_lib_start_lifetime_as`
+  and a copying one. Symptom: with GCC 16, whose library defines the macro,
+  `skippy-sys` stopped compiling at `skippy-api-rs/skippy-sys/cpp/bridge.cpp` ("could not convert ...
+  `std::span<const int>`"). Cause: the zero-copy signature took a mutable span
+  while the bridge passes Rust's read-only slice. A library without the macro
+  never compiles that branch, and the tests passed only mutable vectors, so
+  they compiled on both. Rule: every branch of a feature-tested function takes
+  the same arguments, and its tests pass each kind of argument its callers
+  pass. Proof: `TokensFromNative.ReadOnlyInputIsAccepted` does not compile on
+  GCC 16 against the mutable signature.
+- **GCC 16 reports cxx's generated `rust::Vec<T>` constructor as an uninitialised read.**
+  Symptom: `-Werror=maybe-uninitialized` in the generated `lib.rs.cc`, at
+  `cxxbridge1$rust_vec$...$new(this)`. Cause: cxx declares that function's
+  argument as a pointer to const, so GCC assumes it reads the object, but the
+  Rust side initialises it (dtolnay/cxx#1769). Rule: `skippy-api-rs/skippy-sys/build.rs` keeps
+  this one diagnostic a warning and every other one an error; drop the flag
+  when the pinned cxx declares the pointer mutable.
 
 ## Where things stand
 

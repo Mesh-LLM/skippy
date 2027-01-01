@@ -294,6 +294,7 @@ if(SKIPPY_API_BUILD_TESTS)
       tests/workload_profile_test.cpp
       tests/borrow_stress_test.cpp
       tests/inventory_parser_test.cpp
+      tests/classifier_head_test.cpp
       tests/range_collect_fallback_test.cpp
       tests/range_collect_test.cpp
       tests/state_wire_test.cpp

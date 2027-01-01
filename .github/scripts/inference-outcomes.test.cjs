@@ -1,6 +1,6 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { mkdtempSync, mkdirSync, writeFileSync } = require('node:fs');
+const { mkdtempSync, mkdirSync, readFileSync, writeFileSync } = require('node:fs');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
 const { assess, describe, readOutcomes, retry, MAX_ATTEMPTS } = require('./inference-outcomes.cjs');
@@ -76,7 +76,7 @@ test('outcome files are read as data with known values only', () => {
   assert.equal(readOutcomes(join(root, 'missing')).size, 0);
 });
 
-function harness({ jobs, current = {}, runs = [], pulls = [], release = false, fork = null, main = 'f'.repeat(40) }) {
+function harness({ jobs, current = {}, runs = [], pulls = [], release = false, fork = null, event = 'pull_request_target', main = 'f'.repeat(40) }) {
   const jobsOf = id => runs.find(other => other.id === id)?.jobs ?? jobs;
   const calls = [];
   const summary = { addHeading() { return this; }, addRaw() { return this; }, async write() {} };
@@ -85,13 +85,19 @@ function harness({ jobs, current = {}, runs = [], pulls = [], release = false, f
     rest: { actions: {
       listJobsForWorkflowRun: async ({ run_id }) => ({ data: jobsOf(run_id) }),
       getWorkflowRun: async () => ({ data: { status: 'completed', run_attempt: 1, ...current } }),
-      listWorkflowRuns: async () => ({ data: fork ? runs : { workflow_runs: runs } }),
+      listWorkflowRuns: async ({ head_sha, event: filterEvent, branch } = {}) => {
+        const matched = runs.filter(other =>
+          (!head_sha || (other.head_sha ?? run.head_sha) === head_sha) &&
+          (!filterEvent || other.event === filterEvent) &&
+          (!branch || (other.head_branch ?? 'main') === branch));
+        return { data: fork ? matched : { workflow_runs: matched } };
+      },
       reRunWorkflowFailedJobs: async value => calls.push(value),
     }, repos: { listPullRequestsAssociatedWithCommit: async () => ({ data: pulls }) },
     pulls: { get: async ({ pull_number }) => ({ data: pulls.find(pull => pull.number === pull_number) }) },
     git: { getRef: async () => ({ data: { object: { sha: main } } }) } },
   };
-  const run = { id: 10, workflow_id: 7, head_sha: 'f'.repeat(40), event: 'pull_request_target', run_attempt: 1 };
+  const run = { id: 10, workflow_id: 7, head_sha: 'f'.repeat(40), event, run_attempt: 1 };
   if (release) Object.assign(run, { name: 'Release', head_branch: 'main', event: 'schedule' });
   if (fork) {
     Object.assign(run, { name: fork, display_title: fork, path: '.github/workflows/fork-native.yml',
@@ -201,4 +207,24 @@ test('the controller never re-runs a regression', async () => {
   const result = await retry({ ...args, directory: root });
   assert.equal(result.verdict, 'failed');
   assert.equal(calls.length, 0);
+});
+
+test('inference-retry workflow includes main push baseline runs and retry handles push events', async () => {
+  const retryWorkflow = readFileSync(join(__dirname, '../workflows/inference-retry.yml'), 'utf8');
+  assert.match(retryWorkflow, /contains\(fromJSON\('\["pull_request_target","schedule","workflow_dispatch","push"\]'\)/);
+  const { calls, args } = harness({ jobs: outage, event: 'push',
+    runs: [
+      { id: 11, event: 'workflow_dispatch', head_sha: '0'.repeat(40), head_branch: 'main' },
+      { id: 12, event: 'push', head_sha: '0'.repeat(40), head_branch: 'other' },
+    ] });
+  assert.equal((await retry(args)).retried, true);
+  assert.deepEqual(calls, [{ owner: 'o', repo: 'r', run_id: 10 }]);
+  for (const newer of [
+    { id: 11, event: 'push', head_sha: 'f'.repeat(40), head_branch: 'main' },
+    { id: 11, event: 'push', head_sha: '0'.repeat(40), head_branch: 'main' },
+  ]) {
+    const supersededPush = harness({ jobs: outage, event: 'push', runs: [newer] });
+    await retry(supersededPush.args);
+    assert.deepEqual(supersededPush.calls, []);
+  }
 });

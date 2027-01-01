@@ -23,6 +23,32 @@ use crate::kv_integration::config::{kv_page_geometry, kv_range_descriptor};
 const CAPTURE_STEP_BYTES: usize = 8 * 1024 * 1024;
 pub(super) const MAX_CAPTURE_BYTES: u64 = 1024 * 1024 * 1024;
 
+fn full_state_export_bytes_valid(
+    copied: u64,
+    reserved_bytes: u64,
+    offered_bytes: NonZeroU64,
+) -> bool {
+    copied > 0
+        && copied <= reserved_bytes
+        && copied <= offered_bytes.get()
+        && copied <= MAX_CAPTURE_BYTES
+}
+
+struct FullStateReserve<'a> {
+    sender: &'a DurableSpillSender,
+    offered_bytes: NonZeroU64,
+    reserved_bytes: &'a mut Option<u64>,
+}
+
+impl FullStateReserve<'_> {
+    fn reserve(self, bytes: u64) -> Option<DurableSpillReservation> {
+        (bytes > 0 && bytes <= self.offered_bytes.get() && bytes <= MAX_CAPTURE_BYTES)
+            .then(|| self.sender.try_reserve(bytes))
+            .flatten()
+            .inspect(|_| *self.reserved_bytes = Some(bytes))
+    }
+}
+
 pub(super) struct NativePrefixCapture {
     entry: RadixResidentEntry,
     full_desc: Option<RuntimeKvPageDesc>,
@@ -476,6 +502,27 @@ impl KvStageIntegration {
         token_ids: &[i32],
         pending: PendingFullStateCapture,
     ) -> Result<Option<(FinishedCapture, u64)>> {
+        self.export_resident_full_state_with(
+            namespace,
+            token_ids,
+            pending,
+            |seq_id, tokens, reserve| {
+                runtime.export_resident_full_state(seq_id, tokens, |bytes| reserve.reserve(bytes))
+            },
+        )
+    }
+
+    fn export_resident_full_state_with(
+        &self,
+        namespace: &str,
+        token_ids: &[i32],
+        pending: PendingFullStateCapture,
+        export: impl FnOnce(
+            i32,
+            &[i32],
+            FullStateReserve<'_>,
+        ) -> Result<Option<(Vec<u8>, DurableSpillReservation)>>,
+    ) -> Result<Option<(FinishedCapture, u64)>> {
         let PendingFullStateCapture {
             entry,
             claim,
@@ -484,19 +531,31 @@ impl KvStageIntegration {
         let Some(sender) = self.durable_spill_sender() else {
             return Ok(None);
         };
+        let mut reserved_bytes: Option<u64> = None;
+        let reserve = FullStateReserve {
+            sender: &sender,
+            offered_bytes,
+            reserved_bytes: &mut reserved_bytes,
+        };
         // A page leaves out cell tiers beside the attention cells, so whole state is
         // the one complete export: a lane that borrows the prefix reads it.
-        let Some((state, reservation)) =
-            runtime.export_resident_full_state(entry.seq_id, token_ids, |bytes| {
-                (bytes <= offered_bytes.get())
-                    .then(|| sender.try_reserve(bytes))
-                    .flatten()
-            })?
-        else {
+        let Some((state, reservation)) = export(entry.seq_id, token_ids, reserve)? else {
             return Ok(None);
         };
         let payload = ExactStatePayload::full_state(state);
         let copied = payload.byte_len();
+        let reserved = reserved_bytes.unwrap_or(0);
+        if !full_state_export_bytes_valid(copied, reserved, offered_bytes) {
+            tracing::warn!(
+                page_id = %entry.page_id,
+                copied,
+                reserved_bytes = reserved,
+                offered_bytes = offered_bytes.get(),
+                max_capture_bytes = MAX_CAPTURE_BYTES,
+                "resident full-state export violated capture byte bounds; discarding"
+            );
+            return Ok(None);
+        }
         Ok(Some((
             FinishedCapture {
                 pending: PendingDurableSpill {
@@ -1166,6 +1225,208 @@ mod tests {
         assert!(matches!(
             make_delta(32).resolve_location(&tier, exact, 32),
             Ancestor::None
+        ));
+    }
+
+    #[test]
+    fn export_resident_full_state_rejects_out_of_bounds_payload_and_releases_credits() {
+        use skippy_cache::{L3CacheManager, StoreLimits};
+        use skippy_protocol::{
+            CachePersistencePolicy, StageKvCacheCodec, StageKvCacheConfig, StageKvCacheMode,
+        };
+        use skippy_runtime::{MemoryCacheCapabilities, ModelStateKind};
+
+        let root = tempfile::tempdir().unwrap();
+        let config = crate::StageConfig {
+            run_id: "full-state-bounds-test".to_owned(),
+            topology_id: "full-state-bounds-test".to_owned(),
+            model_id: "full-state-bounds-test".to_owned(),
+            source_model_sha256: Some("cd".repeat(32)),
+            kv_cache: Some(StageKvCacheConfig {
+                exact_max_bytes: None,
+                mode: StageKvCacheMode::LookupRecord,
+                max_entries: 64,
+                max_bytes: 0,
+                l2_max_bytes: 0,
+                l1_checkpoint_max_bytes: None,
+                codec: StageKvCacheCodec::Native,
+                min_tokens: 1,
+                shared_prefix_stride_tokens: 1,
+                shared_prefix_record_limit: 1,
+                prefill_admission: Default::default(),
+                retention: Default::default(),
+                persistence: Some(CachePersistencePolicy::default()),
+            }),
+            ..crate::StageConfig::default()
+        };
+        let manager =
+            L3CacheManager::acquire(root.path().join("cache"), StoreLimits::new(16 << 20, 0))
+                .unwrap();
+        let kv = KvStageIntegration::from_loaded_model_with_l3_manager(
+            &config,
+            Some(ModelStateKind::Dense),
+            Some(MemoryCacheCapabilities {
+                resident: true,
+                resident_attention: true,
+                resident_checkpoint: false,
+                kv_recurrent: false,
+                full_state: true,
+            }),
+            Some(manager),
+            None,
+        )
+        .unwrap()
+        .expect("kv integration");
+
+        let sender = kv.durable_spill_sender().expect("durable spill sender");
+        let offered_bytes = NonZeroU64::new(4096).unwrap();
+        let fill = sender
+            .try_reserve(EXACT_STATE_RECORD_QUEUE_BYTES - offered_bytes.get())
+            .expect("leave exact offered_bytes headroom");
+
+        let namespace = "model";
+        let tokens = [1, 2, 3, 4];
+        let make_pending = |claim, bytes| PendingFullStateCapture {
+            entry: RadixResidentEntry {
+                page_id: "full-state-page".to_owned(),
+                seq_id: 7,
+                token_count: tokens.len() as u64,
+                recompute_cost: tokens.len() as u64,
+                retention_priority: 0,
+            },
+            claim,
+            offered_bytes: bytes,
+        };
+
+        for (label, reserve_len, payload_len) in [
+            ("zero-byte", 2048u64, 0usize),
+            ("exceeds-reservation", 2048u64, 2049usize),
+            ("exceeds-offered", 4096u64, 4097usize),
+        ] {
+            let claim = NativeOffloadClaim::acquire(&kv.inflight_records, namespace, &tokens)
+                .expect("acquire claim");
+            assert!(
+                NativeOffloadClaim::acquire(&kv.inflight_records, namespace, &tokens).is_none(),
+                "{label}: duplicate claim must fail while held"
+            );
+            let outcome = kv
+                .export_resident_full_state_with(
+                    namespace,
+                    &tokens,
+                    make_pending(claim, offered_bytes),
+                    |_, _, reserve| {
+                        let reservation = reserve
+                            .reserve(reserve_len)
+                            .expect("reservation within offered_bytes");
+                        Ok(Some((vec![0xAB; payload_len], reservation)))
+                    },
+                )
+                .unwrap();
+            assert!(
+                outcome.is_none(),
+                "{label} full-state export must be rejected"
+            );
+            assert!(
+                sender.try_reserve(offered_bytes.get()).is_some(),
+                "{label}: DurableSpillReservation must be released on Ok(None)"
+            );
+            assert!(
+                NativeOffloadClaim::acquire(&kv.inflight_records, namespace, &tokens).is_some(),
+                "{label}: NativeOffloadClaim must be dropped on Ok(None)"
+            );
+        }
+
+        let claim = NativeOffloadClaim::acquire(&kv.inflight_records, namespace, &tokens)
+            .expect("acquire valid claim");
+        let (finished, copied) = kv
+            .export_resident_full_state_with(
+                namespace,
+                &tokens,
+                make_pending(claim, offered_bytes),
+                |_, _, reserve| {
+                    let reservation = reserve
+                        .reserve(2048)
+                        .expect("reservation within offered_bytes");
+                    Ok(Some((vec![0xCD; 2048], reservation)))
+                },
+            )
+            .unwrap()
+            .expect("in-bounds full-state export must succeed");
+        assert_eq!(copied, 2048);
+        assert!(
+            sender.try_reserve(offered_bytes.get()).is_none(),
+            "reservation must remain held by FinishedCapture"
+        );
+        assert!(
+            NativeOffloadClaim::acquire(&kv.inflight_records, namespace, &tokens).is_none(),
+            "claim must remain held by FinishedCapture"
+        );
+        drop(finished);
+        assert!(sender.try_reserve(offered_bytes.get()).is_some());
+        assert!(NativeOffloadClaim::acquire(&kv.inflight_records, namespace, &tokens).is_some());
+
+        for (label, rejected_bytes) in [
+            ("zero-reservation", 0),
+            ("above-offered", offered_bytes.get() + 1),
+        ] {
+            let claim = NativeOffloadClaim::acquire(&kv.inflight_records, namespace, &tokens)
+                .expect("acquire claim");
+            let outcome = kv
+                .export_resident_full_state_with(
+                    namespace,
+                    &tokens,
+                    make_pending(claim, offered_bytes),
+                    |_, _, reserve| {
+                        assert!(
+                            reserve.reserve(rejected_bytes).is_none(),
+                            "{label}: reservation must be rejected"
+                        );
+                        Ok(None)
+                    },
+                )
+                .unwrap();
+            assert!(outcome.is_none());
+            assert!(
+                NativeOffloadClaim::acquire(&kv.inflight_records, namespace, &tokens).is_some()
+            );
+        }
+
+        drop(fill);
+        let above_cap = NonZeroU64::new(MAX_CAPTURE_BYTES + 1).unwrap();
+        let cap_claim = NativeOffloadClaim::acquire(&kv.inflight_records, namespace, &tokens)
+            .expect("acquire cap claim");
+        let cap_outcome = kv
+            .export_resident_full_state_with(
+                namespace,
+                &tokens,
+                make_pending(cap_claim, above_cap),
+                |_, _, reserve| {
+                    assert!(
+                        reserve.reserve(MAX_CAPTURE_BYTES + 1).is_none(),
+                        "reservation above MAX_CAPTURE_BYTES must be rejected"
+                    );
+                    Ok(None)
+                },
+            )
+            .unwrap();
+        assert!(cap_outcome.is_none());
+        assert!(NativeOffloadClaim::acquire(&kv.inflight_records, namespace, &tokens).is_some());
+
+        assert!(!full_state_export_bytes_valid(
+            4097,
+            8192,
+            NonZeroU64::new(4096).unwrap()
+        ));
+        let at_cap = NonZeroU64::new(MAX_CAPTURE_BYTES).unwrap();
+        assert!(full_state_export_bytes_valid(
+            MAX_CAPTURE_BYTES,
+            MAX_CAPTURE_BYTES,
+            at_cap
+        ));
+        assert!(!full_state_export_bytes_valid(
+            MAX_CAPTURE_BYTES + 1,
+            MAX_CAPTURE_BYTES + 1,
+            above_cap
         ));
     }
 }

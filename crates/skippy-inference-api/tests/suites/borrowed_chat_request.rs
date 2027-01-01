@@ -89,6 +89,30 @@ fn borrowed_projection_preserves_options_extensions_and_duplicate_keys() {
 }
 
 #[test]
+fn schema_order_reaches_the_backend_and_not_the_wire_projection() {
+    let backend_request = |properties: &str| -> GenerationRequest {
+        serde_json::from_str::<ChatCompletionRequest>(&format!(
+            r#"{{"model":"m","messages":[],"response_format":{{"type":"json_schema","json_schema":{{"name":"r","schema":{{"type":"object","properties":{properties}}}}}}}}}"#
+        ))
+        .unwrap()
+        .into()
+    };
+    let steps_first = backend_request(r#"{"steps":{},"answer":{}}"#);
+    let answer_first = backend_request(r#"{"answer":{},"steps":{}}"#);
+    let schema = |request: &GenerationRequest| {
+        let format = request.response_format.as_ref().unwrap();
+        format.schema_json().unwrap().to_string()
+    };
+    assert_eq!(
+        schema(&steps_first),
+        r#"{"type":"object","properties":{"steps":{},"answer":{}}}"#
+    );
+    assert_ne!(schema(&steps_first), schema(&answer_first));
+    let wire = |request| serde_json::to_vec(&ChatCompletionRequestRef(request)).unwrap();
+    assert_eq!(wire(&steps_first), wire(&answer_first));
+}
+
+#[test]
 fn serializing_multimodal_payloads_borrows_without_heap_allocations() {
     let payload = "A".repeat(1024 * 1024);
     let wire: ChatCompletionRequest = serde_json::from_value(json!({

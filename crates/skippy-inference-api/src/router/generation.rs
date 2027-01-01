@@ -45,7 +45,16 @@ pub(super) async fn chat_completions(
             )
             .await
         } else {
-            single_choice_stream(&state, &context, class, trusted_agent_session, request).await
+            let delta_usage = crate::lifecycle::stream_delta_usage_from_headers(&headers);
+            single_choice_stream(
+                &state,
+                &context,
+                class,
+                trusted_agent_session,
+                delta_usage,
+                request,
+            )
+            .await
         }
     } else if choices > 1 {
         fan_out_chat(
@@ -113,11 +122,13 @@ async fn single_choice_stream(
     context: &InferenceLifecycleContext,
     class: crate::InferenceRequestClass,
     trusted_agent_session: bool,
+    delta_usage: bool,
     request: GenerationRequest,
 ) -> Result<Response, InferenceError> {
     let identity = Arc::new(StreamIdentity::new(&request));
     let model = request.model.clone();
-    let backend_context = request_context(context, class, trusted_agent_session, true);
+    let backend_context = request_context(context, class, trusted_agent_session, true)
+        .with_stream_delta_usage(delta_usage);
     let cancellation = backend_context.cancellation_token();
     let stream = call_backend_with_context(
         state.config.lifecycle_observer.clone(),
@@ -161,14 +172,19 @@ async fn single_choice_stream(
                     Ok(chunk) => {
                         let mut chunk = ChatCompletionChunk::from(chunk);
                         identity.stamp(&mut chunk);
-                        if let Some(usage) = chunk.usage.as_mut() {
+                        let delta_usage =
+                            delta_usage && chunk.usage.is_some() && !chunk.choices.is_empty();
+                        // A count on a content chunk covers part of the answer:
+                        // it is not the usage of the response, and it does not
+                        // know the cached prompt tokens.
+                        if !delta_usage && let Some(usage) = chunk.usage.as_mut() {
                             usage_lifecycle.capture_usage(usage);
                             *usage = usage.clone().with_chat_details();
                         }
-                        if !identity.include_usage && chunk.usage.is_some() {
+                        if !identity.include_usage && !delta_usage && chunk.usage.is_some() {
                             None
                         } else {
-                            chunk.emit_usage = identity.include_usage;
+                            chunk.emit_usage = identity.include_usage || delta_usage;
                             Some(json_chunk_event(&chunk, identity.obfuscate))
                         }
                     }

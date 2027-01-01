@@ -142,14 +142,14 @@ pub(super) fn binary_message_kv_attrs(
 pub(in crate::binary_transport) fn maybe_prefix_cache_control(
     config: &StageConfig,
     runtime: &mut crate::frontend::iteration_scheduler::GlobalRuntimeMutation<'_>,
-    prepared: Option<&PreparedPrefixControl>,
+    prepared: Option<PreparedPrefixControl>,
     telemetry: &Telemetry,
     session_id: &str,
     message: &StageWireMessage,
     token_ids: &[i32],
 ) -> BinaryPrefixCacheControlResult {
     let mut result = BinaryPrefixCacheControlResult::default();
-    let Some(prepared) = prepared else {
+    let Some(mut prepared) = prepared else {
         return result;
     };
     let kv = &prepared.kv;
@@ -218,7 +218,7 @@ pub(in crate::binary_transport) fn maybe_prefix_cache_control(
         | WireMessageKind::TryRestorePrefillDecode => {
             let restore = prepared
                 .exact
-                .as_ref()
+                .as_mut()
                 .context("missing prepared binary exact-state lookup")
                 .and_then(|exact| restore_binary_prefix(kv, runtime, session_id, exact, token_ids));
             match restore {
@@ -291,7 +291,7 @@ fn restore_binary_prefix(
     kv: &KvStageIntegration,
     runtime: &mut crate::frontend::iteration_scheduler::GlobalRuntimeMutation<'_>,
     session_id: &str,
-    prepared: &crate::kv_integration::PreparedExactStateRestore,
+    prepared: &mut crate::kv_integration::PreparedExactStateRestore,
     token_ids: &[i32],
 ) -> Result<Option<BinaryRestoredPrefix>> {
     match kv.restore_prepared_exact_state(runtime, session_id, prepared, None)? {
@@ -335,7 +335,7 @@ pub(in crate::binary_transport) fn maybe_lookup_binary_prefill(
     token_ids: &[i32],
 ) -> BinaryKvLookupResult {
     let mut result = BinaryKvLookupResult::default();
-    let Some(prepared) = prepared else {
+    let Some(mut prepared) = prepared else {
         return result;
     };
     let kv = &prepared.kv;
@@ -383,7 +383,7 @@ pub(in crate::binary_transport) fn maybe_lookup_binary_prefill(
             return result;
         };
         let prefix_restore =
-            restore_binary_prefix(kv, runtime, session_id, &prepared.exact, token_ids);
+            restore_binary_prefix(kv, runtime, session_id, &mut prepared.exact, token_ids);
         match prefix_restore {
             Ok(Some(restored)) if restored.token_count >= token_ids.len() => {
                 result.restored_tokens = restored.token_count;
@@ -473,7 +473,8 @@ pub(in crate::binary_transport) fn maybe_lookup_binary_prefill(
             }
         }
     }
-    let prefix_restore = restore_binary_prefix(kv, runtime, session_id, &prepared.exact, token_ids);
+    let prefix_restore =
+        restore_binary_prefix(kv, runtime, session_id, &mut prepared.exact, token_ids);
     match prefix_restore {
         Ok(Some(restored)) => {
             result.restored_tokens = restored.token_count;
