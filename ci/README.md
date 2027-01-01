@@ -369,8 +369,9 @@ Scheduled, manual and reusable full/candidate validation bypass path selection.
 Tagged releases retain their explicit triggers; llama upgrades run each evening
 and on manual dispatch. The
 `CI images` workflow retains its native paths for its workflow,
-`ci/Dockerfile*`, `ci/targets.json`, `scripts/ci-preserve-cuda-license.sh`,
-`rust-toolchain.toml` and `ci/images.just`.
+`ci/Dockerfile*`, `ci/ort-static-build/**`, `ci/targets.json`,
+`scripts/ci-preserve-cuda-license.sh`, `rust-toolchain.toml` and
+`ci/images.just`.
 Protected inference and aggregate workflow changes take effect after they
 reach `main`.
 Nightly, reusable candidate validation and tagged releases use the full profile.
@@ -674,6 +675,11 @@ on native x86_64 and ARM64 Ubuntu runners.
 Use `skippy-ci-runtime:ubuntu2204-arm64`, `skippy-ci-cuda12:ubuntu2204-arm64`,
 and `skippy-ci-cuda13:ubuntu2204-arm64` for
 Linux ARM64. The `ubuntu2204` tags serve Linux x86_64. ROCm builds for Linux x86_64.
+Images that build `skippy-cli` (`runtime` on both architectures and `cuda13` on
+ARM64) also prebuild static ONNX Runtime `v1.24.2` at
+`/opt/onnxruntime/lib/libonnxruntime.a` with stock Ubuntu 22.04 GCC 11 so
+`ort-sys` links cleanly via `ORT_LIB_LOCATION` without pyke.io's `GLIBC_2.38`
+`__isoc23_strto*` symbols.
 The ROCm image installs the Ubuntu libraries used by HSA and verifies the
 HIP loader dependency chain during the image build.
 Before pruning documentation, CUDA images retain the supplied toolkit's EULA

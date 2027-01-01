@@ -679,11 +679,15 @@ ci-gpu-image-smoke backend arch="amd64":
         runtime)
           test ! -e /usr/local/cuda
           test ! -e /opt/rocm
+          test -s /opt/onnxruntime/lib/libonnxruntime.a
           ;;
         cuda13)
           test -s /usr/local/cuda/EULA.txt
           /usr/local/cuda-13.1/bin/nvcc --version | grep -F "release 13.1,"
           test -e /usr/local/cuda-13.1/lib64/libcudart.so
+          if [ "{{ arch }}" = arm64 ]; then
+            test -s /opt/onnxruntime/lib/libonnxruntime.a
+          fi
           ;;
         cuda12)
           test -s /usr/local/cuda/EULA.txt

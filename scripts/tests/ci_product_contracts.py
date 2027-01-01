@@ -3,6 +3,7 @@
 import importlib.util
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -326,6 +327,50 @@ class RocmLicenseContract(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("configured ROCm license file does not exist", result.stderr)
         self.assertFalse(self.stage.exists())
+
+
+class PrebuiltOnnxRuntimeContract(unittest.TestCase):
+    EXPECTED_COMMITS = {
+        ("2.0.0-rc.12", "api-24"): "058787ceead760166e3c50a0a4cba8a833a6f53f",
+    }
+
+    def test_dockerfile_onnxruntime_commit_matches_ort_sys_lock(self):
+        root = SCRIPTS.parent
+        lock = (root / "Cargo.lock").read_text(encoding="utf-8")
+        lock_match = re.search(
+            r'name = "ort-sys"\nversion = "([^"]+)"', lock
+        )
+        self.assertIsNotNone(lock_match, "ort-sys entry missing from Cargo.lock")
+        ort_sys_version = lock_match.group(1)
+
+        cargo_toml = (root / "crates/skippy-onnx/Cargo.toml").read_text(encoding="utf-8")
+        api_match = re.search(r'\bort\s*=\s*\{[^\n]*"(api-\d+)"', cargo_toml)
+        self.assertIsNotNone(api_match, "ort api-* feature missing from crates/skippy-onnx/Cargo.toml")
+        api_feature = api_match.group(1)
+
+        dockerfile = (root / "ci/Dockerfile.gpu").read_text(encoding="utf-8")
+        commit_match = re.search(r'\bort_commit=([0-9a-f]{40})\b', dockerfile)
+        self.assertIsNotNone(commit_match, "ort_commit missing from ci/Dockerfile.gpu")
+        ort_commit = commit_match.group(1)
+
+        key = (ort_sys_version, api_feature)
+        self.assertIn(
+            key,
+            self.EXPECTED_COMMITS,
+            f"ort-sys {ort_sys_version} ({api_feature}) changed; update ort_commit/ort_sha in "
+            "ci/Dockerfile.gpu and PrebuiltOnnxRuntimeContract.EXPECTED_COMMITS together",
+        )
+        self.assertEqual(
+            ort_commit,
+            self.EXPECTED_COMMITS[key],
+            f"ci/Dockerfile.gpu ort_commit {ort_commit} does not match ort-sys {ort_sys_version} ({api_feature})",
+        )
+        api_version = api_feature.removeprefix("api-")
+        self.assertIn(
+            f"GetApi({api_version})",
+            dockerfile,
+            f"ci/Dockerfile.gpu image_probe must verify GetApi({api_version}) to match {api_feature}",
+        )
 
 
 if __name__ == "__main__":
