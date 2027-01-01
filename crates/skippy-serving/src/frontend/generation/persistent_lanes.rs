@@ -18,6 +18,7 @@ use skippy_protocol::StageConfig;
 use skippy_protocol::binary::StageReplyStats;
 use skippy_protocol::binary::recv_ready;
 use std::collections::BTreeMap;
+use std::fmt;
 use std::net::TcpStream;
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -28,19 +29,148 @@ use std::time::Duration;
 #[cfg(test)]
 mod reconnect_tests;
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+pub(crate) struct LaneSlot(usize);
+
+impl LaneSlot {
+    #[must_use]
+    pub(in crate::frontend) const fn new(index: usize) -> Self {
+        Self(index)
+    }
+
+    #[must_use]
+    pub(crate) const fn index(self) -> usize {
+        self.0
+    }
+
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) const fn for_test(index: usize) -> Self {
+        Self(index)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+pub(in crate::frontend) struct LaneSerial(u64);
+
+impl LaneSerial {
+    #[must_use]
+    pub(in crate::frontend) const fn new(raw: u64) -> Self {
+        Self(raw)
+    }
+
+    #[must_use]
+    pub(in crate::frontend) const fn get(self) -> u64 {
+        self.0
+    }
+}
+
+impl fmt::Display for LaneSerial {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(in crate::frontend) struct LaneReturnScope<'lane> {
+    slot: Option<LaneSlot>,
+    _lane: std::marker::PhantomData<&'lane LaneSlotLease>,
+}
+
+impl<'lane> LaneReturnScope<'lane> {
+    #[must_use]
+    pub(in crate::frontend) const fn slot(self) -> Option<LaneSlot> {
+        self.slot
+    }
+}
+
+enum LaneSlotLease {
+    Pooled {
+        slot: LaneSlot,
+        free_slots: Arc<Mutex<Vec<LaneSlot>>>,
+    },
+    Overflow,
+}
+
+impl LaneSlotLease {
+    #[must_use]
+    const fn slot(&self) -> Option<LaneSlot> {
+        match self {
+            Self::Pooled { slot, .. } => Some(*slot),
+            Self::Overflow => None,
+        }
+    }
+
+    #[must_use]
+    const fn is_pooled(&self) -> bool {
+        matches!(self, Self::Pooled { .. })
+    }
+}
+
+impl Drop for LaneSlotLease {
+    fn drop(&mut self) {
+        if let Self::Pooled { slot, free_slots } = self
+            && let Ok(mut free) = free_slots.lock()
+        {
+            free.push(*slot);
+        }
+    }
+}
+
 pub(in crate::frontend) struct PersistentStageLanePool {
     pub(in crate::frontend) config: StageConfig,
     pub(in crate::frontend) timeout_secs: u64,
     pub(in crate::frontend) telemetry: Telemetry,
     pub(in crate::frontend) lanes: Mutex<Vec<PersistentStageLane>>,
+    free_slots: Arc<Mutex<Vec<LaneSlot>>>,
     pub(in crate::frontend) prefill_transport: Mutex<PrefillTransportEstimate>,
     pub(in crate::frontend) next_lane_id: AtomicU64,
     pub(in crate::frontend) capacity: usize,
 }
 
 pub(in crate::frontend) struct PersistentStageLane {
-    pub(in crate::frontend) id: u64,
     pub(in crate::frontend) stream: TcpStream,
+    serial: LaneSerial,
+    slot_lease: LaneSlotLease,
+}
+
+impl PersistentStageLane {
+    #[must_use]
+    pub(in crate::frontend) const fn serial(&self) -> LaneSerial {
+        self.serial
+    }
+
+    #[cfg(test)]
+    #[must_use]
+    pub(in crate::frontend) const fn slot(&self) -> Option<LaneSlot> {
+        self.slot_lease.slot()
+    }
+
+    #[must_use]
+    pub(in crate::frontend) const fn is_pooled(&self) -> bool {
+        self.slot_lease.is_pooled()
+    }
+
+    #[must_use]
+    pub(in crate::frontend) fn split_mut(&mut self) -> (LaneReturnScope<'_>, &mut TcpStream) {
+        (
+            LaneReturnScope {
+                slot: self.slot_lease.slot(),
+                _lane: std::marker::PhantomData,
+            },
+            &mut self.stream,
+        )
+    }
+
+    fn into_retired_parts(self) -> (LaneSerial, LaneSlotLease) {
+        let Self {
+            stream,
+            serial,
+            slot_lease,
+        } = self;
+        drop(stream);
+        (serial, slot_lease)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -66,6 +196,27 @@ pub(in crate::frontend) const LANE_STEADY_CONNECT_TIMEOUT: Duration = Duration::
 impl PersistentStageLanePool {
     const PREFILL_TRANSPORT_EWMA_ALPHA: f64 = 0.25;
 
+    #[cfg(test)]
+    #[must_use]
+    pub(in crate::frontend) fn empty_for_test(
+        config: StageConfig,
+        capacity: usize,
+        timeout_secs: u64,
+        telemetry: Telemetry,
+    ) -> Self {
+        let free_slots = (0..capacity).rev().map(LaneSlot::new).collect();
+        Self {
+            config,
+            timeout_secs,
+            telemetry,
+            lanes: Mutex::new(Vec::new()),
+            free_slots: Arc::new(Mutex::new(free_slots)),
+            prefill_transport: Mutex::new(PrefillTransportEstimate::default()),
+            next_lane_id: AtomicU64::new(0),
+            capacity,
+        }
+    }
+
     pub(in crate::frontend) fn new(
         config: &StageConfig,
         capacity: usize,
@@ -75,18 +226,22 @@ impl PersistentStageLanePool {
         if config.downstream.is_none() {
             return Ok(None);
         }
+        let free_slots = (0..capacity).rev().map(LaneSlot::new).collect();
         let pool = Arc::new(Self {
             config: config.clone(),
             timeout_secs,
             telemetry,
             lanes: Mutex::new(Vec::with_capacity(capacity)),
+            free_slots: Arc::new(Mutex::new(free_slots)),
             prefill_transport: Mutex::new(PrefillTransportEstimate::default()),
             next_lane_id: AtomicU64::new(0),
             capacity,
         });
         let timer = PhaseTimer::start();
         for _ in 0..capacity {
-            let lane = pool.connect_lane(
+            let slot_lease = pool.acquire_slot_lease()?;
+            let lane = pool.connect_lane_with_lease(
+                slot_lease,
                 Duration::from_secs(pool.timeout_secs),
                 LANE_READY_READ_TIMEOUT,
             )?;
@@ -133,18 +288,35 @@ impl PersistentStageLanePool {
         ids: &InferenceGenerationIds,
     ) -> InferenceResult<PersistentStageLane> {
         let timer = PhaseTimer::start();
-        let lane = {
+        let pooled = {
             let mut lanes = self
                 .lanes
                 .lock()
                 .map_err(|_| InferenceError::backend("persistent lane pool lock poisoned"))?;
             lanes.pop()
         };
-        let live_pooled = lane.filter(|lane| lane_stream_is_live(&lane.stream));
+        let (live_pooled, reuse_lease) = match pooled {
+            Some(lane) if lane_stream_is_live(&lane.stream) => (Some(lane), None),
+            Some(PersistentStageLane {
+                stream, slot_lease, ..
+            }) => {
+                drop(stream);
+                (None, Some(slot_lease))
+            }
+            None => (None, None),
+        };
         let lane = match live_pooled {
             Some(lane) => lane,
-            None => self
-                .connect_lane(LANE_STEADY_CONNECT_TIMEOUT, LANE_STEADY_CONNECT_TIMEOUT)
+            None => {
+                let slot_lease = match reuse_lease {
+                    Some(lease) => lease,
+                    None => self.acquire_slot_lease().map_err(openai_backend_error)?,
+                };
+                self.connect_lane_with_lease(
+                    slot_lease,
+                    LANE_STEADY_CONNECT_TIMEOUT,
+                    LANE_STEADY_CONNECT_TIMEOUT,
+                )
                 .map_err(|error| {
                     // Causal connect event for the embedded A→B route:
                     // acquisition failed for THIS request (identity from
@@ -159,7 +331,8 @@ impl PersistentStageLanePool {
                         ),
                     );
                     openai_backend_error(error)
-                })?,
+                })?
+            }
         };
         let mut attrs = BTreeMap::from([
             (
@@ -168,7 +341,7 @@ impl PersistentStageLanePool {
             ),
             (
                 "llama_stage.openai_downstream_lane_id".to_string(),
-                json!(lane.id),
+                json!(lane.serial().get()),
             ),
             (
                 "llama_stage.openai_downstream_pool_capacity".to_string(),
@@ -298,6 +471,9 @@ impl PersistentStageLanePool {
     }
 
     pub(in crate::frontend) fn return_lane(&self, lane: PersistentStageLane) {
+        if !lane.slot_lease.is_pooled() {
+            return;
+        }
         match self.lanes.lock() {
             Ok(mut lanes) => lanes.push(lane),
             Err(_) => {
@@ -317,34 +493,58 @@ impl PersistentStageLanePool {
     /// handshake runs to its timeouts (seconds, more on Windows where each
     /// connect strategy to a closed port times out), and a failed request
     /// should report its error without waiting for that.
-    pub(in crate::frontend) fn replace_lane_in_background(self: &Arc<Self>, retired_lane_id: u64) {
+    pub(in crate::frontend) fn replace_lane_in_background(
+        self: &Arc<Self>,
+        lane: PersistentStageLane,
+    ) {
+        let (retired_serial, slot_lease) = lane.into_retired_parts();
+        if !slot_lease.is_pooled() {
+            return;
+        }
         let pool = Arc::clone(self);
         let spawned = std::thread::Builder::new()
             .name("skippy-lane-replace".to_string())
-            .spawn(move || pool.replace_lane(retired_lane_id));
+            .spawn(move || pool.replace_lane_with_lease(retired_serial, slot_lease));
         if spawned.is_err() {
-            self.replace_lane(retired_lane_id);
+            self.replace_retired_lane(retired_serial);
         }
     }
 
-    pub(in crate::frontend) fn replace_lane(&self, retired_lane_id: u64) {
+    pub(in crate::frontend) fn replace_lane(&self, lane: PersistentStageLane) {
+        let (retired_serial, slot_lease) = lane.into_retired_parts();
+        if slot_lease.is_pooled() {
+            self.replace_lane_with_lease(retired_serial, slot_lease);
+        }
+    }
+
+    pub(in crate::frontend) fn replace_retired_lane(&self, retired_serial: LaneSerial) {
+        if let Some(slot_lease) = self.try_acquire_pooled_slot_lease() {
+            self.replace_lane_with_lease(retired_serial, slot_lease);
+        }
+    }
+
+    fn replace_lane_with_lease(&self, retired_serial: LaneSerial, slot_lease: LaneSlotLease) {
         let timer = PhaseTimer::start();
         let mut attrs = lifecycle_attrs(&self.config);
         attrs.insert(
             "llama_stage.openai_downstream_retired_lane_id".to_string(),
-            json!(retired_lane_id),
+            json!(retired_serial.get()),
         );
-        match self.connect_lane(LANE_STEADY_CONNECT_TIMEOUT, LANE_STEADY_CONNECT_TIMEOUT) {
-            Ok(lane) => {
+        match self.connect_lane_stream(LANE_STEADY_CONNECT_TIMEOUT, LANE_STEADY_CONNECT_TIMEOUT) {
+            Ok((serial, stream)) => {
                 attrs.insert(
                     "llama_stage.openai_downstream_lane_id".to_string(),
-                    json!(lane.id),
+                    json!(serial.get()),
                 );
                 attrs.insert(
                     "llama_stage.elapsed_ms".to_string(),
                     json!(timer.elapsed_ms()),
                 );
-                self.return_lane(lane);
+                self.return_lane(PersistentStageLane {
+                    stream,
+                    serial,
+                    slot_lease,
+                });
                 self.telemetry.emit_span(
                     "stage.openai_downstream_lane_replaced",
                     attrs,
@@ -368,25 +568,61 @@ impl PersistentStageLanePool {
         }
     }
 
-    pub(in crate::frontend) fn connect_lane(
+    fn try_acquire_pooled_slot_lease(&self) -> Option<LaneSlotLease> {
+        let slot = self.free_slots.lock().ok()?.pop()?;
+        Some(LaneSlotLease::Pooled {
+            slot,
+            free_slots: Arc::clone(&self.free_slots),
+        })
+    }
+
+    fn acquire_slot_lease(&self) -> Result<LaneSlotLease> {
+        let mut free = self
+            .free_slots
+            .lock()
+            .map_err(|_| anyhow!("persistent lane pool free-slot lock poisoned"))?;
+        Ok(match free.pop() {
+            Some(slot) => LaneSlotLease::Pooled {
+                slot,
+                free_slots: Arc::clone(&self.free_slots),
+            },
+            None => LaneSlotLease::Overflow,
+        })
+    }
+
+    fn connect_lane_with_lease(
         &self,
+        slot_lease: LaneSlotLease,
         connect_timeout: Duration,
         ready_timeout: Duration,
     ) -> Result<PersistentStageLane> {
-        let lane_id = self.next_lane_id.fetch_add(1, Ordering::Relaxed);
+        let (serial, stream) = self.connect_lane_stream(connect_timeout, ready_timeout)?;
+        Ok(PersistentStageLane {
+            stream,
+            serial,
+            slot_lease,
+        })
+    }
+
+    fn connect_lane_stream(
+        &self,
+        connect_timeout: Duration,
+        ready_timeout: Duration,
+    ) -> Result<(LaneSerial, TcpStream)> {
+        let serial = LaneSerial::new(self.next_lane_id.fetch_add(1, Ordering::Relaxed));
         let timer = PhaseTimer::start();
         let stream = self
-            .connect_lane_once(lane_id, connect_timeout, ready_timeout)
+            .connect_lane_once(serial, connect_timeout, ready_timeout)
             .inspect_err(|error| {
-            tracing::warn!(
-                "openai downstream lane handshake failed: stage_id={} lane_id={lane_id}: {error:#}",
-                self.config.stage_id,
-            );
+                tracing::warn!(
+                    "openai downstream lane handshake failed: stage_id={} lane_id={serial}: {error:#}",
+                    self.config.stage_id,
+                );
             })?;
         let mut attrs = lifecycle_attrs(&self.config);
         attrs.insert(
             "llama_stage.openai_downstream_lane_id".to_string(),
-            json!(lane_id),
+            json!(serial.get()),
         );
         attrs.insert(
             "llama_stage.openai_downstream_pool_capacity".to_string(),
@@ -402,15 +638,12 @@ impl PersistentStageLanePool {
             timer.start_unix_nanos,
             now_unix_nanos() as u64,
         );
-        Ok(PersistentStageLane {
-            id: lane_id,
-            stream,
-        })
+        Ok((serial, stream))
     }
 
     fn connect_lane_once(
         &self,
-        lane_id: u64,
+        serial: LaneSerial,
         connect_timeout: Duration,
         ready_timeout: Duration,
     ) -> Result<TcpStream> {
@@ -419,7 +652,7 @@ impl PersistentStageLanePool {
         let local_addr = stream.local_addr().ok();
         let peer_addr = stream.peer_addr().ok();
         tracing::debug!(
-            "openai downstream lane waiting ready: stage_id={} lane_id={lane_id} local={local_addr:?} peer={peer_addr:?}",
+            "openai downstream lane waiting ready: stage_id={} lane_id={serial} local={local_addr:?} peer={peer_addr:?}",
             self.config.stage_id
         );
         send_client_ready_hello_if_enabled(&mut stream)
@@ -436,7 +669,7 @@ impl PersistentStageLanePool {
         }
         configure_persistent_lane_io_deadlines(&stream)?;
         tracing::debug!(
-            "openai downstream lane received ready: stage_id={} lane_id={lane_id} local={local_addr:?} peer={peer_addr:?}",
+            "openai downstream lane received ready: stage_id={} lane_id={serial} local={local_addr:?} peer={peer_addr:?}",
             self.config.stage_id
         );
         Ok(stream)
@@ -539,7 +772,11 @@ mod marker_tests {
                 .unwrap();
 
             let mut stream = pool
-                .connect_lane_once(0, Duration::from_secs(2), Duration::from_secs(2))
+                .connect_lane_once(
+                    LaneSerial::new(0),
+                    Duration::from_secs(2),
+                    Duration::from_secs(2),
+                )
                 .unwrap();
             write_stage_message(&mut stream, &StageWireMessage::stop_with_identity(23, 29))
                 .unwrap();

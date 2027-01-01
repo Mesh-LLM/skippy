@@ -495,10 +495,10 @@ fn send_binary_prediction(
         window: reply_window,
         stats: *reply_stats,
     };
-    if let Some(return_stream) = io.return_channels.get_mut(PredictionReturnKey::new(
-        message.request_id,
-        message.session_id,
-    )) {
+    if let Some(return_stream) = io
+        .return_egress
+        .get_mut(PredictionReturnKey::from_message(message))
+    {
         crate::binary_transport::direct_return::send_direct_prediction_return(return_stream, reply)
             .context("send direct predicted reply")?;
     } else {
@@ -534,10 +534,10 @@ fn send_binary_prediction(
             predicted_token,
             reply_window,
         );
-        if let Some(return_stream) = io.return_channels.get_mut(PredictionReturnKey::new(
-            message.request_id,
-            message.session_id,
-        )) {
+        if let Some(return_stream) = io
+            .return_egress
+            .get_mut(PredictionReturnKey::from_message(message))
+        {
             crate::binary_transport::direct_return::send_direct_prediction_return(
                 return_stream,
                 draft_reply,

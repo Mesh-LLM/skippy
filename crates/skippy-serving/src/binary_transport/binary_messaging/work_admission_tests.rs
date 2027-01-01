@@ -59,6 +59,7 @@ fn denied_work_and_failed_input_return_the_lane_without_ack_or_charge() -> Resul
         let mut peer = TcpStream::connect(listener.local_addr()?)?;
         peer.set_read_timeout(Some(Duration::from_secs(2)))?;
         let (mut upstream, _) = listener.accept()?;
+        let (sinks, _sink_drive) = PredictionReturnSinks::channel_for_test();
         let error = handle_binary_connection(
             &config,
             admitted
@@ -79,7 +80,10 @@ fn denied_work_and_failed_input_return_the_lane_without_ack_or_charge() -> Resul
             1,
             false,
             None,
-            Some(&PredictionReturnSinks::default()),
+            crate::binary_transport::direct_return::StageReturnEgress::for_stage(
+                &config,
+                Some(&sinks),
+            ),
             ownership.clone(),
             Arc::default(),
             message,
@@ -126,7 +130,7 @@ fn lane_drop_teardown_releases_unclaimed_pending_sinks_without_stop() -> Result<
         telemetry.clone(),
     )?;
     let ownership = Arc::new(ConnectionSessionOwnership::with_capacity(1));
-    let sinks = PredictionReturnSinks::default();
+    let (sinks, _sink_drive) = PredictionReturnSinks::channel_for_test();
     let listener = TcpListener::bind("127.0.0.1:0")?;
 
     let sink_client_13 = TcpStream::connect(listener.local_addr()?)?;
@@ -170,7 +174,7 @@ fn lane_drop_teardown_releases_unclaimed_pending_sinks_without_stop() -> Result<
         1,
         false,
         None,
-        Some(&sinks),
+        crate::binary_transport::direct_return::StageReturnEgress::for_stage(&config, Some(&sinks)),
         ownership,
         Arc::default(),
         message,
@@ -178,11 +182,27 @@ fn lane_drop_teardown_releases_unclaimed_pending_sinks_without_stop() -> Result<
     .expect_err("truncated activation must fail the connection before Stop");
 
     assert!(
-        sinks.take_wait(11, 13, Duration::from_millis(1))?.is_none(),
+        sinks
+            .take_wait(
+                crate::binary_transport::PredictionReturnKey::new(
+                    crate::binary_transport::RequestId::new(11),
+                    crate::binary_transport::WireSessionId::new(13),
+                ),
+                Duration::from_millis(1),
+            )?
+            .is_none(),
         "lane drop teardown must remove unclaimed pending sinks for tracked session 13"
     );
     assert!(
-        sinks.take_wait(21, 99, Duration::from_millis(1))?.is_some(),
+        sinks
+            .take_wait(
+                crate::binary_transport::PredictionReturnKey::new(
+                    crate::binary_transport::RequestId::new(21),
+                    crate::binary_transport::WireSessionId::new(99),
+                ),
+                Duration::from_millis(1),
+            )?
+            .is_some(),
         "lane drop teardown must preserve other sessions' pending sinks"
     );
     drop((sink_client_13, sink_client_99));
