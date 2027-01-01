@@ -826,7 +826,7 @@ enum SchedulerCommand {
 impl SchedulerCommand {
     fn barrier_scope(&self) -> CommandBarrierScope<'_> {
         match self {
-            Self::ExecuteRuntime(op) => match op.kind {
+            Self::ExecuteRuntime(op) | Self::ExecuteCacheAwareRuntime(op, ..) => match op.kind {
                 RuntimeOperationKind::Mutation => CommandBarrierScope::GlobalMutation,
                 RuntimeOperationKind::Draft => CommandBarrierScope::ReadOnly,
             },
@@ -834,12 +834,13 @@ impl SchedulerCommand {
             Self::ExecuteLaneRuntime(session_id, _) | Self::Cancel(session_id) => {
                 CommandBarrierScope::SessionExclusive(session_id.as_str())
             }
+            Self::ExecuteIteration(iteration) => {
+                CommandBarrierScope::SessionExclusive(iteration.session_id.as_str())
+            }
             Self::Verify(op) => CommandBarrierScope::SessionExclusive(op.session_id()),
-            Self::Draft(_)
-            | Self::OffPrimaryPeerExited
-            | Self::Submit(_)
-            | Self::ExecuteIteration(_)
-            | Self::ExecuteCacheAwareRuntime(..) => CommandBarrierScope::ReadOnly,
+            Self::Draft(_) | Self::OffPrimaryPeerExited | Self::Submit(_) => {
+                CommandBarrierScope::ReadOnly
+            }
         }
     }
 }
