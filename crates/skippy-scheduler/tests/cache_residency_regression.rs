@@ -5,6 +5,8 @@
 //! CI runners stay flake-free while remaining one command away via
 //! `just cache-residency-bench` (or `just cache-residency-bench-counters`).
 
+#[path = "cache_residency/cache_hierarchy_fuzz.rs"]
+mod cache_hierarchy_fuzz;
 #[path = "cache_residency/clock.rs"]
 mod clock;
 #[path = "cache_residency/counters.rs"]
@@ -23,16 +25,20 @@ mod noisy_neighbor;
 mod platform;
 #[path = "cache_residency/residency_dispatch.rs"]
 mod residency_dispatch;
+#[path = "cache_residency/restore_v2.rs"]
+mod restore_v2;
 #[path = "cache_residency/set_aliasing.rs"]
 mod set_aliasing;
 
 use std::num::NonZeroUsize;
 
+use cache_hierarchy_fuzz::HierarchyFuzzScale;
 use clock::{MonotonicClock, SampleRing};
 use l2_tier::L2TierScale;
 use l3_tier::L3TierScale;
 use metrics::{DeltaSummary, ThresholdSpec};
 use platform::CacheTopology;
+use restore_v2::RestoreV2Scale;
 
 #[test]
 fn ring_buffer_records_percentiles_and_enforces_thresholds() {
@@ -155,6 +161,45 @@ fn mooncake_trace_replay_ci_smoke() {
 }
 
 #[test]
+fn restore_v2_microbenchmarks_ci_smoke() {
+    let scale = RestoreV2Scale::ci_smoke();
+    assert_eq!(
+        restore_v2::run_inflight_fill_sibling_coalescing_and_cancel(&scale)
+            .arms
+            .len(),
+        3
+    );
+    assert_eq!(
+        restore_v2::run_step_plan_import_bus_topology_pacing(&scale)
+            .arms
+            .len(),
+        3
+    );
+    assert_eq!(
+        restore_v2::run_l3_invalidate_manifest_latency(&scale)
+            .arms
+            .len(),
+        2
+    );
+}
+
+#[test]
+fn l3_disk_auto_fuzz_ci_smoke() {
+    let report = restore_v2::run_l3_disk_auto_fuzz(&RestoreV2Scale::ci_smoke());
+    assert_eq!(report.arms.len(), 1);
+    assert!(report.passed);
+}
+
+#[test]
+fn cache_hierarchy_fuzz_ci_smoke() {
+    let scale = HierarchyFuzzScale::ci_smoke();
+    assert!(cache_hierarchy_fuzz::run_l1_radix_blob_activation_fuzz(&scale).passed);
+    assert!(cache_hierarchy_fuzz::run_l2_tier_concurrent_fuzz(&scale).passed);
+    assert!(cache_hierarchy_fuzz::run_l3_disk_auto_lifecycle_fuzz(&scale).passed);
+    assert!(cache_hierarchy_fuzz::run_l1_l2_l3_hierarchy_fuzz(&scale).passed);
+}
+
+#[test]
 #[ignore = "Mooncake trace replay benchmark; override via SKIPPY_BENCH_MOONCAKE_TRACE"]
 fn bench_mooncake_trace_replay() {
     let report = mooncake_trace::run(mooncake_trace::MooncakeReplayParams::full_hardware());
@@ -269,5 +314,77 @@ fn bench_l3_packed_restore_assemble() {
 fn bench_l3_shutdown_flush_rank_and_budget() {
     let report = l3_tier::run_shutdown_flush_rank_and_budget(&L3TierScale::full_hardware());
     assert_eq!(report.arms.len(), 4);
+    report.assert_thresholds();
+}
+
+#[test]
+#[ignore = "scheduler-restore-v2 concurrency microbenchmark; run via `just cache-residency-bench`"]
+fn bench_inflight_fill_sibling_coalescing_and_cancel() {
+    let report = restore_v2::run_inflight_fill_sibling_coalescing_and_cancel(
+        &RestoreV2Scale::full_hardware(),
+    );
+    assert_eq!(report.arms.len(), 3);
+    report.assert_thresholds();
+}
+
+#[test]
+#[ignore = "scheduler-restore-v2 bus-topology pacing microbenchmark; run via `just cache-residency-bench`"]
+fn bench_step_plan_import_bus_topology_pacing() {
+    let report =
+        restore_v2::run_step_plan_import_bus_topology_pacing(&RestoreV2Scale::full_hardware());
+    assert_eq!(report.arms.len(), 3);
+    report.assert_thresholds();
+}
+
+#[test]
+#[ignore = "scheduler-restore-v2 L3 invalidation microbenchmark; run via `just cache-residency-bench`"]
+fn bench_l3_invalidate_manifest_latency() {
+    let report = restore_v2::run_l3_invalidate_manifest_latency(&RestoreV2Scale::full_hardware());
+    assert_eq!(report.arms.len(), 2);
+    report.assert_thresholds();
+}
+
+#[test]
+#[ignore = "seeded --kv-cache-disk auto fuzz microbenchmark; override seed via SKIPPY_BENCH_FUZZ_SEED"]
+fn bench_l3_disk_auto_fuzz() {
+    let report = restore_v2::run_l3_disk_auto_fuzz(&RestoreV2Scale::full_hardware());
+    assert_eq!(report.arms.len(), 1);
+    report.assert_thresholds();
+}
+
+#[test]
+#[ignore = "seeded L1 radix + blob + activation cache fuzz; override via SKIPPY_BENCH_FUZZ_SEED / SKIPPY_BENCH_FUZZ_ITERS"]
+fn bench_l1_radix_blob_activation_fuzz() {
+    let report = cache_hierarchy_fuzz::run_l1_radix_blob_activation_fuzz(
+        &HierarchyFuzzScale::full_hardware(),
+    );
+    assert_eq!(report.arms.len(), 1);
+    report.assert_thresholds();
+}
+
+#[test]
+#[ignore = "seeded L2 concurrent tier fuzz; override via SKIPPY_BENCH_FUZZ_SEED / SKIPPY_BENCH_FUZZ_ITERS"]
+fn bench_l2_tier_concurrent_fuzz() {
+    let report =
+        cache_hierarchy_fuzz::run_l2_tier_concurrent_fuzz(&HierarchyFuzzScale::full_hardware());
+    assert_eq!(report.arms.len(), 1);
+    report.assert_thresholds();
+}
+
+#[test]
+#[ignore = "seeded L3 disk-auto lifecycle fuzz; override via SKIPPY_BENCH_FUZZ_SEED / SKIPPY_BENCH_FUZZ_ITERS"]
+fn bench_l3_disk_auto_lifecycle_fuzz() {
+    let report =
+        cache_hierarchy_fuzz::run_l3_disk_auto_lifecycle_fuzz(&HierarchyFuzzScale::full_hardware());
+    assert_eq!(report.arms.len(), 1);
+    report.assert_thresholds();
+}
+
+#[test]
+#[ignore = "seeded L1<->L2<->L3 oracle state-machine fuzz; override via SKIPPY_BENCH_FUZZ_SEED / SKIPPY_BENCH_FUZZ_ITERS"]
+fn bench_l1_l2_l3_hierarchy_fuzz() {
+    let report =
+        cache_hierarchy_fuzz::run_l1_l2_l3_hierarchy_fuzz(&HierarchyFuzzScale::full_hardware());
+    assert_eq!(report.arms.len(), 1);
     report.assert_thresholds();
 }

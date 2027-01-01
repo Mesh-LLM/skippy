@@ -634,6 +634,11 @@ cache-residency-ci *args:
 cache-residency-bench *args:
     @cargo test --release --locked -p skippy-scheduler --no-default-features --test cache_residency_regression -- --ignored --nocapture --test-threads=1 "$@"
 
+# Seeded L1->L2->L3 and --kv-cache-disk auto fuzz soak (override via SKIPPY_BENCH_FUZZ_SEED / SKIPPY_BENCH_FUZZ_ITERS).
+[positional-arguments]
+cache-residency-fuzz *args:
+    @cargo test --release --locked -p skippy-scheduler --no-default-features --test cache_residency_regression _fuzz -- --ignored --nocapture --test-threads=1 "$@"
+
 # Full hardware-scale cache-residency microbenchmarks wrapped in OS PMU counters (xctrace on macOS, perf stat on Linux).
 [unix]
 [positional-arguments]
