@@ -40,7 +40,7 @@ impl Drop for SnapshotReservation {
 /// Staged fills and exports compete for the same host headroom. Allow for
 /// assembly plus a transient copy during splitting or rewarming. A queued
 /// fill can live across many decode turns, so require a live memory sample.
-pub(super) fn reserve_staging(bytes: u64) -> Option<SnapshotReservation> {
+pub(in crate::kv_integration) fn reserve_staging(bytes: u64) -> Option<SnapshotReservation> {
     reserve_staging_with(&RESERVED_BYTES, bytes, current_host_memory())
 }
 
@@ -181,6 +181,19 @@ fn warn(message: &str, context: String) {
 }
 
 impl KvStageIntegration {
+    pub(in crate::kv_integration) fn reserve_branch_bytes(
+        &self,
+        bytes: u64,
+        tokens: u64,
+    ) -> anyhow::Result<SnapshotReservation> {
+        // Keep the conservative restore bound. Splitting off the recurrent
+        // tail can overlap the original allocation and the new L2 segments.
+        reserve_copies(&RESERVED_BYTES, bytes, 3, None, current_host_memory).map_err(|skip| {
+            self.skip_for_headroom(skip, bytes, tokens);
+            anyhow::anyhow!("insufficient host memory for branch transfer")
+        })
+    }
+
     /// Sizes the snapshot through the native size-only queries, then checks it
     /// against host memory read now, before any state is copied. A size probe
     /// that fails declines resident checkpoint copies. Legacy exported-state

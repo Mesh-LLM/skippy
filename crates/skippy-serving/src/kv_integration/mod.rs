@@ -52,6 +52,7 @@ mod resident_prefill_tests;
 mod tier_metrics;
 use record_worker::{ExactStateRecordWorker, WorkerCompletion};
 pub(crate) use resident_offload::ShutdownFlush;
+pub mod resident_branches;
 mod resident_prefix;
 mod turn_persistence;
 
@@ -177,6 +178,8 @@ pub(crate) struct ExactStateByteLimits {
 
 #[derive(Clone)]
 pub struct KvStageIntegration {
+    /// Bind private imports to the runtime whose state identity this cache covers.
+    branch_runtime: std::sync::Weak<crate::runtime_state::lane_admission::RuntimeLaneAdmission>,
     pub(crate) mode: StageKvMode,
     /// The in-process cache representation. Dense models keep native resident
     /// KV here even when a durable tier is configured, so enabling disk does

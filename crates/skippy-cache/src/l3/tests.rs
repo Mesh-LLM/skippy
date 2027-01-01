@@ -103,6 +103,27 @@ fn roundtrip_assembles_identical_payload() {
 }
 
 #[test]
+fn loose_segments_cannot_shift_a_verified_boundary() {
+    let root = temp_root("loose-boundary");
+    let store = store(&root, 0);
+    let (mut manifest, _holds) = manifest_for(&store, b"abcdef", 3);
+    // Both file digests and the whole digest still match. Only the
+    // association of each digest with its declared range is wrong.
+    manifest.segments[0].bytes = 2;
+    manifest.segments[0].codec_identity = Some(SegmentCodecIdentity::raw(2));
+    manifest.segments[1].offset = 2;
+    manifest.segments[1].bytes = 4;
+    manifest.segments[1].codec_identity = Some(SegmentCodecIdentity::raw(4));
+    assert!(
+        store
+            .assemble(&manifest)
+            .unwrap_err()
+            .to_string()
+            .contains("length does not match")
+    );
+}
+
+#[test]
 fn packed_roundtrip_uses_one_physical_file_and_survives_reopen() {
     let root = temp_root("packed-roundtrip");
     let payload: Vec<u8> = (0..100_000u32).map(|value| value as u8).collect();

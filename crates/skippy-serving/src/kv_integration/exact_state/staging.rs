@@ -223,6 +223,23 @@ impl KvStageIntegration {
         })
     }
 
+    pub(in crate::kv_integration) fn import_branch(
+        &self,
+        runtime: &mut RuntimeState,
+        session: &str,
+        tokens: &[i32],
+        payload: &ExactStatePayload,
+        desc: RuntimeKvPageDesc,
+    ) -> anyhow::Result<()> {
+        let count = tokens.len() as u64;
+        let (checked, _) = self
+            .validate_payload(payload, count, Some(desc), None)
+            .context("invalid branch components")?;
+        runtime.reset_for_branch(session)?;
+        checked.import(runtime, session, count)?;
+        runtime.restore_token_history(session, tokens)
+    }
+
     fn validate_payload(
         &self,
         record: &ExactStatePayload,

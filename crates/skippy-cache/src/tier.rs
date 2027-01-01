@@ -10,6 +10,7 @@
 
 use std::sync::atomic::Ordering;
 
+pub mod branch;
 mod chained;
 mod spill_payload;
 mod spill_segments;
@@ -123,6 +124,27 @@ pub struct L3Location {
     /// an exact native KV page.
     pub kv_archive: Option<KvArchiveCodec>,
     pub kv_decoded_bytes: u64,
+}
+
+impl L3Location {
+    fn from_manifest(
+        namespace_key: String,
+        prefix_key: String,
+        manifest: &HandoffManifest,
+    ) -> Self {
+        Self {
+            namespace_key,
+            prefix_key,
+            token_count: manifest.token_count,
+            manifest_key: manifest.payload_digest.clone(),
+            manifest_version: manifest.version,
+            kv_desc_json: manifest.kv_desc_json.clone(),
+            kv_bytes: manifest.kv_bytes,
+            native_kv_passthrough: manifest.uses_native_kv_passthrough(),
+            kv_archive: manifest.kv_archive_codec(),
+            kv_decoded_bytes: manifest.kv_decoded_bytes,
+        }
+    }
 }
 
 /// In-memory metadata for a completed import. The caller can submit this
@@ -240,6 +262,7 @@ pub struct KvArchivePayload {
 struct SpillOptions<'a> {
     kv_desc_json: Option<String>,
     geometry: Option<&'a PayloadGeometry>,
+    components: Option<&'a [PayloadGeometry; 2]>,
     cost: Option<CostSample>,
     archive: Option<KvArchivePayload>,
     /// The record a ranged payload extends.
@@ -307,6 +330,12 @@ impl L3Tier {
 
     pub fn store(&self) -> &HandoffSegmentStore {
         self.manager.store()
+    }
+
+    /// Pin before publishing or resolving the manifest. A pin alone does
+    /// not imply that the object exists or has passed validation.
+    pub fn pin_manifest(&self, digest: String) -> crate::ManifestPin<'static> {
+        HandoffSegmentStore::pin_managed(self.manager.clone(), digest)
     }
 
     pub fn manager(&self) -> &L3CacheManager {
@@ -452,6 +481,7 @@ impl L3Tier {
             token_ids,
             payload,
             SpillOptions {
+                components: None,
                 kv_desc_json,
                 geometry,
                 cost,
@@ -484,6 +514,7 @@ impl L3Tier {
             token_ids,
             payload,
             SpillOptions {
+                components: None,
                 kv_desc_json: Some(kv_desc_json),
                 geometry: Some(chained.delta),
                 cost,
@@ -514,6 +545,7 @@ impl L3Tier {
             token_ids,
             payload,
             SpillOptions {
+                components: None,
                 kv_desc_json: Some(kv_desc_json),
                 geometry: None,
                 cost,
@@ -534,7 +566,21 @@ impl L3Tier {
         payload: &ExactStatePayload,
         options: SpillOptions<'_>,
     ) -> Result<Option<String>> {
+        self.spill_committed(namespace, token_ids, payload, options, |manifest, _| {
+            manifest.payload_digest.clone()
+        })
+    }
+
+    fn spill_committed<T>(
+        &self,
+        namespace: &str,
+        token_ids: &[i32],
+        payload: &ExactStatePayload,
+        options: SpillOptions<'_>,
+        committed: impl FnOnce(&HandoffManifest, &[&[u8]]) -> T,
+    ) -> Result<Option<T>> {
         let SpillOptions {
+            components,
             kv_desc_json,
             geometry,
             cost,
@@ -597,9 +643,13 @@ impl L3Tier {
                 let from_token = payload
                     .capture_from_token()
                     .context("chained spill of a whole payload")?;
-                let delta = geometry.filter(|_| native_kv_passthrough).context(
-                    "chained spill of a payload that is not a window-cut native KV page",
-                )?;
+                ensure!(native_kv_passthrough, "chained spill requires native KV");
+                let delta = match components {
+                    Some(parts) => branch::ExtensionLayout::Composite(parts),
+                    None => branch::ExtensionLayout::Page(geometry.context(
+                        "chained spill of a payload that is not a window-cut native KV page",
+                    )?),
+                };
                 let plan = ChainedSpill::plan(
                     self.store(),
                     chain,
@@ -610,17 +660,20 @@ impl L3Tier {
                 )?;
                 (plan.new_cuts().to_vec(), Some(plan))
             }
-            None => (
-                spill_segments::SpillSegmentPlan {
+            None => {
+                let plan = spill_segments::SpillSegmentPlan {
                     segment_bytes: self.segment_bytes as u64,
                     kv_bytes,
                     recurrent_bytes,
                     native_kv: native_kv_passthrough,
                     archive: archive.as_ref(),
-                }
-                .cuts(geometry),
-                None,
-            ),
+                };
+                let cuts = match components {
+                    Some(parts) => plan.composite_cuts(parts)?,
+                    None => plan.cuts(geometry),
+                };
+                (cuts, None)
+            }
         };
         let segment_views = cuts
             .iter()
@@ -701,6 +754,7 @@ impl L3Tier {
             self.manager.record_storage_error();
             return Err(error);
         }
+        let receipt = committed(&manifest, &segment_slices);
         drop(manifest_pin);
         drop(held);
         drop(chained);
@@ -715,7 +769,7 @@ impl L3Tier {
         self.manager.record_successful_write();
         self.manager
             .benefit_record_manifest(benefit_key, manifest.payload_digest.clone());
-        Ok(Some(manifest.payload_digest))
+        Ok(Some(receipt))
     }
 
     /// The caller's geometry when it describes exactly the bytes being
@@ -940,20 +994,11 @@ impl L3Tier {
                     manifest.token_count
                 );
             }
-            let native_kv_passthrough = manifest.uses_native_kv_passthrough();
-            let kv_archive = manifest.kv_archive_codec();
-            return Ok(Some(L3Location {
+            return Ok(Some(L3Location::from_manifest(
                 namespace_key,
                 prefix_key,
-                token_count: length,
-                manifest_key: manifest.payload_digest,
-                manifest_version: manifest.version,
-                kv_desc_json: manifest.kv_desc_json.clone(),
-                kv_bytes: manifest.kv_bytes,
-                native_kv_passthrough,
-                kv_archive,
-                kv_decoded_bytes: manifest.kv_decoded_bytes,
-            }));
+                &manifest,
+            )));
         }
         Ok(None)
     }
@@ -970,7 +1015,7 @@ impl L3Tier {
     /// Recheck the assembly size on the manifest actually used for the read.
     /// A concurrent replacement must not outgrow the caller's reservation.
     pub fn load_bounded(&self, location: &L3Location, max_bytes: u64) -> Result<L3Fill> {
-        self.load_with_manifest(location, max_bytes)
+        self.load_with_manifest(location, max_bytes, None)
             .map(|(fill, _)| fill)
     }
 
@@ -981,7 +1026,7 @@ impl L3Tier {
         location: &L3Location,
         max_bytes: u64,
     ) -> Result<(L3Fill, L3RestoreBenefit)> {
-        let (fill, manifest) = self.load_with_manifest(location, max_bytes)?;
+        let (fill, manifest) = self.load_with_manifest(location, max_bytes, None)?;
         let benefit = L3RestoreBenefit {
             manager: self.manager.clone(),
             observation: self
@@ -994,6 +1039,7 @@ impl L3Tier {
         &self,
         location: &L3Location,
         max_bytes: u64,
+        mirror: Option<&crate::L2Tier>,
     ) -> Result<(L3Fill, HandoffManifest)> {
         let Some(_operation) = self.manager.try_operation_guard() else {
             bail!("disk cache lifecycle operation in progress");
@@ -1001,7 +1047,7 @@ impl L3Tier {
         // Pinned for the whole load: eviction under a concurrent spill must
         // not remove the segments this fill is assembling.
         let _pin = self.store().pin(&location.manifest_key);
-        let result = self.load_inner(location, max_bytes);
+        let result = self.load_inner(location, max_bytes, mirror);
         match &result {
             Ok((fill, _)) => {
                 self.manager
@@ -1046,6 +1092,7 @@ impl L3Tier {
         &self,
         location: &L3Location,
         max_bytes: u64,
+        mirror: Option<&crate::L2Tier>,
     ) -> Result<(L3Fill, HandoffManifest)> {
         let mut manifest = self
             .store()
@@ -1066,7 +1113,13 @@ impl L3Tier {
         if L3RestoreShape::of(&manifest).bytes > max_bytes {
             bail!("L3 restore exceeds its reserved payload size");
         }
+        if mirror.is_some() {
+            branch::check_record(location, max_bytes, &manifest)?;
+        }
         let mut wire = self.store().assemble(&manifest)?;
+        if let Some(host) = mirror {
+            branch::mirror_fill(host, &location.prefix_key, &manifest, &wire);
+        }
         let payload_bytes = wire.len() as u64;
         let kv_bytes = usize::try_from(manifest.kv_bytes).context("kv bytes exceed usize")?;
         let payload = match manifest.payload_kind.as_str() {
@@ -1170,7 +1223,7 @@ mod tests {
         }
     }
 
-    fn temp_root(name: &str) -> std::path::PathBuf {
+    pub(super) fn temp_root(name: &str) -> std::path::PathBuf {
         let root = std::env::temp_dir()
             .join("skippy-l3-tier-tests")
             .join(format!("{name}-{}", std::process::id()));

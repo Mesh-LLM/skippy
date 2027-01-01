@@ -33,10 +33,92 @@ fn export_resident_full_state_with_session<R>(
 }
 
 impl RuntimeState {
+    /// Both children start with a cold draft. Otherwise the still-live child
+    /// verifies a different batch shape than the child brought back from storage.
+    pub(crate) fn reanchor_branch_draft(&mut self, session_id: &str, position: u64) -> Result<()> {
+        if self.dflash_drafts() {
+            self.session(session_id)?
+                .dflash_on_prefix_restore(usize::try_from(position)?);
+        }
+        Ok(())
+    }
+
     /// Complete an exact-state restore with the tokens belonging to its prefix.
     pub fn restore_token_history(&mut self, session_id: &str, tokens: &[i32]) -> Result<()> {
         self.abandon_session_end_kv_exports(session_id);
         self.session(session_id)?.restore_token_history(tokens)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn live_branch_page(
+        &mut self,
+        session: &str,
+        count: u64,
+    ) -> Result<skippy_runtime::RuntimeKvPage> {
+        let (start, end) = self.branch_layers()?;
+        self.session(session)?.export_kv_page(start, end, 0, count)
+    }
+
+    // Looped models have one KV layer per visit, even though their stage
+    // metadata and whole-state API count the physical weights only.
+    fn branch_layers(&self) -> Result<(i32, i32)> {
+        let end = self.model.executed_layer_visits().unwrap_or(self.layer_end);
+        Ok((0, i32::try_from(end)?))
+    }
+
+    pub(crate) fn branch_page_desc(
+        &mut self,
+        session: &str,
+        sequence: i32,
+        count: u64,
+    ) -> Result<skippy_runtime::RuntimeKvPageDesc> {
+        let layers = self.branch_layers()?;
+        self.session(session)?
+            .resident_kv_range_desc(sequence, layers, 0..count)
+    }
+
+    pub(crate) fn export_branch_range(
+        &mut self,
+        session: &str,
+        sequence: i32,
+        range: std::ops::Range<u64>,
+        destination: &mut [u8],
+        component: Option<skippy_runtime::KvPageComponentRole>,
+    ) -> Result<skippy_runtime::RuntimeKvPageDesc> {
+        let layers = self.branch_layers()?;
+        self.session(session)?.export_resident_attention_slice(
+            sequence,
+            layers,
+            range,
+            destination,
+            component,
+        )
+    }
+
+    pub(crate) fn export_branch_page(
+        &mut self,
+        session: &str,
+        sequence: i32,
+        count: u64,
+        destination: Vec<u8>,
+    ) -> Result<skippy_runtime::RuntimeKvPage> {
+        let layers = self.branch_layers()?;
+        self.session(session)?.export_resident_attention_into(
+            sequence,
+            layers,
+            0..count,
+            destination,
+            None,
+        )
+    }
+
+    /// A composite page must import into an empty live sequence. Other
+    /// sequences, including the rollback checkpoint, remain owned by the lane.
+    pub(crate) fn reset_for_branch(&mut self, session_id: &str) -> Result<()> {
+        self.abandon_session_end_kv_exports(session_id);
+        self.session(session_id)?.reset()?;
+        self.session_token_counts.insert(session_id.to_owned(), 0);
+        Ok(())
     }
 
     pub fn export_state(&mut self, session_id: &str) -> Result<Vec<u8>> {

@@ -320,12 +320,19 @@ impl PayloadGeometry {
 
     /// The cuts, as `(offset, len, label)` in wire order.
     pub fn plan(&self, tail_segment_bytes: u64) -> Vec<(u64, u64, String)> {
+        self.plan_from(0, tail_segment_bytes)
+    }
+
+    /// Align runs to absolute token positions so a sliding window reuses
+    /// its unchanged interior even when its first row moves.
+    pub(crate) fn plan_from(&self, start: u64, tail_segment_bytes: u64) -> Vec<(u64, u64, String)> {
         let mut cuts = Vec::new();
         let mut offset = 0u64;
         for block in &self.blocks {
             let mut row = 0u64;
             while row < self.rows {
-                let rows = self.window_rows.min(self.rows - row);
+                let remaining = self.window_rows - start.saturating_add(row) % self.window_rows;
+                let rows = remaining.min(self.rows - row);
                 let len = rows.saturating_mul(block.stride);
                 cuts.push((
                     offset,
@@ -510,14 +517,23 @@ pub struct StoredSegment<'store> {
 /// Holds one manifest against eviction while it is being read or written.
 #[derive(Debug)]
 pub struct ManifestPin<'store> {
-    store: &'store HandoffSegmentStore,
+    store: PinOwner<'store>,
     key: String,
+}
+
+#[derive(Debug)]
+enum PinOwner<'a> {
+    Borrowed(&'a HandoffSegmentStore),
+    Managed(crate::L3CacheManager),
 }
 
 impl Drop for ManifestPin<'_> {
     fn drop(&mut self) {
-        let mut pins = self
-            .store
+        let store = match &self.store {
+            PinOwner::Borrowed(store) => *store,
+            PinOwner::Managed(manager) => manager.store(),
+        };
+        let mut pins = store
             .pins
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -1628,6 +1644,14 @@ impl HandoffSegmentStore {
                 self.append_packed(&packed_requests, &mut payload, payload_hasher.as_mut())?;
                 packed_requests.clear();
                 let bytes = self.read_segment(&segment.digest)?;
+                // Each digest must identify its declared range, even if two
+                // loose segments have compensating errors in their lengths.
+                if bytes.len() as u64 != segment.bytes {
+                    return Err(L3RestoreInvalidation::corrupt(anyhow::anyhow!(
+                        "segment {} length does not match manifest",
+                        segment.index
+                    )));
+                }
                 if let Some(hasher) = payload_hasher.as_mut() {
                     hasher.update(&bytes);
                 }
@@ -1816,14 +1840,28 @@ impl HandoffSegmentStore {
     /// and clear all skip pinned entries, so an in-progress restore never has
     /// its segments removed underneath it.
     pub fn pin(&self, payload_digest: &str) -> ManifestPin<'_> {
+        self.acquire_pin(payload_digest);
+        ManifestPin {
+            store: PinOwner::Borrowed(self),
+            key: payload_digest.to_string(),
+        }
+    }
+
+    fn acquire_pin(&self, key: &str) {
         let mut pins = self
             .pins
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        *pins.entry(payload_digest.to_string()).or_insert(0) += 1;
+        *pins.entry(key.to_owned()).or_default() += 1;
+    }
+
+    /// Keep the directory lock and eviction protection for a logical state
+    /// that can outlive the runtime which exported it.
+    pub(crate) fn pin_managed(manager: crate::L3CacheManager, key: String) -> ManifestPin<'static> {
+        manager.store().acquire_pin(&key);
         ManifestPin {
-            store: self,
-            key: payload_digest.to_string(),
+            store: PinOwner::Managed(manager),
+            key,
         }
     }
 

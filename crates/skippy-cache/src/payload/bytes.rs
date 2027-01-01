@@ -180,6 +180,15 @@ impl CacheBytes {
         Ok(Cow::Owned(out))
     }
 
+    /// Reclaim a private export buffer without copying or detaching any
+    /// shared cache blocks. A retained alias keeps its original allocation.
+    pub fn into_unique_inline(self) -> Option<Vec<u8>> {
+        match self.repr {
+            CacheBytesRepr::Inline(bytes) => Arc::try_unwrap(bytes).ok(),
+            CacheBytesRepr::Blocks { .. } => None,
+        }
+    }
+
     /// Keep a contiguous view alive independently of the tier entry. Inline
     /// and contiguous blocks share their backing allocation. Reconstruct a
     /// fragmented view once, before it can enter a runtime work queue.

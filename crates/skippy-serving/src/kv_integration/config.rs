@@ -335,13 +335,10 @@ impl KvStageIntegration {
             return Ok(None);
         };
         let mode = match cache_config.mode {
-            StageKvCacheMode::Disabled | StageKvCacheMode::Auto => StageKvMode::Disabled,
+            StageKvCacheMode::Disabled | StageKvCacheMode::Auto => return Ok(None),
             StageKvCacheMode::Record => StageKvMode::Record,
             StageKvCacheMode::LookupRecord => StageKvMode::LookupRecord,
         };
-        if mode == StageKvMode::Disabled {
-            return Ok(None);
-        }
         if model_state_kind == Some(ModelStateKind::Diffusion) {
             emit_cache_disabled_warning(
                 config,
@@ -469,6 +466,7 @@ impl KvStageIntegration {
             shutdown_deadline: Arc::clone(&shutdown_deadline),
         })?;
         let integration = Self {
+            branch_runtime: std::sync::Weak::new(),
             mode,
             payload,
             payload_selection_reason,
@@ -569,7 +567,7 @@ impl KvStageIntegration {
 /// in weights, cache dtypes, layout or platform refuses stale state.
 const DEFAULT_L3_BUDGET_BYTES: u64 = 32 * 1024 * 1024 * 1024;
 const DEFAULT_L3_MINIMUM_FREE_BYTES: u64 = 16 * 1024 * 1024 * 1024;
-const L3_SEGMENT_BYTES: usize = 8 * 1024 * 1024;
+pub(super) const L3_SEGMENT_BYTES: usize = 8 * 1024 * 1024;
 
 fn warn_cache_without_disk_tier(
     config: &StageConfig,

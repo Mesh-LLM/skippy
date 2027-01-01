@@ -66,6 +66,42 @@ pub(super) struct SpillSegmentPlan<'a> {
 }
 
 impl SpillSegmentPlan<'_> {
+    pub(super) fn composite_cuts(
+        &self,
+        components: &[PayloadGeometry; 2],
+    ) -> anyhow::Result<Vec<SegmentCut>> {
+        let [base, swa] = components;
+        anyhow::ensure!(
+            self.native_kv
+                && self.archive.is_none()
+                && base.rows >= swa.rows
+                && components
+                    .iter()
+                    .all(|c| c.tail_bytes == 0 && c.matches(c.total_bytes()))
+                && base.total_bytes().checked_add(swa.total_bytes()) == Some(self.kv_bytes),
+            "invalid composite KV geometry"
+        );
+        let mut cuts = self.cuts(Some(base));
+        let base_bytes = base.total_bytes();
+        for (offset, len, label) in swa.plan_from(base.rows - swa.rows, self.segment_bytes) {
+            cuts.push(SegmentCut {
+                offset: base_bytes + offset,
+                len,
+                representation: SegmentRepresentation::NativeKvPage,
+                label: format!("swa:{label}"),
+            });
+        }
+        let mut offset = self.kv_bytes;
+        append_fixed_cuts(
+            &mut cuts,
+            &mut offset,
+            self.recurrent_bytes,
+            self.segment_bytes,
+            SegmentRepresentation::Raw,
+        );
+        Ok(cuts)
+    }
+
     pub(super) fn cuts(&self, geometry: Option<&PayloadGeometry>) -> Vec<SegmentCut> {
         match geometry {
             Some(geometry) => geometry
@@ -141,6 +177,47 @@ mod tests {
     use super::*;
     use crate::payload::ExactStatePayload;
     use crate::tier::spill_payload::SpillPayload;
+
+    #[test]
+    fn moving_window_keeps_interior_segments_aligned() {
+        let page = |rows| PayloadGeometry {
+            blocks: vec![crate::GeometryBlock {
+                stride: 2,
+                kind: crate::GeometryKind::Key,
+                layer: 0,
+                column: 0,
+            }],
+            rows,
+            window_rows: 4,
+            tail_bytes: 0,
+        };
+        let plan = SpillSegmentPlan {
+            segment_bytes: 32,
+            kv_bytes: 42,
+            recurrent_bytes: 3,
+            native_kv: true,
+            archive: None,
+        };
+        let cuts = plan.composite_cuts(&[page(13), page(8)]).unwrap();
+        assert_eq!(
+            cuts.iter().map(|c| (c.offset, c.len)).collect::<Vec<_>>(),
+            [
+                (0, 8),
+                (8, 8),
+                (16, 8),
+                (24, 2),
+                (26, 6),
+                (32, 8),
+                (40, 2),
+                (42, 3)
+            ]
+        );
+        assert_eq!(
+            cuts.last().unwrap().representation,
+            SegmentRepresentation::Raw
+        );
+        assert!(plan.composite_cuts(&[page(13), page(7)]).is_err());
+    }
 
     #[test]
     fn raw_segments_cross_component_boundary_with_only_one_bounded_copy() {
