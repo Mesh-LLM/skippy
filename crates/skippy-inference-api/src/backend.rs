@@ -80,14 +80,16 @@ type SyncCancelCallback = Box<dyn Fn() + Send + Sync>;
 
 #[derive(Default)]
 struct SyncCancelRegistry {
+    cancelled: bool,
     next_id: u64,
-    waiters: Vec<(u64, SyncCancelCallback)>,
+    waiters: std::collections::HashMap<u64, SyncCancelCallback>,
 }
 
 impl std::fmt::Debug for SyncCancelRegistry {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_struct("SyncCancelRegistry")
+            .field("cancelled", &self.cancelled)
             .field("waiter_count", &self.waiters.len())
             .finish()
     }
@@ -115,9 +117,7 @@ impl Drop for CancelWakeGuard {
             .sync_waiters
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(pos) = reg.waiters.iter().position(|(id, _)| *id == self.id) {
-            let _ = reg.waiters.swap_remove(pos);
-        }
+        let _ = reg.waiters.remove(&self.id);
     }
 }
 
@@ -138,13 +138,13 @@ impl CancellationToken {
 
     /// Record the first cancellation reason and wake any waiters.
     pub fn cancel_with_reason(&self, reason: StreamCancelReason) {
-        if self
+        let won = self
             .state
             .reason
             .compare_exchange(0, reason as u8, Ordering::AcqRel, Ordering::Acquire)
-            .is_ok()
-        {
-            self.state.cancelled.store(true, Ordering::Release);
+            .is_ok();
+        self.state.cancelled.store(true, Ordering::Release);
+        if won {
             self.state.notify.notify_waiters();
             let waiters = {
                 let mut reg = self
@@ -152,10 +152,19 @@ impl CancellationToken {
                     .sync_waiters
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
+                reg.cancelled = true;
                 std::mem::take(&mut reg.waiters)
             };
+            let mut first_panic: Option<Box<dyn std::any::Any + Send>> = None;
             for (_, wake) in waiters {
-                wake();
+                if let Err(payload) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(wake))
+                    && first_panic.is_none()
+                {
+                    first_panic = Some(payload);
+                }
+            }
+            if let Some(payload) = first_panic {
+                std::panic::resume_unwind(payload);
             }
         }
     }
@@ -169,7 +178,7 @@ impl CancellationToken {
         &self,
         wake: impl Fn() + Send + Sync + 'static,
     ) -> Option<CancelWakeGuard> {
-        if self.is_cancelled() {
+        if self.state.cancelled.load(Ordering::Acquire) {
             return None;
         }
         let mut reg = self
@@ -177,12 +186,12 @@ impl CancellationToken {
             .sync_waiters
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if self.is_cancelled() {
+        if reg.cancelled || self.state.cancelled.load(Ordering::Acquire) {
             return None;
         }
         let id = reg.next_id;
         reg.next_id = reg.next_id.wrapping_add(1);
-        reg.waiters.push((id, Box::new(wake)));
+        reg.waiters.insert(id, Box::new(wake));
         Some(CancelWakeGuard {
             state: Arc::clone(&self.state),
             id,
@@ -191,7 +200,7 @@ impl CancellationToken {
 
     #[must_use]
     pub fn is_cancelled(&self) -> bool {
-        self.state.reason.load(Ordering::Acquire) != 0
+        self.state.cancelled.load(Ordering::Acquire)
     }
 
     #[must_use]
