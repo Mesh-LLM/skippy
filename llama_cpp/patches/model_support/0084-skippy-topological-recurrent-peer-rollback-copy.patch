@@ -1,21 +1,24 @@
-From 24daecfee02eb8f49f2d408ceb6efa3309acbed3 Mon Sep 17 00:00:00 2001
+From f11a05c360592ea46f1d1d389f4a81587323f62e Mon Sep 17 00:00:00 2001
 From: Skippy CI <ci@skippy.local>
 Date: Mon, 14 Dec 2026 18:07:22 +1100
 Subject: [PATCH] skippy: topological recurrent peer rollback copy
 
 ---
  src/CMakeLists.txt                     |   7 +
- src/llama-context.cpp                  |  19 ++-
- src/llama-memory-recurrent-copy.cpp    | 264 +++++++++++++++++++++++++++++++++
- src/llama-memory-recurrent-copy.h      |  27 ++++
- src/llama-memory-recurrent.cpp         |  15 +-
+ src/llama-context.cpp                  |  19 +-
+ src/llama-memory-recurrent-copy.cpp    | 268 +++++++++++++++++++++++++
+ src/llama-memory-recurrent-copy.h      |  27 +++
+ src/llama-memory-recurrent.cpp         |  19 +-
  src/llama-memory-recurrent.h           |  12 +-
- src/skippy/tests/recurrent_copy.cpp    |  75 ++++++++++
- src/skippy/tests/ubatch_sync_guard.cpp |  92 ++++++++++++
- 8 files changed, 503 insertions(+), 8 deletions(-)
+ src/skippy/tests/recurrent_copy.cpp    | 245 ++++++++++++++++++++++
+ src/skippy/tests/ubatch_sync_guard.cpp |  92 +++++++++
+ 8 files changed, 681 insertions(+), 8 deletions(-)
+ create mode 100644 src/llama-memory-recurrent-copy.cpp
+ create mode 100644 src/llama-memory-recurrent-copy.h
+ create mode 100644 src/skippy/tests/recurrent_copy.cpp
 
 diff --git a/src/CMakeLists.txt b/src/CMakeLists.txt
-index 8665e4d39c685bb5effbd70969ed41a909192627..7b0c46100a23683404ba96fe21a7b6a9ffd5e404 100644
+index d20d4792d..6bb3cba1a 100644
 --- a/src/CMakeLists.txt
 +++ b/src/CMakeLists.txt
 @@ -34,6 +34,7 @@ set(LLAMA_CORE_SOURCES
@@ -40,7 +43,7 @@ index 8665e4d39c685bb5effbd70969ed41a909192627..7b0c46100a23683404ba96fe21a7b6a9
      target_include_directories(skippy-verify-rollback PRIVATE .)
      target_compile_features(skippy-verify-rollback PRIVATE cxx_std_17)
 diff --git a/src/llama-context.cpp b/src/llama-context.cpp
-index eb4728d6e838d0389b5fdfa3b043e941781e6c28..4ba7a50550964be8d33809540173752d327e566a 100644
+index 400067e1c..469afd992 100644
 --- a/src/llama-context.cpp
 +++ b/src/llama-context.cpp
 @@ -7,6 +7,7 @@
@@ -51,7 +54,7 @@ index eb4728d6e838d0389b5fdfa3b043e941781e6c28..4ba7a50550964be8d33809540173752d
  #include "llama-mmap.h"
  #include "llama-model.h"
  #include "llama-moe-cache.h"
-@@ -2718,13 +2719,29 @@ int llama_context::decode(
+@@ -2737,13 +2738,29 @@ int llama_context::decode(
      // a graph still running when decode() returns would race the caller's next use of the context
      struct ubatch_sync_guard {
          ggml_backend_sched_t sched;
@@ -84,10 +87,10 @@ index eb4728d6e838d0389b5fdfa3b043e941781e6c28..4ba7a50550964be8d33809540173752d
      do {
 diff --git a/src/llama-memory-recurrent-copy.cpp b/src/llama-memory-recurrent-copy.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..f6d2aa1044b6634b0895475ebf8ed7188d88d2f2
+index 000000000..53b8d6e3d
 --- /dev/null
 +++ b/src/llama-memory-recurrent-copy.cpp
-@@ -0,0 +1,264 @@
+@@ -0,0 +1,268 @@
 +#include "llama-memory-recurrent-copy.h"
 +#include "llama-memory-recurrent.h"
 +#include "ggml-backend.h"
@@ -310,8 +313,8 @@ index 0000000000000000000000000000000000000000..f6d2aa1044b6634b0895475ebf8ed718
 +        }
 +        const uint32_t consumed = pending[i - first];
 +        GGML_ASSERT(consumed <= cell.rs_max);
-+        cell.rs_max -= consumed;
-+        preserve |= cell.rs_max > 0 && (cell.src0 != static_cast<int32_t>(i) || consumed > 0);
++        const uint32_t remaining = cell.rs_max - consumed;
++        preserve |= remaining > 0 && (cell.src0 != static_cast<int32_t>(i) || consumed > 0);
 +    }
 +    if (!preserve) {
 +        return;
@@ -325,10 +328,14 @@ index 0000000000000000000000000000000000000000..f6d2aa1044b6634b0895475ebf8ed718
 +    // so a snapshot write cannot clobber an active lane's source state.
 +    std::vector<std::vector<llama_recurrent_copy_row>> groups(n_rs_seq + 1);
 +    for (uint32_t i = first; i <= last; ++i) {
-+        const auto & cell = cells[i];
++        auto & cell = cells[i];
 +        const uint32_t consumed = pending[i - first];
 +        groups[0].push_back({static_cast<uint32_t>(cell.src0) + consumed * size, i, cell.src0 == rs_z});
-+        if (i < first + n_seqs || (cell.src0 == static_cast<int32_t>(i) && consumed == 0)) {
++        if (i < first + n_seqs) {
++            continue;
++        }
++        cell.rs_max -= consumed;
++        if (cell.src0 == static_cast<int32_t>(i) && consumed == 0) {
 +            continue;
 +        }
 +        for (uint32_t plane = 1; plane <= cell.rs_max; ++plane) {
@@ -354,7 +361,7 @@ index 0000000000000000000000000000000000000000..f6d2aa1044b6634b0895475ebf8ed718
 +}
 diff --git a/src/llama-memory-recurrent-copy.h b/src/llama-memory-recurrent-copy.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..4716c06e0dbbbef4d258407a19dd38ed8a9ba61b
+index 000000000..4716c06e0
 --- /dev/null
 +++ b/src/llama-memory-recurrent-copy.h
 @@ -0,0 +1,27 @@
@@ -386,7 +393,7 @@ index 0000000000000000000000000000000000000000..4716c06e0dbbbef4d258407a19dd38ed
 +        const std::vector<std::vector<llama_recurrent_copy_row>> & groups,
 +        std::vector<uint8_t> & scratch);
 diff --git a/src/llama-memory-recurrent.cpp b/src/llama-memory-recurrent.cpp
-index 3c961c8f746bad52984fae59ccd176ebb5eed0ae..4de0354d43c1acabec1fe5af50d611239baac4fe 100644
+index 3c961c8f7..fb2f636c4 100644
 --- a/src/llama-memory-recurrent.cpp
 +++ b/src/llama-memory-recurrent.cpp
 @@ -1,4 +1,5 @@
@@ -437,8 +444,18 @@ index 3c961c8f746bad52984fae59ccd176ebb5eed0ae..4de0354d43c1acabec1fe5af50d61123
      // allow getting the range of used cells, from head to head + n
      head = min;
      n    = max - min + 1;
+@@ -1750,5 +1753,9 @@ int32_t llama_memory_recurrent_context::s_copy(int i) const {
+             mem->rs_idx[seq] = 0;
+         }
+     }
++    if (!is_full && i_next < ubatches.size() && idx > 0 && static_cast<uint32_t>(i) >= ubatches[i_next].n_seqs) {
++        GGML_ASSERT(idx <= mem->cells[cell_idx].rs_max);
++        mem->cells[cell_idx].rs_max -= idx;
++    }
+     return (int32_t)(idx * mem->size) + src0;
+ }
 diff --git a/src/llama-memory-recurrent.h b/src/llama-memory-recurrent.h
-index 159df131b6cfd3e4c6a53ed276daa84a64807467..fa6adf104e3d10aec7c103ca7221892a0ce6d1a7 100644
+index 159df131b..fa6adf104 100644
 --- a/src/llama-memory-recurrent.h
 +++ b/src/llama-memory-recurrent.h
 @@ -60,7 +60,7 @@ public:
@@ -470,17 +487,20 @@ index 159df131b6cfd3e4c6a53ed276daa84a64807467..fa6adf104e3d10aec7c103ca7221892a
  
 diff --git a/src/skippy/tests/recurrent_copy.cpp b/src/skippy/tests/recurrent_copy.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..2aaf109e147139405671a1d5c74413c339beac68
+index 000000000..49d05bcd2
 --- /dev/null
 +++ b/src/skippy/tests/recurrent_copy.cpp
-@@ -0,0 +1,75 @@
+@@ -0,0 +1,245 @@
 +#include "llama-memory-recurrent-copy.h"
++#include "llama-memory-recurrent.h"
++#include "llama-model.h"
 +#include "ggml.h"
 +#include "ggml-alloc.h"
 +#include "ggml-backend.h"
 +
 +#include <cstdio>
 +#include <cstdlib>
++#include <memory>
 +#include <vector>
 +
 +#define CHECK(x) do { if (!(x)) { std::fprintf(stderr, "CHECK failed: %s:%d %s\n", __FILE__, __LINE__, #x); std::exit(1); } } while (0)
@@ -489,6 +509,172 @@ index 0000000000000000000000000000000000000000..2aaf109e147139405671a1d5c74413c3
 +    dag_direct,
 +    cycle_single_row,
 +};
++
++static llama_ubatch make_ubatch(
++        const std::vector<llama_seq_id> & seqs,
++        uint32_t n_seq_tokens,
++        const std::vector<llama_pos> & pos0) {
++    CHECK(seqs.size() == pos0.size());
++    llama_ubatch ubatch{};
++    auto data = std::make_shared<llama_ubatch::data_t>();
++    const uint32_t n_seqs = static_cast<uint32_t>(seqs.size());
++    const uint32_t n_tokens = n_seqs * n_seq_tokens;
++    data->pos.resize(n_tokens);
++    data->n_seq_id.assign(n_tokens, 1);
++    data->seq_id_data.resize(n_tokens);
++    data->seq_id.resize(n_tokens);
++    for (uint32_t s = 0; s < n_seqs; ++s) {
++        for (uint32_t t = 0; t < n_seq_tokens; ++t) {
++            const uint32_t idx = s * n_seq_tokens + t;
++            data->pos[idx] = pos0[s] + static_cast<llama_pos>(t);
++            data->seq_id_data[idx] = seqs[s];
++            data->seq_id[idx] = &data->seq_id_data[idx];
++        }
++    }
++    ubatch.b_equal_seqs = 1;
++    ubatch.n_tokens = n_tokens;
++    ubatch.n_seq_tokens = n_seq_tokens;
++    ubatch.n_seqs = n_seqs;
++    ubatch.n_seqs_unq = n_seqs;
++    ubatch.n_pos = 1;
++    ubatch.pos = data->pos.data();
++    ubatch.n_seq_id = data->n_seq_id.data();
++    ubatch.seq_id = data->seq_id.data();
++    ubatch.data = std::move(data);
++    return ubatch;
++}
++
++struct minimal_recurrent_model final : llama_model {
++    minimal_recurrent_model() : llama_model(llama_model_default_params()) {
++        hparams.n_layer_all = 1;
++        hparams.ssm_d_conv = 2;
++        hparams.ssm_d_inner = 4;
++        hparams.ssm_d_state = 2;
++        hparams.ssm_n_group = 1;
++    }
++
++    void load_stats(llama_model_loader &) override {}
++    void load_hparams(llama_model_loader &) override {}
++    void load_vocab(llama_model_loader &) override {}
++    bool load_tensors(llama_model_loader &) override { return false; }
++    void load_arch_hparams(llama_model_loader &) override {}
++    void load_arch_tensors(llama_model_loader &) override {}
++    std::unique_ptr<llm_graph_context> build_arch_graph(const llm_graph_params &) const override {
++        return nullptr;
++    }
++};
++
++static void fill_plane_markers(ggml_tensor * tensor, uint32_t mem_size, uint32_t n_rs_seq, float base) {
++    const uint32_t n_rows = mem_size * (1 + n_rs_seq);
++    const size_t cols = static_cast<size_t>(tensor->ne[0]);
++    std::vector<float> values(n_rows * cols);
++    for (uint32_t row = 0; row < n_rows; ++row) {
++        const float marker = base + static_cast<float>(row);
++        for (size_t c = 0; c < cols; ++c) {
++            values[row * cols + c] = marker;
++        }
++    }
++    ggml_backend_tensor_set(tensor, values.data(), 0, ggml_nbytes(tensor));
++}
++
++static float read_row_marker(const ggml_tensor * tensor, uint32_t row) {
++    float val = 0.0f;
++    ggml_backend_tensor_get(tensor, &val, row * tensor->nb[1], sizeof(val));
++    return val;
++}
++
++static void check_preserve_peer_rollback_early_return_and_materialize() {
++    const minimal_recurrent_model model;
++    constexpr uint32_t mem_size = 4;
++    constexpr uint32_t n_rs_seq = 2;
++
++    // 1. Inactive lane consumes its full snapshot depth (remaining == 0):
++    // early return preserves both rs_max and rs_idx so a consecutive find_slot does not abort.
++    {
++        llama_memory_recurrent mem(model, false, GGML_TYPE_F32, GGML_TYPE_F32, false,
++                mem_size, 4, n_rs_seq, false, nullptr);
++        int sync_calls = 0;
++        mem.set_pre_host_copy_sync([&]() { ++sync_calls; });
++
++        CHECK(mem.find_slot(make_ubatch({0}, 1, {0})));
++        CHECK(mem.find_slot(make_ubatch({1}, 3, {0})));
++        CHECK(mem.find_slot(make_ubatch({2}, 1, {0})));
++        CHECK(mem.find_slot(make_ubatch({3}, 1, {0})));
++        CHECK(mem.tails[1] == 1 && mem.cells[1].rs_max == 2);
++        CHECK(mem.seq_rm(1, 1, -1));
++        CHECK(mem.rs_idx[1] == 2 && mem.cells[1].rs_max == 2);
++
++        CHECK(mem.find_slot(make_ubatch({0, 2}, 1, {1, 1})));
++        CHECK(sync_calls == 0);
++        CHECK(mem.tails[1] == 2);
++        CHECK(mem.cells[2].rs_max == 2 && mem.rs_idx[1] == 2);
++
++        CHECK(mem.find_slot(make_ubatch({0, 3}, 1, {2, 1})));
++        CHECK(sync_calls == 0);
++        CHECK(mem.tails[1] == 2);
++        CHECK(mem.cells[2].rs_max == 2 && mem.rs_idx[1] == 2);
++    }
++
++    // 2. When another inactive lane requires materialization (remaining > 0),
++    // both lanes materialize their post-rollback planes and clear rs_idx.
++    {
++        llama_memory_recurrent mem(model, false, GGML_TYPE_F32, GGML_TYPE_F32, false,
++                mem_size, 4, n_rs_seq, false, nullptr);
++        int sync_calls = 0;
++        mem.set_pre_host_copy_sync([&]() { ++sync_calls; });
++
++        CHECK(mem.find_slot(make_ubatch({0}, 1, {0})));
++        CHECK(mem.find_slot(make_ubatch({1}, 3, {0})));
++        CHECK(mem.find_slot(make_ubatch({2}, 3, {0})));
++        CHECK(mem.find_slot(make_ubatch({3}, 1, {0})));
++        fill_plane_markers(mem.r_l[0], mem_size, n_rs_seq, 100.0f);
++        fill_plane_markers(mem.s_l[0], mem_size, n_rs_seq, 200.0f);
++
++        CHECK(mem.seq_rm(1, 1, -1)); // seq 1: consumed == 2 == rs_max (remaining == 0)
++        CHECK(mem.seq_rm(2, 2, -1)); // seq 2: consumed == 1 < rs_max (remaining == 1)
++        CHECK(mem.rs_idx[1] == 2 && mem.rs_idx[2] == 1);
++
++        CHECK(mem.find_slot(make_ubatch({0, 3}, 1, {1, 1})));
++        CHECK(sync_calls == 1);
++        const int32_t cell_seq1 = mem.tails[1];
++        const int32_t cell_seq2 = mem.tails[2];
++        CHECK(cell_seq1 == 3 && cell_seq2 == 2);
++        CHECK(mem.cells[cell_seq1].rs_max == 0 && mem.rs_idx[1] == 0);
++        CHECK(mem.cells[cell_seq2].rs_max == 1 && mem.rs_idx[2] == 0);
++        CHECK(mem.cells[cell_seq1].src0 == cell_seq1 && mem.cells[cell_seq2].src0 == cell_seq2);
++
++        // seq 1 moved from cell 1 plane 2 to cell 3 plane 0.
++        CHECK(read_row_marker(mem.r_l[0], static_cast<uint32_t>(cell_seq1)) == 100.0f + (1 + 2 * mem_size));
++        CHECK(read_row_marker(mem.s_l[0], static_cast<uint32_t>(cell_seq1)) == 200.0f + (1 + 2 * mem_size));
++        // seq 2 shifted from cell 2 planes (1, 2) to planes (0, 1).
++        CHECK(read_row_marker(mem.r_l[0], static_cast<uint32_t>(cell_seq2)) == 100.0f + (2 + 1 * mem_size));
++        CHECK(read_row_marker(mem.r_l[0], static_cast<uint32_t>(cell_seq2) + mem_size) == 100.0f + (2 + 2 * mem_size));
++        CHECK(read_row_marker(mem.s_l[0], static_cast<uint32_t>(cell_seq2)) == 200.0f + (2 + 1 * mem_size));
++        CHECK(read_row_marker(mem.s_l[0], static_cast<uint32_t>(cell_seq2) + mem_size) == 200.0f + (2 + 2 * mem_size));
++        CHECK(mem.seq_rm(2, 1, -1));
++        CHECK(mem.rs_idx[2] == 1);
++    }
++
++    // 3. Early return followed by s_copy consumes rs_idx and decrements inactive rs_max in lockstep.
++    {
++        llama_memory_recurrent mem(model, false, GGML_TYPE_F32, GGML_TYPE_F32, false,
++                mem_size, 4, n_rs_seq, false, nullptr);
++        CHECK(mem.find_slot(make_ubatch({0}, 1, {0})));
++        CHECK(mem.find_slot(make_ubatch({1}, 3, {8})));
++        CHECK(mem.find_slot(make_ubatch({2}, 1, {0})));
++        CHECK(mem.seq_rm(1, 9, -1));
++        CHECK(mem.cells[1].pos == 8 && mem.rs_idx[1] == 2 && mem.cells[1].rs_max == 2);
++
++        llama_memory_recurrent_context mctx(&mem, {make_ubatch({0, 2}, 1, {1, 1})});
++        CHECK(mctx.apply());
++        CHECK(mem.tails[1] == 2 && mem.cells[2].rs_max == 2 && mem.rs_idx[1] == 2);
++        CHECK(mctx.s_copy(0) == 0);
++        CHECK(mctx.s_copy(1) == 2);
++        CHECK(mctx.s_copy(2) == static_cast<int32_t>(2 * mem_size + 1));
++        CHECK(mem.rs_idx[1] == 0 && mem.cells[2].rs_max == 0);
++        CHECK(!mem.seq_rm(1, 8, -1));
++    }
++}
 +
 +static void check(
 +        ggml_backend_buffer_type_t buft,
@@ -547,10 +733,11 @@ index 0000000000000000000000000000000000000000..2aaf109e147139405671a1d5c74413c3
 +    // Ascending snapshot planes and identity-only: zero staging.
 +    check(buft, {{{4, 0}, {5, 1}}, {{6, 4}, {7, 5}}}, copy_expectation::dag_direct, 0);
 +    check(buft, {{{0, 0}, {1, 1}}}, copy_expectation::dag_direct, 0);
++    check_preserve_peer_rollback_early_return_and_materialize();
 +    return 0;
 +}
 diff --git a/src/skippy/tests/ubatch_sync_guard.cpp b/src/skippy/tests/ubatch_sync_guard.cpp
-index 0fac5b58560e0dafe32542c0dce8b30b6d7cf93e..e482c9598c372a08939e65511427d41c4d13f543 100644
+index 0fac5b585..e482c9598 100644
 --- a/src/skippy/tests/ubatch_sync_guard.cpp
 +++ b/src/skippy/tests/ubatch_sync_guard.cpp
 @@ -1,7 +1,9 @@
@@ -669,3 +856,6 @@ index 0fac5b58560e0dafe32542c0dce8b30b6d7cf93e..e482c9598c372a08939e65511427d41c
      verify_abort_on_ubatch1(model_path);
      std::printf("ubatch sync guard: ok (gpu=%s splits=%d)\n",
              gpu_dev != nullptr ? ggml_backend_dev_name(gpu_dev) : "none", gpu_splits);
+-- 
+2.54.0 (Apple Git-157)
+
