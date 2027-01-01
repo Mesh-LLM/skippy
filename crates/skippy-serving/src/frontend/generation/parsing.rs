@@ -187,7 +187,7 @@ pub(in crate::frontend) fn tool_calls_requested(request: &GenerationRequest) -> 
 
 /// Whether `tool_choice` lets the model call no tool. The native chat bridge
 /// reads `"none"` and `{"type": "none"}` alike.
-fn tool_choice_is_none(choice: &Value) -> bool {
+pub(in crate::frontend) fn tool_choice_is_none(choice: &Value) -> bool {
     choice
         .as_str()
         .or_else(|| choice.get("type").and_then(Value::as_str))

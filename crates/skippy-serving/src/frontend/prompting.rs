@@ -8,6 +8,7 @@ use crate::frontend::generation::parsed_chat_message_from_json;
 use crate::frontend::generation::request_allowed_tool_names;
 use crate::frontend::generation::run_blocking_generation_worker;
 use crate::frontend::generation::tool_calls_requested;
+use crate::frontend::generation::tool_choice_is_none;
 use crate::frontend::request::has_requested_tools;
 use crate::frontend::tool_declaration;
 use crate::frontend::tool_emulation;
@@ -283,16 +284,24 @@ impl StageOpenAiBackend {
             content: Some(MessageContent::Text("hi".to_string())),
             extra: BTreeMap::new(),
         }];
+        // The choice may be to call none, which hides the support. Any other
+        // stays, so that an invalid one is still what the request reports.
+        let tool_choice_json = native_tools.tool_choice_json.clone().filter(|_| {
+            !request
+                .tool_choice
+                .as_ref()
+                .is_some_and(tool_choice_is_none)
+        });
         let tools = if request.tools.as_ref().is_some_and(has_requested_tools) {
             RenderedToolInputs {
                 tools_json: native_tools.tools_json.clone(),
                 chat_template_kwargs: native_tools.chat_template_kwargs.clone(),
-                // The choice may be to call none, which hides the support.
-                tool_choice_json: None,
+                tool_choice_json,
             }
         } else {
             RenderedToolInputs {
                 tools_json: Some(tool_emulation::SUPPORT_PROBE_TOOLS.to_string()),
+                tool_choice_json,
                 ..RenderedToolInputs::without_tools(options)
             }
         };

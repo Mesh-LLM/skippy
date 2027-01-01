@@ -152,15 +152,35 @@ fn prompt_text_with_tool_choice(
     messages: &[Value],
     tool_choice: Value,
 ) -> InferenceResult<String> {
+    prompt_text_with(
+        backend,
+        template,
+        messages,
+        tool_choice,
+        &json!([lookup_tool()]),
+    )
+}
+
+fn lookup_tool() -> Value {
+    json!({"type": "function", "function": {
+        "name": "lookup",
+        "description": "Read a file",
+        "parameters": {"type": "object", "properties": {"path": {"type": "string"}}}
+    }})
+}
+
+fn prompt_text_with(
+    backend: &StageOpenAiBackend,
+    template: &str,
+    messages: &[Value],
+    tool_choice: Value,
+    tools: &Value,
+) -> InferenceResult<String> {
     let request: GenerationRequest = serde_json::from_value::<ChatCompletionRequest>(json!({
         "model": "test",
         "messages": messages,
         "tool_choice": tool_choice,
-        "tools": [{"type": "function", "function": {
-            "name": "lookup",
-            "description": "Read a file",
-            "parameters": {"type": "object", "properties": {"path": {"type": "string"}}}
-        }}]
+        "tools": tools
     }))
     .unwrap()
     .into();
@@ -236,6 +256,13 @@ fn a_template_without_tool_support_renders_the_turn_after_tool_calls() -> Result
         assert!(prompt.contains("# Earlier tool calls"), "{prompt}");
         assert!(!prompt.contains("- lookup: Read a file"), "{prompt}");
     }
+    for call in [
+        json!("required"),
+        json!({"type": "function", "function": {"name": "lookup"}}),
+    ] {
+        let prompt = prompt_text_with_tool_choice(&backend, GEMMA3_TEMPLATE, &one_result, call)?;
+        assert!(prompt.contains("- lookup: Read a file"), "{prompt}");
+    }
     Ok(())
 }
 
@@ -250,6 +277,21 @@ fn a_conversation_no_rendering_accepts_reports_the_native_error() -> Result<()> 
     messages.insert(1, json!({"role": "assistant", "content": "Let me look."}));
     let error = prompt_text(&backend, GEMMA3_TEMPLATE, &messages).unwrap_err();
     assert!(error.message().contains("must alternate"), "{error}");
+
+    // An invalid choice stays an error, with and without declared tools.
+    for tools in [json!([lookup_tool()]), Value::Null] {
+        for choice in [json!(7), json!("sometimes"), json!({"type": "sometimes"})] {
+            let error = prompt_text_with(
+                &backend,
+                GEMMA3_TEMPLATE,
+                &tool_call_messages(),
+                choice,
+                &tools,
+            )
+            .unwrap_err();
+            assert!(error.message().contains("Invalid tool_choice"), "{error}");
+        }
+    }
 
     // Qwen3 has tool support: its error about the arguments is not hidden by a
     // rendering that would carry them as text.
