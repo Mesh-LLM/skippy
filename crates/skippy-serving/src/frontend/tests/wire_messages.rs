@@ -237,3 +237,26 @@ fn decode_verify_and_stop_messages_carry_the_request_class() {
     .unwrap();
     assert_eq!(served(fused.state), class);
 }
+
+/// A 448 x 448 image is 256 tokens and 16 positions, so the reply starts at a
+/// position far below the token count, and every stage has to use that one.
+#[test]
+fn a_reply_to_an_image_names_its_mrope_position() {
+    let mut message = ReusableDecodeMessage::new(ReusableDecodeMessageArgs {
+        request_id: 11,
+        session_id: 13,
+        prompt_token_count: 283,
+        base_pos_start: 283,
+        sampling: None,
+        sideband_capacity: 1,
+        native_mtp_draft_tokens: 0,
+        request_class: skippy_inference_api::InferenceRequestClass::default(),
+    })
+    .unwrap();
+    message.set_mrope_start(Some(43));
+
+    assert_eq!(message.update(0, 104).unwrap().positions, [43, 43, 43, 0]);
+    let second = message.update(1, 105).unwrap();
+    assert_eq!(second.positions, [44, 44, 44, 0]);
+    assert_eq!(second.pos_start, 284, "the session still counts tokens");
+}

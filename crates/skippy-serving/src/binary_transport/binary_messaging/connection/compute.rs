@@ -367,7 +367,7 @@ fn execute_batched_binary_frame(
             session_key,
             target_token_count,
             &[token_id],
-            &[],
+            &message.positions,
             sampling.as_ref(),
             input,
             true,

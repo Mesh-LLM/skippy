@@ -822,6 +822,18 @@ fn execute_binary_stage_message(
                 message.sampling.as_ref(),
                 runtime.context_tokens_per_lane(),
             );
+            // The reply to an image: the session counts tokens, and only the
+            // sender knows which position comes after the image.
+            if !message.positions.is_empty() {
+                let (predicted, output) = runtime.prefill_final_frame_sampled(
+                    session_id,
+                    &[token_id],
+                    &message.positions,
+                    sampling.as_ref(),
+                    input,
+                )?;
+                return Ok((predicted, vec![predicted], output, None));
+            }
             let draft_tokens = native_mtp_draft_tokens(message, options);
             if !options.native_mtp_enabled || draft_tokens == 0 || dflash_drafts {
                 let (predicted, output) = runtime.decode_frame_sampled(

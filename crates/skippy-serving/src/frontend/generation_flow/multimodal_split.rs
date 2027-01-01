@@ -11,6 +11,7 @@ struct SplitMediaDecode<'a> {
     session_key: &'a str,
     wire_sampling: &'a Option<StageSamplingConfig>,
     prompt_token_count: usize,
+    mrope_start: Option<usize>,
     max_tokens: u32,
 }
 
@@ -111,6 +112,8 @@ impl StageOpenAiBackend {
                     session_key: &session_key,
                     wire_sampling: &wire_sampling,
                     prompt_token_count: prefill.token_count,
+                    mrope_start: (!prefill.positions.is_empty())
+                        .then_some(prefill.position as usize),
                     max_tokens,
                 },
                 &mut lane.stream,
@@ -405,6 +408,7 @@ impl StageOpenAiBackend {
             native_mtp_draft_tokens: 0,
             request_class: request.ids.request_class(),
         })?;
+        decode_message.set_mrope_start(execution.mrope_start);
 
         let decode_result = (|| -> InferenceResult<()> {
             while decoded_tokens < execution.max_tokens as usize {
