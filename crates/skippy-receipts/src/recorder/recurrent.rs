@@ -46,8 +46,7 @@ impl Recorder {
     }
 
     /// Whether the stage keeps recurrent state ([`Self::set_recurrent`]).
-    /// A turn that continues a cached prefix of such a stage gets no
-    /// receipt: the state it started from is not recorded.
+    /// Each turn on such a stage starts from a reported recurrent state.
     pub fn is_recurrent(&self) -> bool {
         self.recurrent.load(Ordering::Relaxed)
     }

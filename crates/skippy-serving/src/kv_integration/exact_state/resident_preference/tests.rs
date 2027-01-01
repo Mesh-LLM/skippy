@@ -808,3 +808,47 @@ fn check_stalled_read(directory: &str) {
     drop(kv);
     root.close().unwrap();
 }
+
+#[test]
+fn receipts_skip_exact_state_staging_and_restore() {
+    let root = tempfile::tempdir().unwrap();
+    let (mut kv, identity) = fixture(root.path());
+    kv.payload = StagePrefixCachePayload::KvRecurrent;
+    spill(&kv, &identity);
+    record_ram(&kv, &identity, 4);
+
+    // Preparing while receipts are active does not read or stage L3 payloads.
+    kv.receipts_active = true;
+    let l3 = kv.l3.as_ref().unwrap();
+    let before = l3.activity().bytes_read;
+    let mut prepared = kv.prepare_local_restore(std::slice::from_ref(&identity));
+    assert_eq!(l3.activity().bytes_read, before);
+    assert_eq!(prepared.staged_tokens(), None);
+    assert!(kv.inflight_fills.lock().unwrap().is_empty());
+
+    let mut runtime = RuntimeState::new_modelless_for_test(1);
+    assert!(
+        kv.restore_prepared_exact_state(&mut runtime, "target", &mut prepared, None)
+            .unwrap()
+            .is_none()
+    );
+
+    // Even if a restore was staged before receipts were checked, an active
+    // stage receipt recorder refuses the import and drops the staged claim.
+    kv.receipts_active = false;
+    let mut staged = kv.prepare_local_restore(std::slice::from_ref(&identity));
+    assert_eq!(staged.staged_tokens(), Some(8));
+    assert_eq!(kv.inflight_fills.lock().unwrap().len(), 1);
+    runtime.set_receipts(Arc::new(crate::receipts::StageReceipts::for_test(0)));
+    assert!(
+        kv.restore_prepared_exact_state(&mut runtime, "target", &mut staged, None)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(staged.staged_tokens(), None);
+    assert!(kv.inflight_fills.lock().unwrap().is_empty());
+
+    drop(staged);
+    drop(kv);
+    root.close().unwrap();
+}
