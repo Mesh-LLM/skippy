@@ -24,6 +24,7 @@ image = { version = "0.25", default-features = false, features = ["jpeg", "png",
 ndarray = "0.17"
 # The default features without `copy-dylibs`: it places DLLs by Cargo's old build directory layout, and stops
 # the build on Windows with Cargo 1.100. ONNX Runtime is linked statically, so there is nothing to place.
+# Keep ort_commit in ci/Dockerfile.gpu aligned with this ort-sys pin (checked by ci_product_contracts.py).
 ort = { version = "=2.0.0-rc.12", default-features = false, features = ["api-24", "download-binaries", "ndarray", "std", "tls-native", "tracing"] }
 unicode-normalization = "0.1"
 

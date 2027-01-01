@@ -1,6 +1,8 @@
 **
 !ci/
 !ci/Dockerfile.gpu
+!ci/ort-static-build/
+!ci/ort-static-build/CMakeLists.txt
 !rust-toolchain.toml
 !scripts/
 !scripts/ci-preserve-cuda-license.sh

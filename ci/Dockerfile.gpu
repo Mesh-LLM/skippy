@@ -83,8 +83,63 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
        done \
     && rm -rf /var/lib/apt/lists/*
 
-# Copying the ROCm toolkit tree omits the host libraries its HSA runtime needs.
+# Jammy ships CMake 3.22.1 (below Skippy's 3.27 and ONNX Runtime's 3.28 minimums).
+# Install it before the optional static ONNX Runtime layer so Rust, Just,
+# sccache, and toolkit bumps keep the ONNX Runtime layer cached.
+ARG TARGETARCH
+RUN test "$(dpkg --print-architecture)" = "$TARGETARCH" \
+    && case "$TARGETARCH" in \
+         amd64) \
+           cmake_arch=x86_64; \
+           cmake_sha=5a1133ff103c71eb5120e2cc3de922733e7d8a26a98ae716397e8676adb367bf ;; \
+         arm64) \
+           cmake_arch=aarch64; \
+           cmake_sha=b4cc788d63112b2749b40627e719eb5d3b8ed8f00c36d77189f4019cfe64bc9e ;; \
+         *) echo "unsupported image architecture: $TARGETARCH" >&2; exit 1 ;; \
+       esac \
+    && cmake_release="cmake-3.31.6-linux-${cmake_arch}" \
+    && curl --fail --location --retry 3 -o /tmp/cmake.tar.gz \
+      "https://github.com/Kitware/CMake/releases/download/v3.31.6/${cmake_release}.tar.gz" \
+    && printf '%s  /tmp/cmake.tar.gz\n' "$cmake_sha" | sha256sum --check \
+    && tar -xzf /tmp/cmake.tar.gz --strip-components=1 -C /usr/local \
+      "${cmake_release}/bin" "${cmake_release}/share" \
+    && rm /tmp/cmake.tar.gz
+
+# pyke.io's prebuilt libonnxruntime.a for ort-sys (=2.0.0-rc.12, ORT 1.24.2) is
+# built on Ubuntu 24.04 and references GLIBC_2.38 __isoc23_strto* symbols,
+# which cannot link on Ubuntu 22.04. Build a static Ubuntu 22.04 archive with
+# stock Jammy GCC 11 for images that compile skippy-cli (runtime amd64/arm64
+# and cuda13 arm64), placed before toolkit/Rust layers for registry caching.
 ARG BACKEND
+COPY ci/ort-static-build/CMakeLists.txt /tmp/ort-static-build/CMakeLists.txt
+RUN if [ "$BACKEND" = runtime ] || { [ "$BACKEND" = cuda13 ] && [ "$TARGETARCH" = arm64 ]; }; then \
+      ort_commit=058787ceead760166e3c50a0a4cba8a833a6f53f \
+      && ort_sha=effd7da5ab292b18618e2d0675daba14dceef62d04ab3d7adf1c0ffb8a4eeb01 \
+      && curl --fail --location --retry 3 -o /tmp/ort.tar.gz \
+        "https://github.com/microsoft/onnxruntime/archive/${ort_commit}.tar.gz" \
+      && printf '%s  /tmp/ort.tar.gz\n' "$ort_sha" | sha256sum --check \
+      && mkdir -p /tmp/ort-src \
+      && tar -xzf /tmp/ort.tar.gz --strip-components=1 -C /tmp/ort-src \
+      && CC=/usr/bin/gcc CXX=/usr/bin/g++ cmake -S /tmp/ort-static-build -B /tmp/ort-build -G Ninja \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_INSTALL_PREFIX=/opt/onnxruntime \
+        -DONNXRUNTIME_SOURCE_DIR=/tmp/ort-src \
+        -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
+        -Donnxruntime_BUILD_UNIT_TESTS=OFF \
+        -Donnxruntime_USE_TELEMETRY=OFF \
+        -Donnxruntime_USE_KLEIDIAI=OFF \
+        -Donnxruntime_CLIENT_PACKAGE_BUILD=ON \
+        --compile-no-warning-as-error \
+      && cmake --build /tmp/ort-build --config Release --parallel "$(nproc)" \
+      && cmake --install /tmp/ort-build \
+      && test -s /opt/onnxruntime/lib/libonnxruntime.a \
+      && raw_syms="$(nm -u /opt/onnxruntime/lib/libonnxruntime.a)" \
+      && bad="$(printf '%s\n' "$raw_syms" | grep -E '__isoc23' || true)" \
+      && if [ -n "$bad" ]; then echo "libonnxruntime.a references glibc 2.38 __isoc23 symbols: $bad" >&2; exit 1; fi; \
+    fi \
+    && rm -rf /tmp/ort.tar.gz /tmp/ort-src /tmp/ort-build /tmp/ort-static-build
+
+# Copying the ROCm toolkit tree omits the host libraries its HSA runtime needs.
 RUN if [ "$BACKEND" = rocm ]; then \
       apt-get update \
       && apt-get install -y --no-install-recommends libdrm-amdgpu1 libdrm2 libelf1 libnuma1 \
@@ -96,7 +151,6 @@ COPY --from=toolkit /usr/local/ /usr/local/
 COPY --from=toolkit /opt/ /opt/
 
 ARG TOOLKIT_VERSION
-ARG TARGETARCH
 
 LABEL org.opencontainers.image.source="https://github.com/Mesh-LLM/skippy" \
       org.opencontainers.image.description="Skippy ${BACKEND} CI toolchain" \
@@ -118,31 +172,23 @@ ENV CARGO_HOME=/opt/rust/cargo \
     NVIDIA_VISIBLE_DEVICES=all \
     NVIDIA_DRIVER_CAPABILITIES=compute,utility
 
-# Jammy ships CMake 3.22.1 (below 3.27) and does not package rustup, so
-# install pinned, checksum-verified releases alongside just and sccache.
+# Jammy does not package rustup, so install pinned, checksum-verified releases
+# alongside just and sccache.
 RUN test "$(dpkg --print-architecture)" = "$TARGETARCH" \
     && case "$TARGETARCH" in \
          amd64) \
            rust_arch=x86_64; \
-           cmake_sha=5a1133ff103c71eb5120e2cc3de922733e7d8a26a98ae716397e8676adb367bf; \
            rustup_sha=dd881cd289f588cae10e098b675fe77e2dc66cba7246a2ef2381f33a0f363c13; \
            just_sha=409044617b6f06517c1035e55ca38c8c856ff8b650e41bc2aa1ef82d5903a23e; \
            sccache_sha=c9f6c5a3ae84d9da0956b28c357a365827bda33f3383647fc0b67484c74a5ea9 ;; \
          arm64) \
            rust_arch=aarch64; \
-           cmake_sha=b4cc788d63112b2749b40627e719eb5d3b8ed8f00c36d77189f4019cfe64bc9e; \
            rustup_sha=62688ed6e38d7331725d3d7d6029811188350be85d74f07f6edf22929a8a9125; \
            just_sha=23871b1702bfd550fb5f901778fd4290ecf2ee034a45a889fbe96d89b188086d; \
            sccache_sha=505324daad5fcbb1a3cab5d57d26ef42baf4d10b236df7de93a008196f1f2230 ;; \
          *) echo "unsupported image architecture: $TARGETARCH" >&2; exit 1 ;; \
        esac \
-    && cmake_release="cmake-3.31.6-linux-${rust_arch}" \
     && sccache_release="sccache-v0.20.1-${rust_arch}-unknown-linux-musl" \
-    && curl --fail --location --retry 3 -o /tmp/cmake.tar.gz \
-      "https://github.com/Kitware/CMake/releases/download/v3.31.6/${cmake_release}.tar.gz" \
-    && printf '%s  /tmp/cmake.tar.gz\n' "$cmake_sha" | sha256sum --check \
-    && tar -xzf /tmp/cmake.tar.gz --strip-components=1 -C /usr/local \
-      "${cmake_release}/bin" "${cmake_release}/share" \
     && curl --fail --location --retry 3 -o /usr/local/bin/rustup-init \
       "https://static.rust-lang.org/rustup/archive/1.29.4/${rust_arch}-unknown-linux-gnu/rustup-init" \
     && printf '%s  /usr/local/bin/rustup-init\n' "$rustup_sha" | sha256sum --check \
@@ -156,7 +202,7 @@ RUN test "$(dpkg --print-architecture)" = "$TARGETARCH" \
     && printf '%s  /tmp/sccache.tar.gz\n' "$sccache_sha" | sha256sum --check \
     && tar -xzf /tmp/sccache.tar.gz --strip-components=1 -C /usr/local/bin \
       "${sccache_release}/sccache" \
-    && rm /tmp/cmake.tar.gz /tmp/just.tar.gz /tmp/sccache.tar.gz
+    && rm /tmp/just.tar.gz /tmp/sccache.tar.gz
 
 RUN groupadd --gid 1001 runner \
     && useradd --uid 1001 --gid 1001 --create-home runner \
@@ -197,6 +243,12 @@ RUN --network=none image_probe_dir="$(mktemp -d)" \
     && clang++ -std=c++23 -stdlib=libc++ -Wall -Wextra -Werror -fuse-ld=lld -fsanitize=address,undefined \
       "$image_probe_dir/probe23.cpp" -o "$image_probe_dir/cpp23-probe" \
     && "$image_probe_dir/cpp23-probe" \
+    && if [ "$BACKEND" = runtime ] || { [ "$BACKEND" = cuda13 ] && [ "$TARGETARCH" = arm64 ]; }; then \
+         printf '#include <stdint.h>\n#include <string.h>\ntypedef struct { const void *(*GetApi)(uint32_t); const char *(*GetVersionString)(void); } OrtApiBase;\nextern const OrtApiBase *OrtGetApiBase(void);\nint main(void) { const OrtApiBase *b = OrtGetApiBase(); return b && b->GetApi(24) && strcmp(b->GetVersionString(), "1.24.2") == 0 ? 0 : 1; }\n' > "$image_probe_dir/ort.c" \
+         && clang -fuse-ld=mold "$image_probe_dir/ort.c" /opt/onnxruntime/lib/libonnxruntime.a -lstdc++ -lm -ldl -lpthread -o "$image_probe_dir/ort-probe" \
+         && "$image_probe_dir/ort-probe" \
+         && check_abi_ceiling "$image_probe_dir/ort-probe"; \
+       fi \
     && if [ "$BACKEND" = runtime ]; then \
          test ! -e /usr/local/cuda && test ! -e /opt/rocm; \
        elif [ "$BACKEND" = cuda12 ]; then \
