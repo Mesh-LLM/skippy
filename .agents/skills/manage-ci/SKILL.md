@@ -98,6 +98,9 @@ contract; no downstream product's workflow topology applies here.
   requires its actual admission/CI/inference jobs, not a fork-controlled job name.
   Its run title is the candidate SHA; GitHub records main in `workflow_run` run
   metadata. Keep aggregate wake routing and concurrency bound to that title.
+- `.github/workflows/windows-tests.yml` runs Clippy on hosted Windows, and the
+  Rust tests that need neither a native engine nor the llama.cpp sources. It is
+  outside `ci.yml` and `PR checks`, so it never gates a merge or a release.
 - `.github/workflows/deny.yml` runs `just deny` against the RustSec advisory
   database (policy in `deny.toml`) for both the main and `skippy-api-rs`
   workspaces on pushes to main, on PRs that touch a manifest, a lockfile or

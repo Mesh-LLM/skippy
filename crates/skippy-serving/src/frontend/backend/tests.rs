@@ -438,6 +438,28 @@ fn embedded_non_chat_test_mode(config: skippy_protocol::StageConfig) -> Inferenc
 }
 
 #[test]
+/// A capacity reservation shrinks only as the session it names is filled.
+fn text_requests_reserve_capacity_for_the_session_they_fill() {
+    let ids =
+        InferenceGenerationIds::new_with_trust(InferenceCacheHints::default(), None, false, None);
+    let mut config = hooks_test_backend(None).config.clone();
+    assert_eq!(
+        embedded_non_chat_test_mode(config.clone()).runtime_session_key(&ids),
+        ids.session_label
+    );
+    config.downstream = Some(skippy_protocol::PeerConfig {
+        persistent_lane_marker: false,
+        stage_id: "stage-1".to_string(),
+        stage_index: 1,
+        endpoint: "127.0.0.1:0".to_string(),
+    });
+    assert_eq!(
+        embedded_non_chat_test_mode(config).runtime_session_key(&ids),
+        ids.session_id_string()
+    );
+}
+
+#[test]
 /// Allow non-chat execution for a complete, unsplit embedded model.
 fn embedded_stage_zero_admits_unsplit_local_non_chat_topology() {
     let mut backend = hooks_test_backend(None);

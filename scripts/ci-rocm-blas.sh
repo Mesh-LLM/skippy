@@ -10,8 +10,18 @@ if [[ "${installed%%-*}" != "$version" || "$(uname -m)" != x86_64 ]]; then
   exit 1
 fi
 
-case "$installed" in
-  *~22.04)
+# Some compiler images report only the toolkit version. In that case use
+# the container's Ubuntu release to select the pinned BLAS packages.
+if [[ "$installed" == "$version" ]]; then
+  unset ID VERSION_ID
+  source /etc/os-release
+  distro="${ID:-}-${VERSION_ID:-}"
+else
+  distro="ubuntu-${installed##*~}"
+fi
+
+case "$distro" in
+  ubuntu-22.04)
     packages="$(cat <<'PACKAGES'
 a79f4baa3e8989be56937d0f477089d443d47ca8ed65668c7dd84e6f01c0a4f9 h/hipblas/hipblas_3.2.0.70204-93~22.04_amd64.deb
 0e54948e117d8f295c1cbb97a0b9f9f98831896237b99eb323ca2812c0dff42a h/hipblas-common-dev/hipblas-common-dev_1.4.0.70204-93~22.04_amd64.deb
@@ -24,7 +34,7 @@ b242b9bfbf32f3478c4750d0467ac35df8ffc0b3212950ae6de8b1e8f4b5b125 r/rocblas-dev/r
 PACKAGES
 )"
     ;;
-  *~24.04)
+  ubuntu-24.04)
     packages="$(cat <<'PACKAGES'
 e423d5ac2309547cc7f9817243c4be0b0b28f6d386faa8e678c336529809a582 h/hipblas/hipblas_3.2.0.70204-93~24.04_amd64.deb
 35c5c313e70a71240f207d253a682616dd0c8a6fe5413f1330f309ca755b6e35 h/hipblas-common-dev/hipblas-common-dev_1.4.0.70204-93~24.04_amd64.deb
@@ -38,7 +48,7 @@ PACKAGES
 )"
     ;;
   *)
-    echo "ROCm BLAS overlay supports ~22.04 and ~24.04 compiler images, found $installed" >&2
+    echo "ROCm BLAS overlay requires Ubuntu 22.04 or 24.04, found $distro (ROCm $installed)" >&2
     exit 1
     ;;
 esac

@@ -313,10 +313,8 @@ impl EmbeddedPrefill<'_, '_> {
                 self.backend.evict_embedded_stage0_resident_prefix(
                     session_key,
                     request.ids,
-                    Some(
-                        u64::try_from(prefill_tokens.len().saturating_sub(pos_start))
-                            .unwrap_or(u64::MAX),
-                    ),
+                    u64::try_from(prefill_tokens.len().saturating_sub(pos_start))
+                        .unwrap_or(u64::MAX),
                 )?;
                 let scheduler_session_key = session_key.to_owned();
                 let scheduler_message = message.clone();
@@ -559,7 +557,6 @@ impl EmbeddedPrefill<'_, '_> {
             return Err(InferenceError::cancelled("request cancelled"));
         }
         let lane_pool = self.lane_pool;
-        let session_key = self.session_key;
         let request_id = request.ids.request_id;
         let session_id = request.ids.session_id;
         let message = generation_config_message(
@@ -632,10 +629,6 @@ impl EmbeddedPrefill<'_, '_> {
             self.backend
                 .telemetry
                 .emit("stage.openai_prefill_calibration", calibration_attrs);
-        }
-        if metrics.chain_cache_restored {
-            self.backend
-                .evict_embedded_stage0_resident_prefix(session_key, request.ids, None)?;
         }
         Ok(())
     }

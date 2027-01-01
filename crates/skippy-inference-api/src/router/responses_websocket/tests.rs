@@ -103,8 +103,12 @@ impl InferenceBackend for SocketBackend {
                 ])))
             }
             _ => {
+                let schema = request.response_format.as_ref();
+                let text = match schema.and_then(|format| format.schema_json()) {
+                    Some(schema) => schema.to_string(),
+                    None => format!("echo: {}", messages_to_plain_prompt(&request.messages)),
+                };
                 let model = request.model;
-                let text = format!("echo: {}", messages_to_plain_prompt(&request.messages));
                 Ok(Box::pin(stream::iter([
                     Ok(GenerationEvent::delta(model.clone(), text)),
                     Ok(GenerationEvent::usage(model.clone(), Usage::new(3, 2))),
@@ -222,6 +226,33 @@ fn completed(events: &[Value]) -> &Value {
         .iter()
         .find(|event| event["type"] == "response.completed")
         .expect("completed response")
+}
+
+#[tokio::test]
+async fn websocket_turns_keep_the_order_of_the_schema() {
+    let server = serve(
+        Arc::new(SocketBackend::default()),
+        config(ResponsesSessionConfig::default()),
+    )
+    .await;
+    let mut socket = connect(server.address).await;
+    let schema = r#"{"type":"object","properties":{"steps":{},"answer":{}}}"#;
+    let mut fields =
+        format!(r#""text":{{"format":{{"type":"json_schema","name":"a","schema":{schema}}}}}"#);
+    for turn in ["first", "inherited"] {
+        let event = format!(r#"{{"type":"response.create","model":"m","input":"hi",{fields}}}"#);
+        socket
+            .send(ClientMessage::Text(event.into()))
+            .await
+            .unwrap();
+        let events = terminal(&mut socket).await;
+        let response = &completed(&events)["response"];
+        assert_eq!(
+            response["output"][0]["content"][0]["text"], schema,
+            "{turn} turn"
+        );
+        fields = format!(r#""previous_response_id":{}"#, response["id"]);
+    }
 }
 
 #[tokio::test]
