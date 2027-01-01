@@ -1,5 +1,7 @@
 //! The CUDA owner of the resident engine.
 
+#![allow(unsafe_code, reason = "CUDA driver API FFI boundary")]
+
 mod driver;
 mod native_draft;
 mod resident;

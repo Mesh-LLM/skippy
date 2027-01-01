@@ -1,5 +1,9 @@
 //! Native logging smoke tests use a matching locally built runtime bundle.
 #![cfg(feature = "dynamic-native-runtime")]
+#![allow(
+    clippy::disallowed_methods,
+    reason = "smoke tests read fixture bundle and model locations from the environment"
+)]
 
 use std::{path::PathBuf, process::Command};
 
