@@ -1,0 +1,1005 @@
+From 0799e9c02fa5891fff99c2ca3bf8e3f49b97e35e Mon Sep 17 00:00:00 2001
+From: Skippy CI <ci@skippy.local>
+Date: Fri, 25 Dec 2026 06:34:39 +1300
+Subject: [PATCH] perf(metal): share Inkling expert panels across prompt and
+ decode
+
+Read the same lossless panel layout for dot, MMA and one-token
+expert products. Keep reduction order and scaling intact. Wrap
+the original file ranges only as needed and retain fallback
+buffers through completion of unretained command buffers.
+
+Check both matrix shapes at ordinary and non-page-aligned mapped
+addresses against the independent byte reconstruction oracle.
+---
+ ggml/src/ggml-metal/ggml-metal-device.cpp    |  24 ++-
+ ggml/src/ggml-metal/ggml-metal-device.h      |   7 +-
+ ggml/src/ggml-metal/ggml-metal-device.m      | 175 +++++++++++++++++--
+ ggml/src/ggml-metal/ggml-metal-fusion.cpp    |   9 +
+ ggml/src/ggml-metal/ggml-metal-ops.cpp       |  53 +++---
+ ggml/src/ggml-metal/ggml-metal.cpp           |  20 ++-
+ ggml/src/ggml-metal/kernels/mul_mv.metal     | 103 +++++++++++
+ ggml/src/ggml-metal/kernels/mul_mv_mma.metal | 155 +++++++++++++---
+ tests/test-skippy-nvfp4-routing-metal.cpp    |  36 +++-
+ 9 files changed, 501 insertions(+), 81 deletions(-)
+
+diff --git a/ggml/src/ggml-metal/ggml-metal-device.cpp b/ggml/src/ggml-metal/ggml-metal-device.cpp
+index a16e74ffd..06a9200aa 100644
+--- a/ggml/src/ggml-metal/ggml-metal-device.cpp
++++ b/ggml/src/ggml-metal/ggml-metal-device.cpp
+@@ -1033,11 +1033,26 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv_mma(ggml_
+     return res;
+ }
+ 
++// Source five is an optional read-only mirror of the original matrix.
++// Reject partial views and incompatible panels before choosing any reader.
++bool ggml_metal_has_expert_panels(const ggml_tensor * op) {
++    const auto * w = op->src[0];
++    const auto * t = op->src[5];
++    return t && t->buffer && t->data && !t->view_src && t->op == GGML_OP_NONE &&
++        t->type == GGML_TYPE_I8 && t->ne[0] == 576 && t->ne[1] == 72*w->ne[0]/32 &&
++        t->ne[2] == w->ne[2] && t->ne[3] == 1 && ggml_is_contiguous(t) &&
++        w->type == GGML_TYPE_NVFP4 && (w->ne[0] == 2304 || w->ne[0] == 1152) &&
++        w->ne[1] == 2304 && w->ne[2] == 128 && w->ne[3] == 1 && !w->view_src &&
++        ggml_is_contiguous(w) && ggml_nbytes(t) == ggml_nbytes(w) &&
++        !getenv("GGML_METAL_EXPERT_PANELS_OFF");
++}
++
+ // the MMA MUL_MAT_ID kernels have many threadgroups (output blocks x expert tiles), so few simdgroups split K: 16 output rows
+ // and 4 simdgroups were fastest for the 2304 x 2304 and 2304 x 1152 experts of Inkling 2 Mini on an M5 Max (1, 2, 4 x 1..8 tried)
+-ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv_mma_id(ggml_metal_library_t lib, const ggml_tensor * op, bool * scaled) {
++ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv_mma_id(ggml_metal_library_t lib, const ggml_tensor * op, bool * scaled, bool * panels) {
+ 
+     *scaled = false;
++    *panels = false;
+ 
+     char base[256];
+     char name[256];
+@@ -1071,7 +1086,12 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv_mma_id(gg
+         const ggml_tensor * scale = ggml_get_src_scale(op, 0);
+         *scaled = scale && scale->type == GGML_TYPE_F32 && ggml_is_vector(scale) &&
+             scale->ne[0] == 128 && ggml_is_contiguous(scale) && !getenv("GGML_METAL_EXPERT_SCALE_OFF");
+-        snprintf(base, 256, "kernel_mul_mv_mma_id_nvfp4_pairs%s", *scaled ? "_scaled" : "");
++        *panels = *scaled && ggml_metal_has_expert_panels(op);
++        if (*panels) {
++            snprintf(base, 256, "kernel_panel_expert_short");
++        } else {
++            snprintf(base, 256, "kernel_mul_mv_mma_id_nvfp4_pairs%s", *scaled ? "_scaled" : "");
++        }
+     } else {
+         snprintf(base, 256, "kernel_mul_mv_mma_id_%s%s_f32_nt%d", ggml_type_name(tsrc0), nvfp4d ? "d" : "", nt);
+     }
+diff --git a/ggml/src/ggml-metal/ggml-metal-device.h b/ggml/src/ggml-metal/ggml-metal-device.h
+index 43f15207e..c0e2dcc4f 100644
+--- a/ggml/src/ggml-metal/ggml-metal-device.h
++++ b/ggml/src/ggml-metal/ggml-metal-device.h
+@@ -148,7 +148,7 @@ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv_mm
+ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv_mma_auto   (ggml_metal_library_t lib, const struct ggml_tensor * op, bool add);
+ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mm            (ggml_metal_library_t lib, const struct ggml_tensor * op);
+ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv            (ggml_metal_library_t lib, const struct ggml_tensor * op);
+-struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv_mma_id     (ggml_metal_library_t lib, const struct ggml_tensor * op, bool * scaled);
++struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv_mma_id     (ggml_metal_library_t lib, const struct ggml_tensor * op, bool * scaled, bool * panels);
+ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mm_id_map0    (ggml_metal_library_t lib, int ne02, int ne20, int nr1);
+ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mm_id_zero    (ggml_metal_library_t lib);
+ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mm_id         (ggml_metal_library_t lib, const struct ggml_tensor * op, bool scale, bool situ, bool packed, bool vector_weights, int nr1, bool chain, bool register_tiles);
+@@ -401,6 +401,11 @@ struct ggml_metal_fusion_info * ggml_metal_device_get_fusion_info(ggml_metal_dev
+ typedef struct ggml_metal_buffer * ggml_metal_buffer_t;
+ 
+ ggml_metal_buffer_t ggml_metal_buffer_init(ggml_metal_device_t dev, size_t size, bool shared);
++struct ggml_metal_buffer_id ggml_metal_expert_matrix(ggml_metal_encoder_t enc, const struct ggml_tensor * mm, bool panels);
++bool ggml_metal_has_expert_panels(const struct ggml_tensor * op);
++bool ggml_metal_buffer_is_deferred(ggml_metal_buffer_t buf);
++void ggml_metal_buffer_free_deferred(ggml_metal_buffer_t buf);
++ggml_metal_buffer_t ggml_metal_buffer_map_deferred(ggml_metal_device_t dev, void * ptr, size_t size);
+ ggml_metal_buffer_t ggml_metal_buffer_map (ggml_metal_device_t dev, void * ptr, size_t size, size_t max_tensor_size);
+ 
+ void   ggml_metal_buffer_free     (ggml_metal_buffer_t buf);
+diff --git a/ggml/src/ggml-metal/ggml-metal-device.m b/ggml/src/ggml-metal/ggml-metal-device.m
+index f44d6395d..655b79330 100644
+--- a/ggml/src/ggml-metal/ggml-metal-device.m
++++ b/ggml/src/ggml-metal/ggml-metal-device.m
+@@ -1039,6 +1039,8 @@ struct ggml_metal_pipeline_with_params ggml_metal_library_compile_pipeline(ggml_
+ //
+ 
+ struct ggml_metal_encoder {
++    id<MTLCommandBuffer> owner;
++    NSMutableSet * fallback_weights;
+     id<MTLComputeCommandEncoder> obj;
+ };
+ 
+@@ -1047,6 +1049,7 @@ ggml_metal_encoder_t ggml_metal_encoder_init(ggml_metal_cmd_buf_t cmd_buf_raw, b
+ 
+     id<MTLCommandBuffer> cmd_buf = (id<MTLCommandBuffer>) cmd_buf_raw;
+ 
++    res->owner = cmd_buf;
+     if (concurrent) {
+         res->obj = [cmd_buf computeCommandEncoderWithDispatchType: MTLDispatchTypeConcurrent];
+     } else {
+@@ -2509,6 +2512,12 @@ static void ggml_metal_device_disable_tensor(ggml_metal_device_t dev) {
+ };
+ 
+ struct ggml_metal_buffer {
++    // An isolated mmap range can be read by the CPU without registering
++    // it as a Metal allocation. Only these ranges have a source lock.
++    NSLock * source_lock;
++    id<MTLBuffer> source;
++    bool keep_source;
++
+     void * all_data;
+     size_t all_size;
+ 
+@@ -2771,6 +2780,59 @@ ggml_metal_buffer_t ggml_metal_buffer_init(ggml_metal_device_t dev, size_t size,
+     return res;
+ }
+ 
++bool ggml_metal_buffer_is_deferred(ggml_metal_buffer_t buf) {
++    return buf->source_lock != nil;
++}
++
++ggml_metal_buffer_t ggml_metal_buffer_map_deferred(ggml_metal_device_t dev, void * ptr, size_t size) {
++    const size_t page = sysconf(_SC_PAGESIZE);
++    const size_t max_size = ggml_metal_device_get_props(dev)->max_buffer_size;
++    if (!ptr || size == 0 || max_size < 2*page || size > max_size - 2*page) {
++        return NULL;
++    }
++    ggml_metal_buffer_t buf = calloc(1, sizeof(struct ggml_metal_buffer));
++    if (!buf) {
++        return NULL;
++    }
++    buf->source_lock = [NSLock new];
++    if (!buf->source_lock) {
++        free(buf);
++        return NULL;
++    }
++    buf->dev = dev;
++    buf->all_data = ptr;
++    buf->all_size = size;
++    buf->is_shared = true;
++    return buf;
++}
++
++// These buffers own neither a residency set nor the model's mapping.
++void ggml_metal_buffer_free_deferred(ggml_metal_buffer_t buf) {
++    GGML_ASSERT(buf->source_lock);
++    [buf->source release];
++    [buf->source_lock release];
++    free(buf);
++}
++
++// newBufferWithBytesNoCopy requires a page-aligned pointer and length.
++// The tensor itself can begin at any GGUF-aligned offset inside the page.
++static id<MTLBuffer> ggml_metal_wrap_source(ggml_metal_buffer_t buf) {
++    const size_t page = sysconf(_SC_PAGESIZE);
++    const size_t extra = (uintptr_t) buf->all_data % page;
++    const size_t size = ((buf->all_size + extra + page - 1)/page)*page;
++    return [buf->dev->mtl_device newBufferWithBytesNoCopy:(char *) buf->all_data - extra
++                                                   length:size
++                                                  options:MTLResourceStorageModeShared
++                                              deallocator:nil];
++}
++
++static struct ggml_metal_buffer_id ggml_metal_source_id(
++        ggml_metal_buffer_t buf, const struct ggml_tensor * t, id<MTLBuffer> source) {
++    const size_t offset = (uintptr_t) t->data - (uintptr_t) buf->all_data;
++    GGML_ASSERT(source && offset <= buf->all_size && ggml_nbytes(t) <= buf->all_size - offset);
++    return (struct ggml_metal_buffer_id) { source, offset + (uintptr_t) buf->all_data % sysconf(_SC_PAGESIZE) };
++}
++
+ ggml_metal_buffer_t ggml_metal_buffer_map(ggml_metal_device_t dev, void * ptr, size_t size, size_t max_tensor_size) {
+     char span_detail[32];
+     snprintf(span_detail, sizeof(span_detail), "%zu bytes", size);
+@@ -3000,26 +3062,47 @@ bool ggml_metal_pack_expert_panels(ggml_metal_device_t dev, const struct ggml_te
+         if (!pass.pipeline) {
+             return false;
+         }
+-        id<MTLCommandBuffer> cmd = [dev->mtl_queue commandBuffer];
+-        id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
+-        if (!enc) {
+-            return false;
+-        }
+-        [enc setComputePipelineState:(id<MTLComputePipelineState>) ggml_metal_pipeline_get_obj(pass.pipeline)];
+-        for (size_t i = 0; i < count; ++i) {
+-            struct ggml_metal_buffer_id in  = ggml_metal_buffer_get_id(src[i]->buffer->context, src[i]);
+-            struct ggml_metal_buffer_id out = ggml_metal_buffer_get_id(dst[i]->buffer->context, dst[i]);
+-            const int32_t k = (int32_t) src[i]->ne[0];
+-            [enc setBuffer:in.metal  offset:in.offs  atIndex:0];
+-            [enc setBuffer:out.metal offset:out.offs atIndex:1];
+-            [enc setBytes:&k length:sizeof(k) atIndex:2];
+-            [enc dispatchThreadgroups:MTLSizeMake(ggml_nbytes(src[i])/576/4, 1, 1)
+-                threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
++        // Pack at most one gate/up and down pair per submission. The
++        // command retains its inputs until completion, then the temporary
++        // views can disappear before the next pair is registered.
++        for (size_t first = 0; first < count; first += 2) {
++            @autoreleasepool {
++                id<MTLCommandBuffer> cmd = [dev->mtl_queue commandBuffer];
++                id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
++                if (!enc) {
++                    return false;
++                }
++                [enc setComputePipelineState:(id<MTLComputePipelineState>) ggml_metal_pipeline_get_obj(pass.pipeline)];
++                for (size_t i = first; i < count && i < first + 2; ++i) {
++                    ggml_metal_buffer_t raw = src[i]->buffer->context;
++                    struct ggml_metal_buffer_id in;
++                    if (raw->source_lock) {
++                        id<MTLBuffer> view = [ggml_metal_wrap_source(raw) autorelease];
++                        if (!view) {
++                            [enc endEncoding];
++                            return false;
++                        }
++                        in = ggml_metal_source_id(raw, src[i], view);
++                    } else {
++                        in = ggml_metal_buffer_get_id(raw, src[i]);
++                    }
++                    const struct ggml_metal_buffer_id out = ggml_metal_buffer_get_id(dst[i]->buffer->context, dst[i]);
++                    const int32_t k = (int32_t) src[i]->ne[0];
++                    [enc setBuffer:in.metal offset:in.offs atIndex:0];
++                    [enc setBuffer:out.metal offset:out.offs atIndex:1];
++                    [enc setBytes:&k length:sizeof(k) atIndex:2];
++                    [enc dispatchThreadgroups:MTLSizeMake(ggml_nbytes(src[i])/576/4, 1, 1)
++                        threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
++                }
++                [enc endEncoding];
++                [cmd commit];
++                [cmd waitUntilCompleted];
++                if (cmd.status != MTLCommandBufferStatusCompleted) {
++                    return false;
++                }
++            }
+         }
+-        [enc endEncoding];
+-        [cmd commit];
+-        [cmd waitUntilCompleted];
+-        return cmd.status == MTLCommandBufferStatusCompleted;
++        return true;
+     }
+ }
+ 
+@@ -3340,9 +3423,63 @@ void ggml_metal_buffer_clear(ggml_metal_buffer_t buf, uint8_t value) {
+     }
+ }
+ 
++// Queue submissions use unretained references. Keep each raw fallback
++// alive through all commands using it, including concurrent model contexts.
++// Consecutive fallback tokens reuse the same view. A later packed dispatch
++// releases the model's reference without disturbing in-flight reads.
++struct ggml_metal_buffer_id ggml_metal_expert_matrix(
++        ggml_metal_encoder_t enc, const struct ggml_tensor * mm, bool panels) {
++    const struct ggml_tensor * w = mm->src[0];
++    ggml_backend_buffer_t base = w->view_src ? w->view_src->buffer : w->buffer;
++    ggml_metal_buffer_t buf = base->context;
++    if (panels) {
++        if (buf->source_lock) {
++            [buf->source_lock lock];
++            if (!buf->keep_source) {
++                [buf->source release];
++                buf->source = nil;
++            }
++            [buf->source_lock unlock];
++        }
++        return ggml_metal_buffer_get_id(mm->src[5]->buffer->context, mm->src[5]);
++    }
++    if (!buf->source_lock) {
++        return ggml_metal_buffer_get_id(buf, w);
++    }
++    if (!enc->fallback_weights) {
++        NSMutableSet * held = [NSMutableSet set];
++        [enc->owner addCompletedHandler:^(id<MTLCommandBuffer> cb) {
++            GGML_UNUSED(cb);
++            [held removeAllObjects];
++        }];
++        enc->fallback_weights = held;
++    }
++    [buf->source_lock lock];
++    if (!buf->source) {
++        buf->source = ggml_metal_wrap_source(buf);
++    }
++    struct ggml_metal_buffer_id res = ggml_metal_source_id(buf, w, buf->source);
++    [enc->fallback_weights addObject:buf->source];
++    [buf->source_lock unlock];
++    return res;
++}
++
+ struct ggml_metal_buffer_id ggml_metal_buffer_get_id(ggml_metal_buffer_t buf, const struct ggml_tensor * t) {
+     struct ggml_metal_buffer_id res = { nil, 0 };
+ 
++    if (buf->source_lock) {
++        // A generic consumer can retain its buffer ID beyond this call.
++        // Keep that mapping stable until the model releases it.
++        [buf->source_lock lock];
++        buf->keep_source = true;
++        if (!buf->source) {
++            buf->source = ggml_metal_wrap_source(buf);
++        }
++        res = ggml_metal_source_id(buf, t, buf->source);
++        [buf->source_lock unlock];
++        return res;
++    }
++
+     const int64_t tsize = ggml_nbytes(t);
+ 
+     // find the view that contains the tensor fully
+diff --git a/ggml/src/ggml-metal/ggml-metal-fusion.cpp b/ggml/src/ggml-metal/ggml-metal-fusion.cpp
+index bef522675..7155ecfca 100644
+--- a/ggml/src/ggml-metal/ggml-metal-fusion.cpp
++++ b/ggml/src/ggml-metal/ggml-metal-fusion.cpp
+@@ -101,6 +101,15 @@ static bool ggml_metal_fusion_overlap(const ggml_tensor * a, const ggml_tensor *
+     ggml_backend_buffer_t ba = a->view_src ? a->view_src->buffer : a->buffer;
+     ggml_backend_buffer_t bb = b->view_src ? b->view_src->buffer : b->buffer;
+ 
++    // A deferred file range has stable host addresses even while it has
++    // no Metal allocation. Checking aliases must not bind the raw weights.
++    if (ggml_metal_buffer_is_deferred((ggml_metal_buffer_t) ba->context) ||
++        ggml_metal_buffer_is_deferred((ggml_metal_buffer_t) bb->context)) {
++        const uintptr_t x = (uintptr_t) a->data;
++        const uintptr_t y = (uintptr_t) b->data;
++        return x <= y ? y - x < ggml_nbytes(a) : x - y < ggml_nbytes(b);
++    }
++
+     const ggml_metal_buffer_id bid_a = ggml_metal_buffer_get_id((ggml_metal_buffer_t) ba->context, a);
+     const ggml_metal_buffer_id bid_b = ggml_metal_buffer_get_id((ggml_metal_buffer_t) bb->context, b);
+ 
+diff --git a/ggml/src/ggml-metal/ggml-metal-ops.cpp b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+index abb9890b4..fbb62f4d6 100644
+--- a/ggml/src/ggml-metal/ggml-metal-ops.cpp
++++ b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+@@ -3758,7 +3758,7 @@ int ggml_metal_op_mul_mat_id(ggml_metal_op_t ctx, int idx) {
+     GGML_ASSERT(ne03 == 1);
+     GGML_ASSERT(ne13 == 1);
+ 
+-    ggml_metal_buffer_id bid_src0 = ggml_metal_get_buffer_id(op->src[0]);
++    ggml_metal_buffer_id bid_src0 = {};
+     ggml_metal_buffer_id bid_src1 = ggml_metal_get_buffer_id(op->src[1]);
+     ggml_metal_buffer_id bid_src2 = ggml_metal_get_buffer_id(op->src[2]);
+     ggml_metal_buffer_id bid_dst  = ggml_metal_get_buffer_id(op);
+@@ -3799,7 +3799,11 @@ int ggml_metal_op_mul_mat_id(ggml_metal_op_t ctx, int idx) {
+             }
+         }
+         if (!pair || n_fuse > 1) {
+-            const char * name = pair ? "kernel_expert_token_pair" : "kernel_expert_token_down";
++            const bool panels = ggml_metal_has_expert_panels(op);
++            const char * name = panels
++                ? (pair ? "kernel_panel_token_pair" : "kernel_panel_token_down")
++                : (pair ? "kernel_expert_token_pair" : "kernel_expert_token_down");
++            bid_src0 = ggml_metal_expert_matrix(enc, op, panels);
+             auto pipeline = ggml_metal_library_get_pipeline(lib, name);
+             if (!pipeline.pipeline) {
+                 pipeline = ggml_metal_library_compile_pipeline(lib, name, name, nullptr);
+@@ -3811,7 +3815,7 @@ int ggml_metal_op_mul_mat_id(ggml_metal_op_t ctx, int idx) {
+             ggml_metal_encoder_set_buffer(enc, bid_dst, 3);
+             ggml_metal_encoder_set_buffer(enc, bid_src2, 4);
+             ggml_metal_encoder_set_buffer(enc, ggml_metal_get_buffer_id(token_scale), 5);
+-            ggml_metal_encoder_dispatch_threadgroups(enc, 288, ne20, 1, 32, 4, 1);
++            ggml_metal_encoder_dispatch_threadgroups(enc, panels && pair ? 144 : 288, ne20, 1, 32, panels ? 8 : 4, 1);
+             return n_fuse;
+         }
+     }
+@@ -3832,7 +3836,8 @@ int ggml_metal_op_mul_mat_id(ggml_metal_op_t ctx, int idx) {
+         ggml_metal_buffer_id bid_ind = bid_ids;
+         bid_ind.offs -= 16;
+ 
+-        auto pipeline_mma = ggml_metal_library_get_pipeline_mul_mv_mma_id(lib, op, &scale_in_store);
++        bool use_panels = false;
++        auto pipeline_mma = ggml_metal_library_get_pipeline_mul_mv_mma_id(lib, op, &scale_in_store, &use_panels);
+ 
+         const int nblk = (ne01 + pipeline_mma.nr0 - 1)/pipeline_mma.nr0;
+ 
+@@ -3868,7 +3873,7 @@ int ggml_metal_op_mul_mat_id(ggml_metal_op_t ctx, int idx) {
+         // Both products of a short Inkling expert chain have the same output
+         // layout and launch dimensions. Keep each projection's original kernel,
+         // per-expert scale and masked-row clearing.
+-        auto project = [&](ggml_tensor * mm, ggml_metal_pipeline_with_params pipeline) {
++        auto project = [&](ggml_tensor * mm, ggml_metal_pipeline_with_params pipeline, bool panels) {
+             const auto output = ggml_metal_get_buffer_id(mm);
+             ggml_metal_kargs_mul_mm_id_zero zero = { ne0, nb1, nb2, nb21 };
+             ggml_metal_encoder_set_pipeline(enc, ggml_metal_library_get_pipeline_mul_mm_id_zero(lib));
+@@ -3915,7 +3920,7 @@ int ggml_metal_op_mul_mat_id(ggml_metal_op_t ctx, int idx) {
+             ggml_metal_encoder_set_pipeline(enc, pipeline);
+             ggml_metal_encoder_set_bytes   (enc, &args,    sizeof(args),    0);
+             ggml_metal_encoder_set_bytes   (enc, &args_id, sizeof(args_id), 1);
+-            ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(mm->src[0]), 2);
++            ggml_metal_encoder_set_buffer  (enc, ggml_metal_expert_matrix(enc, mm, panels), 2);
+             ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(mm->src[1]), 3);
+             ggml_metal_encoder_set_buffer  (enc, output,   4);
+             ggml_metal_encoder_set_buffer  (enc, bid_tpe,  5);
+@@ -3934,7 +3939,7 @@ int ggml_metal_op_mul_mat_id(ggml_metal_op_t ctx, int idx) {
+                 ggml_metal_encoder_dispatch_threadgroups_indirect(enc, bid_ind, 32, pipeline.nsg, 1);
+             }
+         };
+-        project(op, pipeline_mma);
++        project(op, pipeline_mma, use_panels);
+ 
+         if (scale_in_store && ne00 == 2304 && ne11 == 1 && !getenv("GGML_METAL_EXPERT_SITU_OFF")) {
+             int n;
+@@ -3944,19 +3949,21 @@ int ggml_metal_op_mul_mat_id(ggml_metal_op_t ctx, int idx) {
+                 // The allocator can reuse the first product's scratch for the
+                 // activation or final output. Fall back before either write.
+                 auto disjoint = [&](const ggml_tensor * tensor) {
+-                    const auto b = ggml_metal_get_buffer_id(tensor);
++                    const auto b = tensor == down->src[0] ? ggml_metal_expert_matrix(enc, down, false)
++                                                          : ggml_metal_get_buffer_id(tensor);
+                     return b.metal != bid_tpe.metal || b.offs + ggml_nbytes(tensor) <= bid_tpe.offs ||
+                            b.offs >= bid_ids.offs + ggml_metal_op_mul_mat_id_extra_ids(op);
+                 };
+-                if (disjoint(down->src[1]) && disjoint(down) && disjoint(down->src[0]) &&
++                bool scaled = false;
++                bool down_panels = false;
++                const auto pass = ggml_metal_library_get_pipeline_mul_mv_mma_id(lib, down, &scaled, &down_panels);
++                if (disjoint(down->src[1]) && disjoint(down) && disjoint(down->src[down_panels ? 5 : 0]) &&
+                         disjoint(ggml_get_src_scale(down, 0))) {
+-                    bool scaled = false;
+-                    const auto pass = ggml_metal_library_get_pipeline_mul_mv_mma_id(lib, down, &scaled);
+                     if (scaled && pass.nr0 == pipeline_mma.nr0 && pass.nr1 == pipeline_mma.nr1) {
+                         ggml_metal_op_concurrency_reset(ctx);
+                         ggml_metal_op_situ_fused(ctx, idx + 1);
+                         ggml_metal_op_concurrency_reset(ctx);
+-                        project(down, pass);
++                        project(down, pass, down_panels);
+                         ctx->count_fusions(fusion);
+                         return n;
+                     }
+@@ -4215,15 +4222,8 @@ int ggml_metal_op_mul_mat_id(ggml_metal_op_t ctx, int idx) {
+             };
+ 
+             const int max_tiles = (int) ggml_metal_op_mul_mat_id_max_tiles(op, compact ? tile_rows : ggml_metal_op_mul_mat_id_nr1(op));
+-            // Only the fused NVFP4 pair can use the optional, read-only
+-            // copies. The original weights remain valid for every fallback.
+-            auto has_panels = [](const ggml_tensor * node) {
+-                const auto * w = node->src[0];
+-                const auto * t = node->src[5];
+-                return t && t->type == GGML_TYPE_I8 && t->ne[0] == 576 && t->ne[1] == 72*w->ne[0]/32 &&
+-                    t->ne[2] == w->ne[2] && t->ne[3] == 1 && ggml_is_contiguous(t) && ggml_nbytes(t) == ggml_nbytes(w);
+-            };
+-            const bool panels = medium && has_panels(op) && has_panels(down);
++            const bool panels = medium && ggml_metal_has_expert_panels(op) && ggml_metal_has_expert_panels(down);
++            bid_src0 = ggml_metal_expert_matrix(enc, op, panels);
+             auto dispatch = [&](ggml_metal_pipeline_with_params pass, int columns, bool narrow = false, int threads = 128) {
+                 ggml_metal_encoder_set_pipeline(enc, pass);
+                 ggml_metal_encoder_set_bytes   (enc, &args, sizeof(args), 0);
+@@ -4263,14 +4263,13 @@ int ggml_metal_op_mul_mat_id(ggml_metal_op_t ctx, int idx) {
+             const bool exchange = split_small_tiles && down && !getenv("GGML_METAL_INKLING_V16_OFF");
+             // The large list spans 36 groups of 64 columns, so launch
+             // two 32-column simdgroups there and four for the tail list.
+-            auto panels_product = [&](const ggml_tensor * target, bool pair) {
+-                bid_src0 = ggml_metal_get_buffer_id(target->src[5]);
++            auto panels_product = [&](bool pair) {
+                 dispatch_small(pair ? "kernel_panel_48_pair" : "kernel_panel_48_down");
+                 dispatch_small(pair ? "kernel_panel_64_pair" : "kernel_panel_64_down", false);
+                 dispatch_small(pair ? "kernel_panel_32_pair" : "kernel_panel_32_down");
+             };
+             if (panels) {
+-                panels_product(op, true);
++                panels_product(true);
+             } else {
+                 if (medium) {
+                     dispatch_small("kernel_expert_medium_pair");
+@@ -4286,7 +4285,7 @@ int ggml_metal_op_mul_mat_id(ggml_metal_op_t ctx, int idx) {
+             }
+             if (down) {
+                 ggml_metal_op_concurrency_reset(ctx);
+-                bid_src0 = ggml_metal_get_buffer_id(down->src[0]);
++                bid_src0 = ggml_metal_expert_matrix(enc, down, panels);
+                 bid_src1 = bid_dst;
+                 bid_dst = ggml_metal_get_buffer_id(down);
+                 scale = ggml_get_src_scale(down, 0);
+@@ -4301,7 +4300,7 @@ int ggml_metal_op_mul_mat_id(ggml_metal_op_t ctx, int idx) {
+                 auto pass = ggml_metal_library_get_pipeline_mul_mm_id(lib, down, scale_in_store, false, true,
+                         vector_weights, tile_rows, mixed_chain, register_tiles);
+                 if (panels) {
+-                    panels_product(down, false);
++                    panels_product(false);
+                 } else {
+                     if (medium) {
+                         dispatch_small("kernel_expert_medium_down");
+@@ -4353,7 +4352,7 @@ int ggml_metal_op_mul_mat_id(ggml_metal_op_t ctx, int idx) {
+ 
+         ggml_metal_encoder_set_pipeline(enc, pipeline);
+         ggml_metal_encoder_set_bytes(enc, &args, sizeof(args), 0);
+-        ggml_metal_encoder_set_buffer(enc, bid_src0, 1);
++        ggml_metal_encoder_set_buffer(enc, ggml_metal_expert_matrix(enc, op, false), 1);
+         ggml_metal_encoder_set_buffer(enc, bid_src1, 2);
+         ggml_metal_encoder_set_buffer(enc, bid_dst,  3);
+         ggml_metal_encoder_set_buffer(enc, bid_src2, 4);
+diff --git a/ggml/src/ggml-metal/ggml-metal.cpp b/ggml/src/ggml-metal/ggml-metal.cpp
+index b0ce7bcfe..386830385 100644
+--- a/ggml/src/ggml-metal/ggml-metal.cpp
++++ b/ggml/src/ggml-metal/ggml-metal.cpp
+@@ -34,7 +34,11 @@ static void ggml_backend_metal_buffer_shared_free_buffer(ggml_backend_buffer_t b
+ 
+     GGML_ASSERT(ggml_metal_buffer_is_shared(ctx));
+ 
+-    ggml_metal_buffer_free(ctx);
++    if (ggml_metal_buffer_is_deferred(ctx)) {
++        ggml_metal_buffer_free_deferred(ctx);
++    } else {
++        ggml_metal_buffer_free(ctx);
++    }
+ }
+ 
+ static void * ggml_backend_metal_buffer_shared_get_base(ggml_backend_buffer_t buffer) {
+@@ -865,6 +869,17 @@ static ggml_backend_buffer_t ggml_backend_metal_device_buffer_mapped(ggml_backen
+     return ggml_backend_buffer_init(ggml_backend_metal_buffer_type_mapped(props_dev->device), ggml_backend_metal_buffer_shared_i, res, size);
+ }
+ 
++static ggml_backend_buffer_t ggml_backend_metal_map_deferred(ggml_backend_dev_t dev, void * ptr, size_t size) {
++    auto ctx = (ggml_metal_device_t) dev->context;
++    const auto * props = ggml_metal_device_get_props(ctx);
++    if (props->gpu_family != 10 || !props->has_tensor || !props->has_bfloat) {
++        return nullptr;
++    }
++    auto buf = ggml_metal_buffer_map_deferred(ctx, ptr, size);
++    return buf ? ggml_backend_buffer_init(ggml_backend_metal_buffer_type_mapped(props->device),
++                                          ggml_backend_metal_buffer_shared_i, buf, size) : nullptr;
++}
++
+ static bool ggml_backend_metal_device_supports_op(ggml_backend_dev_t dev, const ggml_tensor * op) {
+     ggml_metal_device_t ctx_dev = (ggml_metal_device_t)dev->context;
+ 
+@@ -1139,6 +1154,9 @@ static void * ggml_backend_metal_get_proc_address(ggml_backend_reg_t reg, const
+     if (strcmp(name, "ggml_backend_dev_has_unified_memory") == 0) {
+         return (void *)ggml_backend_metal_device_has_unified_memory;
+     }
++    if (strcmp(name, "ggml_backend_metal_map_deferred") == 0) {
++        return (void *) ggml_backend_metal_map_deferred;
++    }
+     if (strcmp(name, "ggml_backend_metal_pack_expert_panels") == 0) {
+         return (void *) ggml_backend_metal_pack_expert_panels;
+     }
+diff --git a/ggml/src/ggml-metal/kernels/mul_mv.metal b/ggml/src/ggml-metal/kernels/mul_mv.metal
+index 4836e2759..4ae2e828f 100644
+--- a/ggml/src/ggml-metal/kernels/mul_mv.metal
++++ b/ggml/src/ggml-metal/kernels/mul_mv.metal
+@@ -3458,6 +3458,109 @@ kernel void kernel_expert_token(
+         }
+     }
+ }
++
++// Expand four E2M1 nibbles as signed halves scaled by 2^-14.
++static inline float4 panel_token_values(uint a) {
++    const uint lo = (a & 0x00070007u) << 9 | (a & 0x00080008u) << 12;
++    const uint hi = (a & 0x07000700u) << 1 | (a & 0x08000800u) << 4;
++    return float4(as_type<half4>(uint2(lo, hi)).xzyw);
++}
++
++// Preserve the Apple10 reduction order of the original token kernel.
++// Each pair of words holds the two eight-feature halves of a sub-block.
++static inline float panel_token_dot(thread const float4 * x, uint4 words) {
++    float sum = 0.0f;
++    FOR_UNROLL (int i = 0; i < 2; ++i) {
++        const float4 a = panel_token_values(words[i]);
++        const float4 b = panel_token_values(words[i + 2]);
++        FOR_UNROLL (int j = 0; j < 4; ++j) {
++            const int k = (j + 2) % 4;
++            sum = i == 0 && j == 0 ? x[i][k]*a[k] : fma(x[i][k], a[k], sum);
++            sum = fma(x[i + 2][k], b[k], sum);
++        }
++    }
++    return sum;
++}
++
++template<bool Pair>
++kernel void kernel_panel_token(
++        constant float4 & params,
++        device const uchar * weights,
++        device const float * inputs,
++        device float * dst,
++        device const int * ids,
++        device const float * scales,
++        uint2 group [[threadgroup_position_in_grid]],
++        ushort lane [[thread_index_in_simdgroup]],
++        ushort sg [[simdgroup_index_in_threadgroup]]) {
++    constexpr int K = Pair ? 2304 : 1152;
++    constexpr int Rows = Pair ? 2 : 1;
++    constexpr int Width = Pair ? 16 : 32;
++    const int expert = ids[group.y];
++    const int column = group.x*8 + sg;
++    const int row = column/(4/Rows);
++    const int offset = column%(4/Rows);
++    const int out = (row/8)*Width + row%8 + offset*8;
++    dst += group.y*(Pair ? 1152 : 2304) + out;
++    if (expert < 0) {
++        if (lane == 0) {
++            *dst = 0.0f;
++        }
++        return;
++    }
++
++    // Spread adjacent panel reads across the SIMD group, then transpose
++    // the partial sums back to the original lane order before simd_sum.
++    const int sub = lane%8;
++    const int read = group.x*8 + sub;
++    const int stripe = read/(4/Rows);
++    const int base = 2*(stripe%4) + 16*((stripe%8)/4);
++    const int slice = Pair ? sg*4 + lane/8 : sg + (lane/8)*8;
++    weights += expert*2304*(K/32)*18;
++    device const float4 * in = (device const float4 *)(inputs + (Pair ? 0 : group.y*K));
++    float sums[Rows] = {};
++    for (int i = slice; i < K/32; i += 32) {
++        device const uchar * p = weights + ((stripe/8)*(K/32) + i)*576;
++        float4 x[8];
++        FOR_UNROLL (int j = 0; j < 8; ++j) {
++            x[j] = in[8*i + j];
++        }
++        FOR_UNROLL (int j = 0; j < Rows; ++j) {
++            const int r = 2*j + read%(4/Rows);
++            const int slot = base + (r & 1) + 4*(r & 2);
++            const uchar2 factor = *(device const uchar2 *)(p + 512 + 2*slot);
++            device const uint * ptr = (device const uint *)p + base*4 + r;
++            const uint4 q(ptr[0], ptr[4], ptr[32], ptr[36]);
++            sums[j] += ue4m3_to_fp32(factor.x)*16384.0f*panel_token_dot(x, q) +
++                       ue4m3_to_fp32(factor.y)*16384.0f*panel_token_dot(x + 4, q >> 4);
++        }
++    }
++    threadgroup float partial[8][Rows][Pair ? 33 : 32];
++    FOR_UNROLL (int j = 0; j < Rows; ++j) {
++        partial[sub][j][Pair ? slice : slice ^ sub] = sums[j];
++    }
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++    const float scale = scales[expert];
++    FOR_UNROLL (int j = 0; j < Rows; ++j) {
++        sums[j] = simd_sum(partial[sg][j][Pair ? lane : lane ^ sg])*scale;
++    }
++    if constexpr (Pair) {
++        const float g = simd_broadcast_first(sums[0]);
++        const float u = simd_broadcast_first(sums[1]);
++        if (lane == 0) {
++            const float t = params.y*precise::tanh(params.x*g);
++            const float v = params.w*precise::tanh(params.z*u);
++            *dst = (t*(1/(1 + exp(-g))))*v;
++        }
++    } else if (lane == 0) {
++        *dst = sums[0];
++    }
++}
++
++typedef decltype(kernel_panel_token<true>) panel_token_t;
++template [[host_name("kernel_panel_token_pair")]] kernel panel_token_t kernel_panel_token<true>;
++template [[host_name("kernel_panel_token_down")]] kernel panel_token_t kernel_panel_token<false>;
++
+ typedef decltype(kernel_expert_token<true>) expert_token_t;
+ template [[host_name("kernel_expert_token_pair")]] kernel expert_token_t kernel_expert_token<true>;
+ template [[host_name("kernel_expert_token_down")]] kernel expert_token_t kernel_expert_token<false>;
+diff --git a/ggml/src/ggml-metal/kernels/mul_mv_mma.metal b/ggml/src/ggml-metal/kernels/mul_mv_mma.metal
+index a20eb00d2..b6e0d33af 100644
+--- a/ggml/src/ggml-metal/kernels/mul_mv_mma.metal
++++ b/ggml/src/ggml-metal/kernels/mul_mv_mma.metal
+@@ -121,7 +121,7 @@ inline half2 mul_mv_mma_1024_plus(ushort2 q) {
+ }
+ 
+ // adds up the K slices of the NSG simdgroups for an 8*NT x 8*RT output tile and writes it, plus the residual in src2 if FC_mul_mv_mma_add
+-template<short NT, short RT, typename M>
++template<short NT, short RT, bool Panel = false, typename M>
+ inline void mul_mv_mma_store(
+         thread float (&acc)[RT][NT][2],
+         constant ggml_metal_kargs_mul_mv_ext & args,
+@@ -154,7 +154,8 @@ inline void mul_mv_mma_store(
+         const short l  = (idx % 64)/2;
+         const short e  = idx % 2;
+ 
+-        const int r0 = tile.i01 + 8*t  + mul_mv_mma_lane_fm(l);
++        const int base = Panel && args.ne00 == 2304 ? tile.i01/2 + 8*(t%2) + 1152*(t/2) : tile.i01 + 8*t;
++        const int r0 = base + mul_mv_mma_lane_fm(l);
+         const int r1 = tile.i11 + 8*rt + mul_mv_mma_lane_fn(l) + e;
+ 
+         mul_mv_mma_write(tile, args, src2, dst, r0, r1, sum, map);
+@@ -585,7 +586,8 @@ template [[host_name("kernel_mul_mv_mma_q5_K_f32_nt4_rt2")]] kernel mul_mv_mma_t
+ 
+ // few-row mat-mat for any type with a 16-weight dequantizer: a lane dequantizes 16 consecutive weights of a 64-weight chunk once for all src1 rows.
+ // MMA step s at MMA-k index j reads chunk weight 16*(j/2) + 8*(j%2) + s.
+-template<short NT, short RT, typename block_q, short nl, void (*dequantize_func)(device const block_q *, short, thread float4x4 &), typename M>
++
++template<short NT, short RT, typename block_q, short nl, void (*dequantize_func)(device const block_q *, short, thread float4x4 &), bool Packed = false, typename M>
+ inline void mul_mv_mma_gen_impl(
+         constant ggml_metal_kargs_mul_mv_ext & args,
+         device const char * src0,
+@@ -640,10 +642,45 @@ inline void mul_mv_mma_gen_impl(
+ 
+         const int ci = 4*g + tile.fn/2;
+ 
++        // Four eight-row fragments share this packed 32-column panel.
++        // Even and odd lanes consume opposite nibbles of each byte.
++        uint4 q0, q1;
++        half4 factors;
++        if constexpr (Packed) {
++            const int K = args.ne00;
++            const int block = tile.i01 / 32;
++            const int lane = tiisg & ~9;
++            const int high = tiisg & 1;
++            const device uchar * p =
++                (device const uchar *)(src0 + tile.offset0) + (block * (K / 32) + 2 * g + (tiisg >> 3 & 1)) * 576;
++            const device uint4 * ptr = (device const uint4 *)p + lane;
++            const uint4 lo = ptr[0], hi = ptr[8], lo1 = ptr[1], hi1 = ptr[9];
++            if (high) {
++                q0 = ((lo >> 4) & 0x0f0f0f0fu) | (hi & 0xf0f0f0f0u);
++                q1 = ((lo1 >> 4) & 0x0f0f0f0fu) | (hi1 & 0xf0f0f0f0u);
++            } else {
++                q0 = (lo & 0x0f0f0f0fu) | ((hi << 4) & 0xf0f0f0f0u);
++                q1 = (lo1 & 0x0f0f0f0fu) | ((hi1 << 4) & 0xf0f0f0f0u);
++            }
++            const device uchar * d = p + 512 + 2 * lane + high;
++            factors = half4(ue4m3_to_fp32(d[0]), ue4m3_to_fp32(d[2]),
++                            ue4m3_to_fp32(d[16]), ue4m3_to_fp32(d[18]));
++        }
+         FOR_UNROLL (short t = 0; t < NT; ++t) {
+             float4x4 w;
+-            dequantize_func(x[t] + ci/nl, ci%nl, w);
+-
++            if constexpr (Packed) {
++                const uchar4 v0 = as_type<uchar4>(q0[t]), v1 = as_type<uchar4>(q1[t]);
++                FOR_UNROLL (int j = 0; j < 4; j++) {
++                    const half2 a = factors[t] * nvfp4_pairs[v0[j]];
++                    const half2 b = factors[t] * nvfp4_pairs[v1[j]];
++                    w[0][j] = a.x;
++                    w[1][j] = b.x;
++                    w[2][j] = a.y;
++                    w[3][j] = b.y;
++                }
++            } else {
++                dequantize_func(x[t] + ci/nl, ci%nl, w);
++            }
+             FOR_UNROLL (short s = 0; s < 8; ++s) {
+                 simdgroup_float8x8 ma;
+                 ma.thread_elements()[0] = w[s/4    ][s%4];
+@@ -664,7 +701,7 @@ inline void mul_mv_mma_gen_impl(
+         }
+     }
+ 
+-    mul_mv_mma_store<NT, RT>(acc, args, src2, dst, shmem, tile, tiisg, sgitg, map);
++    mul_mv_mma_store<NT, RT, Packed>(acc, args, src2, dst, shmem, tile, tiisg, sgitg, map);
+ }
+ 
+ template<short NT, short RT, typename block_q, short nl, void (*dequantize_func)(device const block_q *, short, thread float4x4 &)>
+@@ -820,7 +857,7 @@ static inline void dequantize_nvfp4_words(device const block_nvfp4 * xb, short i
+ // an NVFP4 expert tile of NE or fewer entries: most experts of a small batch serve one or two tokens, and the 8x8 MMA tile then
+ // spends most of its work on padding columns. a simdgroup takes 4 rows; lane l takes the 16-weight sub-block l % 4 of every
+ // 8th block from l / 4, decodes it once for the 4 rows and multiplies it with the src1 row of every entry
+-template<short NE, bool Pairs>
++template<short NE, bool Pairs, bool Packed = false>
+ inline void mul_mv_id_nvfp4_dot(
+         constant ggml_metal_kargs_mul_mv_ext & args,
+         device const char * src0,
+@@ -828,11 +865,16 @@ inline void mul_mv_id_nvfp4_dot(
+         device       char * dst,
+         thread const mul_mv_mma_id & map,
+         const int r0,
+-        ushort tiisg) {
+-    const int nb = args.ne00/QK_NVFP4;
++        ushort tiisg, threadgroup float * scratch) {
++    // Coalesce four neighboring rows, preserving the logical source
++    // lane for the transpose before the final reduction.
++    const int sg = (r0 / 4) % 4;
++    const int sub = Packed && NE <= 2 ? tiisg % 4 : sg;
++    const int source = Packed && NE <= 2 ? (tiisg / 4) + sg * 8 : tiisg;
++    const int nb = args.ne00 / QK_NVFP4;
+ 
+-    const short ib0 = tiisg/4;
+-    const short sb  = tiisg%4;
++    const short ib0 = source / 4;
++    const short sb = source % 4;
+ 
+     device const float * y[NE];
+     FOR_UNROLL (short e = 0; e < NE; ++e) {
+@@ -840,6 +882,12 @@ inline void mul_mv_id_nvfp4_dot(
+         y[e] = (device const float *) (src1 + (uint64_t) ((id % map.ne20) % args.ne11)*args.nb11 + (uint64_t) (id / map.ne20)*args.nb12) + 16*sb;
+     }
+ 
++    const bool pair = args.ne00 == 2304;
++    const int quartet = r0 / 4;
++    const int group = quartet / 8;
++    const int y0 = quartet % 8;
++    const int lane = 2 * sub + (y0 / 4) * 16;
++    const int start = group * (pair ? 16 : 32) + y0;
+     device const block_nvfp4 * x[4];
+     FOR_UNROLL (short r = 0; r < 4; ++r) {
+         x[r] = (device const block_nvfp4 *) (src0 + (uint64_t) map.im*args.nb02 + (uint64_t) min(r0 + r, args.ne01 - 1)*args.nb01);
+@@ -854,18 +902,42 @@ inline void mul_mv_id_nvfp4_dot(
+ 
+     for (int ib = ib0; ib < nb; ib += 8) {
+         float4 w[4][4];
+-        FOR_UNROLL (short r = 0; r < 4; ++r) {
+-            float4x4 reg;
+-            if constexpr (Pairs) {
+-                dequantize_nvfp4_vec(x[r] + ib, sb, reg);
+-            } else {
+-                dequantize_nvfp4_words(x[r] + ib, sb, reg);
++        if constexpr (Packed) {
++            const device uchar * p =
++                (device const uchar *)src0 + map.im * args.nb02 + (group * (args.ne00 / 32) + ib * 2 + sb / 2) * 576;
++            device const uint4 * q = (device const uint4 *)p + lane;
++            const uint4 lo = q[0], hi = q[8];
++            const uint4 lo1 = q[1], hi1 = q[9];
++            const uint4 a = (sb & 1) ? (lo >> 4) : lo;
++            const uint4 b = (sb & 1) ? (hi >> 4) : hi;
++            const uint4 c = (sb & 1) ? (lo1 >> 4) : lo1;
++            const uint4 d = (sb & 1) ? (hi1 >> 4) : hi1;
++            const uint4 q0 = (a & 0x0f0f0f0fu) | ((b << 4) & 0xf0f0f0f0u);
++            const uint4 q1 = (c & 0x0f0f0f0fu) | ((d << 4) & 0xf0f0f0f0u);
++            FOR_UNROLL (short r = 0; r < 4; r++) {
++                const half scale = half(ue4m3_to_fp32(p[512 + 2 * (lane + (r & 1) + 4 * (r & 2)) + (sb & 1)]));
++                const uchar4 u = as_type<uchar4>(q0[r]), v = as_type<uchar4>(q1[r]);
++                FOR_UNROLL (int j = 0; j < 4; j++) {
++                    const half2 x = scale * nvfp4_pairs[u[j]], y = scale * nvfp4_pairs[v[j]];
++                    w[r][0][j] = x.x;
++                    w[r][1][j] = y.x;
++                    w[r][2][j] = x.y;
++                    w[r][3][j] = y.y;
++                }
+             }
+-            FOR_UNROLL (short j = 0; j < 4; ++j) {
+-                w[r][j] = reg[j];
++        } else {
++            FOR_UNROLL (short r = 0; r < 4; ++r) {
++                float4x4 reg;
++                if constexpr (Pairs) {
++                    dequantize_nvfp4_vec(x[r] + ib, sb, reg);
++                } else {
++                    dequantize_nvfp4_words(x[r] + ib, sb, reg);
++                }
++                FOR_UNROLL (short j = 0; j < 4; ++j) {
++                    w[r][j] = reg[j];
++                }
+             }
+         }
+-
+         FOR_UNROLL (short e = 0; e < NE; ++e) {
+             if (e >= map.nr) {
+                 break;
+@@ -883,6 +955,20 @@ inline void mul_mv_id_nvfp4_dot(
+         }
+     }
+ 
++    // Restore the original reduction order after coalescing 1-2 token loads.
++    if constexpr (Packed && NE <= 2) {
++        FOR_UNROLL (short r = 0; r < 4; r++) {
++            FOR_UNROLL (short e = 0; e < NE; e++) {
++                scratch[((r * NE + e) * 4 + sub) * 33 + source] = sum[r][e];
++            }
++        }
++        threadgroup_barrier(mem_flags::mem_threadgroup);
++        FOR_UNROLL (short r = 0; r < 4; r++) {
++            FOR_UNROLL (short e = 0; e < NE; e++) {
++                sum[r][e] = scratch[((r * NE + e) * 4 + sg) * 33 + tiisg];
++            }
++        }
++    }
+     FOR_UNROLL (short e = 0; e < NE; ++e) {
+         if (e >= map.nr) {
+             break;
+@@ -892,7 +978,8 @@ inline void mul_mv_id_nvfp4_dot(
+         FOR_UNROLL (short r = 0; r < 4; ++r) {
+             const float s = simd_sum(sum[r][e]);
+             if (tiisg == 0 && r0 + r < args.ne01) {
+-                d[r0 + r] = s * map.scale;
++                const int c = Packed ? start + (pair && r >= 2 ? 1152 + (r - 2) * 8 : 8 * r) : r0 + r;
++                d[c] = s * map.scale;
+             }
+         }
+     }
+@@ -900,7 +987,7 @@ inline void mul_mv_id_nvfp4_dot(
+ 
+ // NVFP4 MUL_MAT_ID over the expert tiles: the tiles of at most args_id.nr_dot entries take the dot-product path above (when the
+ // threadgroup has 4 rows per simdgroup), the others the MMA path. Both use the selected weight decoder.
+-template<short NT, bool Pairs = false, bool Scaled = false>
++template<short NT, bool Pairs = false, bool Scaled = false, bool Packed = false>
+ kernel void kernel_mul_mv_mma_id_nvfp4d_f32(MUL_MV_MMA_ID_ARGS, device const float * scales [[buffer(7)]]) {
+     mul_mv_mma_id map;
+     if (!mul_mv_mma_id_map(args_id, htpe, hids, tgpig, map)) {
+@@ -914,20 +1001,32 @@ kernel void kernel_mul_mv_mma_id_nvfp4d_f32(MUL_MV_MMA_ID_ARGS, device const flo
+     }
+ 
+     if (8*NT == 4*FC_mul_mv_mma_nsg && map.nr <= args_id.nr_dot) {
++        threadgroup float trans[Packed ? 4*4*2*33 : 1];
+         const int r0 = tgpig.x*(8*NT) + sgitg*4;
+         if (map.nr == 1) {
+-            mul_mv_id_nvfp4_dot<1, Pairs>(args, src0, src1, dst, map, r0, tiisg);
++            mul_mv_id_nvfp4_dot<1, Pairs, Packed>(args, src0, src1, dst, map, r0, tiisg, trans);
+         } else if (map.nr == 2) {
+-            mul_mv_id_nvfp4_dot<2, Pairs>(args, src0, src1, dst, map, r0, tiisg);
++            mul_mv_id_nvfp4_dot<2, Pairs, Packed>(args, src0, src1, dst, map, r0, tiisg, trans);
+         } else if (map.nr <= 4) {
+-            mul_mv_id_nvfp4_dot<4, Pairs>(args, src0, src1, dst, map, r0, tiisg);
++            mul_mv_id_nvfp4_dot<4, Pairs, Packed>(args, src0, src1, dst, map, r0, tiisg, trans);
+         } else {
+-            mul_mv_id_nvfp4_dot<8, Pairs>(args, src0, src1, dst, map, r0, tiisg);
++            mul_mv_id_nvfp4_dot<8, Pairs, Packed>(args, src0, src1, dst, map, r0, tiisg, trans);
+         }
+         return;
+     }
+ 
+-    if constexpr (Pairs) {
++    if constexpr (Packed) {
++        // The grid also serves 16-row dot products. Each even group
++        // here covers both halves of a 32-row panel.
++        if (tgpig.x & 1) {
++            return;
++        }
++        uint3 gp = tgpig;
++        gp.x /= 2;
++        threadgroup float tmp[4*4*64];
++        mul_mv_mma_gen_impl<4, 1, block_nvfp4, 4, dequantize_nvfp4_vec<float4x4>, true>(
++            args, src0, src1, dst, dst, map, (threadgroup char *) tmp, gp, tiisg, sgitg);
++    } else if constexpr (Pairs) {
+         mul_mv_mma_gen_impl<NT, 1, block_nvfp4, 4, dequantize_nvfp4_vec<float4x4>>(args, src0, src1, dst, dst, map, shmem, tgpig, tiisg, sgitg);
+     } else {
+         mul_mv_mma_gen_impl<NT, 1, block_nvfp4, 4, dequantize_nvfp4_words>(args, src0, src1, dst, dst, map, shmem, tgpig, tiisg, sgitg);
+@@ -961,3 +1060,5 @@ template [[host_name("kernel_mul_mv_mma_id_nvfp4_pairs")]] kernel mul_mv_mma_sca
+ template [[host_name("kernel_mul_mv_mma_id_nvfp4d_f32_nt1")]] kernel mul_mv_mma_scaled_t kernel_mul_mv_mma_id_nvfp4d_f32<1>;
+ template [[host_name("kernel_mul_mv_mma_id_nvfp4d_f32_nt2")]] kernel mul_mv_mma_scaled_t kernel_mul_mv_mma_id_nvfp4d_f32<2>;
+ template [[host_name("kernel_mul_mv_mma_id_nvfp4d_f32_nt4")]] kernel mul_mv_mma_scaled_t kernel_mul_mv_mma_id_nvfp4d_f32<4>;
++
++template [[host_name("kernel_panel_expert_short")]] kernel mul_mv_mma_scaled_t kernel_mul_mv_mma_id_nvfp4d_f32<2, true, true, true>;
+diff --git a/tests/test-skippy-nvfp4-routing-metal.cpp b/tests/test-skippy-nvfp4-routing-metal.cpp
+index 1c0b7d736..ec2d1fb28 100644
+--- a/tests/test-skippy-nvfp4-routing-metal.cpp
++++ b/tests/test-skippy-nvfp4-routing-metal.cpp
+@@ -5,6 +5,7 @@
+ 
+ #include <cstdio>
+ #include <vector>
++#include <unistd.h>
+ 
+ static bool check(ggml_backend_t backend, int tokens, int stride, int inputs) {
+     constexpr int experts = 128, slots = 8, k = 64, channels = 64;
+@@ -82,7 +83,7 @@ static bool check(ggml_backend_t backend, int tokens, int stride, int inputs) {
+ 
+ // Reconstruct the two nibble planes for every row, including the
+ // gate/up boundary, both K halves, and the next expert.
+-static bool check_panels(ggml_backend_t backend, int k) {
++static bool check_panels(ggml_backend_t backend, int k, bool deferred) {
+     auto * dev = ggml_backend_get_device(backend);
+     using pack_fn = bool (*)(ggml_backend_dev_t, const ggml_tensor **, ggml_tensor **, size_t);
+     auto pack = (pack_fn) ggml_backend_reg_get_proc_address(
+@@ -112,10 +113,35 @@ static bool check_panels(ggml_backend_t backend, int k) {
+         state = 1664525*state + 1013904223;
+         v = state >> 24;
+     }
++    // Exercise an original GGUF tensor starting inside a VM page. Packing
++    // must leave the source available for CPU reads and later GPU fallback.
++    std::vector<uint8_t> storage;
++    ggml_backend_buffer_ptr mapped;
++    if (deferred) {
++        using map_fn = ggml_backend_buffer_t (*)(ggml_backend_dev_t, void *, size_t);
++        auto map = (map_fn) ggml_backend_reg_get_proc_address(
++            ggml_backend_dev_backend_reg(dev), "ggml_backend_metal_map_deferred");
++        const size_t page = sysconf(_SC_PAGESIZE);
++        storage.resize(src.size() + 3*page);
++        auto * base = storage.data() + page - (uintptr_t) storage.data()%page + 32;
++        if (!map || map(dev, base, 0) || map(dev, nullptr, src.size())) {
++            return false;
++        }
++        mapped.reset(map(dev, base, src.size()));
++        data = ggml_new_tensor_3d(ctx.get(), GGML_TYPE_NVFP4, k, 2304, experts);
++        if (!mapped || ggml_backend_tensor_alloc(mapped.get(), data, base) != GGML_STATUS_SUCCESS) {
++            return false;
++        }
++        w = data;
++    }
+     ggml_backend_tensor_set(data, src.data(), 0, src.size());
+     if (!pack(dev, &w, &dst, 1)) {
+         return false;
+     }
++    ggml_backend_tensor_get(w, out.data(), 0, out.size());
++    if (out != src) {
++        return false;
++    }
+     ggml_backend_tensor_get(dst, out.data(), 0, out.size());
+     for (int row = 0; row < experts*2304; ++row) {
+         const int col = row%2304;
+@@ -151,9 +177,11 @@ int main() {
+         std::fprintf(stderr, "No Metal device\n");
+         return 1;
+     }
+-    if (!check_panels(backend.get(), 2304) || !check_panels(backend.get(), 1152)) {
+-        std::fprintf(stderr, "NVFP4 expert panel mismatch\n");
+-        return 1;
++    for (bool deferred : { false, true }) {
++        if (!check_panels(backend.get(), 2304, deferred) || !check_panels(backend.get(), 1152, deferred)) {
++            std::fprintf(stderr, "NVFP4 expert panel mismatch (deferred=%d)\n", deferred);
++            return 1;
++        }
+     }
+     for (int tokens : { 383, 384, 513, 2048 }) {
+         if (!check(backend.get(), tokens, 128, 1) || !check(backend.get(), tokens, 8, 8)) {
+-- 
+2.54.0 (Apple Git-157)
+

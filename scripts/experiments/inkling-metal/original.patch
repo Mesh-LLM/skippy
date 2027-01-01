@@ -1,0 +1,384 @@
+From 9849b356908431dc615ae7880160bf4b9167a2ce Mon Sep 17 00:00:00 2001
+From: Skippy CI <ci@skippy.local>
+Date: Wed, 30 Dec 2026 23:19:50 +1300
+Subject: [PATCH] perf(metal): retain original weight formats for wide prefill
+
+---
+ ggml/src/ggml-metal/ggml-metal-ops.cpp        |  63 ++++++-
+ ggml/src/ggml-metal/kernels/argsort.metal     |  39 ++++
+ .../ggml-metal/kernels/mul_mm_tensor.metal    | 177 ++++++++++++++++++
+ 3 files changed, 270 insertions(+), 9 deletions(-)
+
+diff --git a/ggml/src/ggml-metal/ggml-metal-ops.cpp b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+index d2177dd13..ae31e818c 100644
+--- a/ggml/src/ggml-metal/ggml-metal-ops.cpp
++++ b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+@@ -4359,6 +4359,7 @@ int ggml_metal_op_mul_mat_id(ggml_metal_op_t ctx, int idx) {
+         // A single tile list drives both products. Only select the 48-row grid
+         // when both attribute arrays and the down input fit in the unused half
+         // of the fused activation. The retained gate input guards against aliasing.
++        const char * run182=getenv("GI_RUN159");
+         // The tile list before the IDs is only word aligned. Account for
+         // padding from the actual buffer offset in both admission and dispatch.
+         const size_t down_offset = GGML_PAD(bid_ids.offs + ggml_metal_op_mul_mat_id_extra_ids(op), 256);
+@@ -4420,6 +4421,12 @@ int ggml_metal_op_mul_mat_id(ggml_metal_op_t ctx, int idx) {
+             if(!p.pipeline)p=ggml_metal_library_compile_pipeline(lib,name,name,nullptr);
+             return p;
+         };
++        // Use a single list of 48-row expert tiles. Only the grid layout is shared
++        // with the INT8 path. Both matrices retain the original BF16 inputs.
++        const bool grid182 = run182 && run182[0]=='1' && !int8_grid && medium && packed && compact &&
++            ne20==8 && ne02==128 && ne21==8192 && scale_in_store &&
++            ggml_metal_has_expert_panels(op) && ggml_metal_has_expert_panels(down) &&
++            (9 + 3*ggml_metal_op_mul_mat_id_max_tiles(op,48))*sizeof(uint32_t)<=ggml_metal_op_mul_mat_id_extra_tpe(op);
+         const bool scatter = medium && !op->src[5] && ne21 >= 64 && ne21 <= 768 &&
+             ggml_metal_op_mul_mat_id_extra_tpe(op) + 3*row_bytes <= ggml_nbytes(dst)/2;
+         {
+@@ -4436,7 +4443,7 @@ int ggml_metal_op_mul_mat_id(ggml_metal_op_t ctx, int idx) {
+ 
+             ggml_metal_pipeline_with_params pipeline;
+             if (compact) {
+-                const char * name = scatter_input ? "kernel_mul_mm_id_map_inverse"
++                const char * name = grid182 ? "kernel_mul_mm_id_map_int8_48" : scatter_input ? "kernel_mul_mm_id_map_inverse"
+                                     : counted ? "kernel_mul_mm_id_map_int8_counted"
+                                     : int8_grid && medium ? "kernel_mul_mm_id_map_int8_48"
+                                     : scatter           ? "kernel_mul_mm_id_map_scatter"
+@@ -4629,7 +4636,7 @@ int ggml_metal_op_mul_mat_id(ggml_metal_op_t ctx, int idx) {
+                 if (split_grid) {
+                     auto ind = bid_tpe;
+                     // INT8 uses the second grid for down, with the same list.
+-                    ind.offs += (narrow || (int8_experts && args.ne00 == 1152)) ? 16 : 0;
++                    ind.offs += (narrow || ((grid182 || int8_experts) && args.ne00 == 1152)) ? 16 : 0;
+                     ggml_metal_encoder_dispatch_threadgroups_indirect(enc, ind, threads, 1, 1);
+                 } else {
+                     ggml_metal_encoder_dispatch_threadgroups(enc, max_tiles, columns, 1, 128, 1, 1);
+@@ -4649,6 +4656,11 @@ int ggml_metal_op_mul_mat_id(ggml_metal_op_t ctx, int idx) {
+             // The large list spans 36 groups of 64 columns, so launch
+             // two 32-column simdgroups there and four for the tail list.
+             auto panels_product = [&](bool pair) {
++                if (grid182) {
++                    if(getenv("GI_TRACE182"))fprintf(stderr,"GRID182,%d,%d\n",int(pair),int(ne21));
++                    dispatch(pipe42(pair ? "kernel_panel182_gate" : "kernel_panel182_down"),pair ? 18 : 36,false,pair ? 128 : 64);
++                    return;
++                }
+                 dispatch_small(pair ? "kernel_panel_48_pair" : "kernel_panel_48_down");
+                 dispatch_small(pair ? "kernel_panel_64_pair" : "kernel_panel_64_down", false);
+                 dispatch_small(pair ? "kernel_panel_32_pair" : "kernel_panel_32_down");
+@@ -10133,7 +10145,10 @@ int ggml_metal_op_mix_prep(ggml_metal_op_t ctx, int idx) {
+ 
+ bool ggml_metal_op::try_moe_conv(int last, ggml_tensor * experts, ggml_tensor * weights) {
+     const int j = last + 1;
+-    if (experts->ne[0] != 2304 || experts->ne[1] != 8 || experts->ne[2] != 1 || experts->ne[3] != 1 ||
++    const auto rows = experts->ne[2];
++    const char * flag = getenv("GI_MOE132");
++    const bool prompt = rows >= 128 && rows <= 8192 && flag && std::strcmp(flag, "1") == 0;
++    if (experts->ne[0] != 2304 || experts->ne[1] != 8 || (!prompt && rows != 1) || experts->ne[3] != 1 ||
+         j + 4 >= n_nodes() || node(j)->op != GGML_OP_SSM_CONV_UPDATE || getenv("GGML_METAL_INKLING_MOE_CONV_OFF")) {
+         return false;
+     }
+@@ -10156,16 +10171,31 @@ bool ggml_metal_op::try_moe_conv(int last, ggml_tensor * experts, ggml_tensor *
+     // the convolution and the direct skip add. Neither may escape.
+     if (cv->src[3] || ggml_get_op_params_i32(cv, 0) != 0 || ggml_get_op_params_i32(cv, 1) > 1 ||
+         filter->ne[0] != 4 || filter->ne[1] != 2304 || filter->type != GGML_TYPE_F32 ||
+-        x->ne[0] != 2304 || x->ne[1] != 1 || x->ne[2] != 1 ||
++        x->ne[0] != 2304 || x->ne[1] != rows || x->ne[2] != 1 ||
+         x->op != GGML_OP_RESHAPE || x->src[0] != reduced || x->view_src != reduced || x->view_offs ||
+         (add->src[0] != reduced && add->src[1] != reduced) ||
+-        idxs[j] != idxs[last] + 2 || gf->nodes[idxs[last] + 1] != x ||
++        (!prompt && idxs[j] != idxs[last] + 2) || gf->nodes[idxs[last] + 1] != x ||
+         ((x->flags | reduced->flags) & GGML_TENSOR_FLAG_OUTPUT) ||
+         ggml_node_get_use_count(gf, idxs[last]) != 2 || ggml_node_get_use_count(gf, idxs[last] + 1) != 1 ||
+         !ggml_is_contiguous(state) || !ggml_is_contiguous(cache) || !ggml_is_contiguous(filter) ||
+         ggml_nelements(state) != 3*2304 || ggml_nelements(cache) != 3*2304) {
+         return false;
+     }
++    // The scheduler can place independent history and cache views
++    // between the reduction reshape and the convolution.
++    for (int k = idxs[last] + 2; k < idxs[j]; ++k) {
++        const auto * view = gf->nodes[k];
++        if (view->op != GGML_OP_VIEW && view->op != GGML_OP_RESHAPE) {
++            return false;
++        }
++    }
++    if (prompt && (!ggml_is_contiguous(experts) || !ggml_is_contiguous(weights) ||
++                   !ggml_is_contiguous(residual) || !ggml_is_contiguous(out) ||
++                   weights->ne[0] != 1 || ggml_nelements(weights) != 8*rows ||
++                   ggml_nelements(residual) != 2304*rows || ggml_nelements(out) != 2304*rows ||
++                   (ggml_metal_get_buffer_id(filter).offs & 15))) {
++        return false;
++    }
+     // Both results may reuse earlier allocations. Only the same
+     // channel of the residual or history is safe to update in place.
+     for (auto * dst : {out, cache}) {
+@@ -10181,7 +10211,7 @@ bool ggml_metal_op::try_moe_conv(int last, ggml_tensor * experts, ggml_tensor *
+             }
+         }
+     }
+-    const char * name = "kernel_inkling_moe_conv_token";
++    const char * name = prompt ? "kernel_inkling_moe_conv_prompt" : "kernel_inkling_moe_conv_token";
+     auto pipe = ggml_metal_library_get_pipeline(lib, name);
+     if (!pipe.pipeline) {
+         pipe = ggml_metal_library_compile_pipeline(lib, name, name, nullptr);
+@@ -10196,12 +10226,27 @@ bool ggml_metal_op::try_moe_conv(int last, ggml_tensor * experts, ggml_tensor *
+         }
+     }
+     ggml_metal_encoder_set_pipeline(enc, pipe);
+-    ggml_metal_encoder_set_bytes(enc, scale->op_params, sizeof(float), 0);
++    uint32_t count = uint32_t(rows);
++    if (prompt) {
++        ggml_metal_encoder_set_bytes(enc, &count, sizeof(count), 0);
++        ggml_metal_encoder_set_bytes(enc, scale->op_params, sizeof(float), 8);
++    } else {
++        ggml_metal_encoder_set_bytes(enc, scale->op_params, sizeof(float), 0);
++    }
+     int slot = 1;
+-    for (auto * t : {experts, weights, state, filter, residual, cache, out}) {
++    for (auto * t : {experts, weights, state, filter, residual, prompt ? out : cache, prompt ? cache : out}) {
+         ggml_metal_encoder_set_buffer(enc, ggml_metal_get_buffer_id(t), slot++);
+     }
+-    ggml_metal_encoder_dispatch_threadgroups(enc, 72, 1, 1, 32, 1, 1);
++    if (prompt) {
++        ggml_metal_encoder_dispatch_threadgroups(enc, (count + 7)/8, 72, 1, 32, 1, 1);
++    } else {
++        ggml_metal_encoder_dispatch_threadgroups(enc, 72, 1, 1, 32, 1, 1);
++    }
++    if (prompt && getenv("GI_DEBUG132")) {
++        const auto a = ggml_metal_get_buffer_id(cache);
++        const auto b = ggml_metal_get_buffer_id(state);
++        fprintf(stderr,"FUSE132,%u,%d\n", count, int(a.metal == b.metal && a.offs == b.offs));
++    }
+     count_fusions(f);
+     return true;
+ }
+diff --git a/ggml/src/ggml-metal/kernels/argsort.metal b/ggml/src/ggml-metal/kernels/argsort.metal
+index 66fde2c5b..ca9032c41 100644
+--- a/ggml/src/ggml-metal/kernels/argsort.metal
++++ b/ggml/src/ggml-metal/kernels/argsort.metal
+@@ -625,3 +625,42 @@ kernel void kernel_inkling_moe_conv_token(
+         out[i] = (x + conv)*scale + residual[i];
+     }
+ }
++
++inline float inkling_mix8(device const float * experts, device const float * weights, uint t, uint c) {
++    float sum = 0.f;
++    FOR_UNROLL (uint i=0;i<8;++i)
++        sum += experts[(t*8+i)*2304+c]*weights[t*8+i];
++    return sum;
++}
++kernel void kernel_inkling_moe_conv_prompt(constant uint & n, device const float * experts, device const float * weights,
++                     device const float * state, device const float4 * filter, device const float * residual,
++                     device float * dest, device float * cache, constant float & factor,
++                     uint2 group [[threadgroup_position_in_grid]], ushort tid [[thread_index_in_threadgroup]]) {
++    const uint c=group.y*32+tid;
++    const uint first=group.x*8;
++    float4 w=filter[c];
++    float4 win;
++    FOR_UNROLL (int j=0;j<3;++j)
++        win[j]=first?inkling_mix8(experts,weights,first-3+j,c):state[3*c+j];
++    _Pragma("clang loop unroll_count(4)")
++    for (uint t=first;t<min(first+8,n);++t) {
++        float x=inkling_mix8(experts,weights,t,c);
++        win.w=x;
++        float conv;
++        {
++#pragma clang fp reassociate(off)
++            conv=fma(win.w,w.w,fma(win.z,w.z,fma(win.y,w.y,win.x*w.x)));
++        }
++        {
++#pragma clang fp contract(off) reassociate(off)
++        dest[t*2304+c]=(x+conv)*factor+residual[t*2304+c];
++        }
++        win.xyz=win.yzw;
++    }
++    // Only the first tile accesses history, including for in-place updates.
++    if (first == 0) {
++        FOR_UNROLL (int j=0;j<3;++j) {
++            cache[3*c+j]=inkling_mix8(experts, weights, n-3+j, c);
++        }
++    }
++}
+diff --git a/ggml/src/ggml-metal/kernels/mul_mm_tensor.metal b/ggml/src/ggml-metal/kernels/mul_mm_tensor.metal
+index 2439ba43c..5f52190ed 100644
+--- a/ggml/src/ggml-metal/kernels/mul_mm_tensor.metal
++++ b/ggml/src/ggml-metal/kernels/mul_mm_tensor.metal
+@@ -2957,3 +2957,180 @@ typedef decltype(kernel_ctl_pair_apply_64_impl<bfloat, 16>) kernel_ctl_pair_appl
+ template [[host_name("kernel_ctl_pair_apply_64_bf16")]] kernel kernel_ctl_pair_apply_64_bf16_t kernel_ctl_pair_apply_64_impl<bfloat, 16>;
+ #endif
+ #endif
++
++template <bool Pair, bool Chain = false, bool Exchange = false, bool Medium = false, int Panel = 0, bool Interleaved = false>
++kernel void
++kernel_panel182(constant ggml_metal_kargs_mul_mm_id & args, device const char * weights, device const char * rows,
++                    device const uint * tiles, device const int * ids, device float * dst,
++                    device const float * scales, uint2 group [[threadgroup_position_in_grid]],
++                    ushort lane [[thread_index_in_simdgroup]], ushort sg [[simdgroup_index_in_threadgroup]]) {
++    using namespace mpp::tensor_ops;
++    if (group.x >= tiles[0])
++        return;
++    const int expert = tiles[3 * group.x + 1];
++    const int live = min(64, int(tiles[3 * group.x + 3]));
++    constexpr int upper = Panel ? Panel : (Medium ? 48 : 32);
++    if (live < 1 || live > upper)
++        return;
++    const int idb = tiles[3 * group.x + 2];
++    const int col = (group.y * (Pair ? 4 : 2) + sg) * (Pair ? 16 : 32);
++    // Apple10 tensor fragments assign four consecutive values to each lane.
++    const int x = (lane & 1) * 4 + (lane & 8);
++    const int y = ((lane >> 1) & 3) + ((lane & 16) >> 2);
++    const int K = args.ne00;
++    const float scale = scales[expert];
++    weights += expert * args.nb02;
++    static_assert(!Medium || (Chain && Exchange), "medium tiles require packed rows and exchanged weights");
++    constexpr int count = Panel == 64 ? 8 : (Medium ? 6 : 4);
++    int routes[count];
++    FOR_UNROLL (int i = 0; i < count; ++i)
++        routes[i] = ids[idb + min(y + 8 * i, live - 1)];
++    constexpr int height = Panel == 64 ? 64 : (Medium ? 48 : 16);
++    matmul2d<matmul2d_descriptor(height, 32, 32, false, true, false, matmul2d_descriptor::mode::multiply_accumulate),
++             execution_simdgroup>
++        mm;
++    auto left = mm.template get_left_input_cooperative_tensor<bfloat, bfloat, float>();
++    auto right = mm.template get_right_input_cooperative_tensor<bfloat, bfloat, float>();
++    auto a = mm.template get_destination_cooperative_tensor<decltype(left), decltype(right), float>();
++    auto b = mm.template get_destination_cooperative_tensor<decltype(left), decltype(right), float>();
++    FOR_UNROLL (int i = 0; i < height; ++i) {
++        a[i] = 0;
++        if constexpr (!Medium) {
++            b[i] = 0;
++        }
++    }
++    for (int k = 0; k < K; k += 32) {
++        uint4 planes;
++        half2 row_scale;
++        if constexpr (Panel) {
++            const int panel = (col/(Pair ? 16 : 32))*(K/32) + k/32;
++            device const uchar * ptr = (device const uchar *) weights + panel*576;
++            planes = *(device const uint4 *)(ptr + 16*lane);
++            const uchar2 scales2 = *(device const uchar2 *)(ptr + 512 + 2*lane);
++            row_scale = half2(ue4m3_to_fp32(scales2.x), ue4m3_to_fp32(scales2.y));
++        } else if constexpr (Exchange) {
++            const int r = x/4;
++            const int ch = col + y + (Pair && r >= 2 ? args.ne0/2 + (r - 2)*8 : r*8);
++            device const block_nvfp4 * w = (device const block_nvfp4 *)(weights + ch*args.nb01) + (k >> 6);
++            const int sub = (k >> 4) & 2;
++            planes = nvfp4_exchange_rows(w->qs + sub*8, lane);
++            const uchar2 scales2 = *(device const uchar2 *)(w->d + sub);
++            row_scale = half2(ue4m3_to_fp32(scales2.x), ue4m3_to_fp32(scales2.y));
++        }
++        FOR_UNROLL (int j = 0; j < 4; ++j) {
++            uchar4 q;
++            half2 factor;
++            if constexpr (Exchange) {
++                // Lane bits 0 and 3 select a row within the sharing group.
++                const ushort source = (lane & ~9) | (j & 1) | ((j & 2) << 2);
++                q = as_type<uchar4>(planes[j]);
++                factor = simd_shuffle(row_scale, source);
++            } else {
++                const int ch = col + y + (Pair && j >= 2 ? args.ne0 / 2 + (j - 2) * 8 : j * 8);
++                device const block_nvfp4 * w = (device const block_nvfp4 *)(weights + ch * args.nb01) + (k >> 6);
++                const int sub = (k >> 4) & 2;
++                const uint bits = *(device const uint *)(w->qs + sub * 8 + x);
++                // Exchange one packed word to transpose the two 8-value nibble
++                // planes into the low and high K halves of the matrix fragment.
++                const uint other = simd_shuffle_xor(bits, 8);
++                const uint a0 = x < 8 ? bits : (other >> 4);
++                const uint a1 = x < 8 ? (other << 4) : bits;
++                q = as_type<uchar4>((a0 & 0x0f0f0f0fU) | (a1 & 0xf0f0f0f0U));
++                const uchar2 scales2 = *(device const uchar2 *)(w->d + sub);
++                factor = half2(ue4m3_to_fp32(scales2.x), ue4m3_to_fp32(scales2.y));
++            }
++            FOR_UNROLL (int i = 0; i < 4; ++i) {
++                const half2 v = factor * nvfp4_pairs[q[i]];
++                right[4 * j + i] = bfloat(v.x);
++                right[16 + 4 * j + i] = bfloat(v.y);
++            }
++        }
++        if constexpr (Medium) {
++            auto input = tensor((device bfloat *)rows + (ulong)idb*K + k,
++                                dextents<int, 2>(32, live), array<int, 2>({1, K}));
++            mm.run(input, right, a);
++        } else {
++            FOR_UNROLL (int part = 0; part < 2; ++part) {
++                if (part > 0 && live <= 16 * part)
++                    break;
++                FOR_UNROLL (int r = 0; r < 2; ++r) {
++                    const int j = part * 2 + r;
++                    if constexpr (Interleaved) {
++                        // Each lane reads k+x and k+x+16 together. A tile
++                        // has exactly live rows per 32-feature stripe.
++                        const int row = min(y + 8*j, live - 1);
++                        const int off = idb*K + k*live + row*32 + 2*x;
++                        const uint4 bits = *(device const uint4 *)((device const bfloat *)rows + off);
++                        const bfloat4 lo = as_type<bfloat4>(bits.xy);
++                        const bfloat4 hi = as_type<bfloat4>(bits.zw);
++                        FOR_UNROLL (int i = 0; i < 4; ++i) {
++                            left[4*r + i] = lo[i];
++                            left[8 + 4*r + i] = hi[i];
++                        }
++                        continue;
++                    }
++                    FOR_UNROLL (int z = 0; z < 2; ++z) {
++                        const int u = k + z * 16 + x;
++                        bfloat4 v;
++                        if constexpr (Pair || Chain) {
++                            v = *(device const bfloat4 *)((device const bfloat *)rows +
++                                                          (ulong)(idb + min(y + 8 * j, live - 1)) * K + u);
++                        } else {
++                            v = bfloat4(*(device const float4 *)((device const float *)rows + (ulong)routes[j] * K + u));
++                        }
++                        FOR_UNROLL (int i = 0; i < 4; ++i)
++                            left[8 * z + 4 * r + i] = v[i];
++                    }
++                }
++                if (part == 0)
++                    mm.run(left, right, a);
++                else
++                    mm.run(left, right, b);
++            }
++        }
++    }
++    FOR_UNROLL (int j = 0; j < count; ++j) {
++        if (y + 8 * j >= live)
++            continue;
++        float4 g, u;
++        FOR_UNROLL (int i = 0; i < 4; ++i) {
++            const int idx = (j % 2) * 4 + i;
++            if constexpr (Medium) {
++                // Each consecutive 16-row band occupies 16 registers.
++                g[i] = a[(j/2)*16 + idx] * scale;
++                u[i] = a[(j/2)*16 + idx + 8] * scale;
++            } else {
++                g[i] = (j < 2 ? a[idx] : b[idx]) * scale;
++                u[i] = (j < 2 ? a[idx + 8] : b[idx + 8]) * scale;
++            }
++        }
++        device float4 * out =
++            (device float4 *)(dst + (ulong)routes[j] * (Pair ? args.ne0 / 2 : args.ne0) + col + (Pair ? (x ^ 4) : x));
++        if constexpr (Pair) {
++            // Exchange neighbors after scaling so fast math cannot fold the
++            // scale into the SiTU parameters. The output offset undoes the swap.
++            g = simd_shuffle_xor(g, 1);
++            u = simd_shuffle_xor(u, 1);
++            const float4 l = args.b0 * precise::tanh(args.s0 * g);
++            const float4 s = 1 / (1 + exp(-g));
++            const float4 v = args.b1 * precise::tanh(args.s1 * u);
++            if constexpr (Chain) {
++                // Write the two 16-channel halves four elements apart
++                // for the same lane layout in the down projection.
++                const ulong offset = Interleaved
++                    ? (ulong)idb*(args.ne0/2) + (col & ~31)*live + (y + 8*j)*32 + 2*(x ^ 4) + (col & 16)/4
++                    : (ulong)(idb + y + 8*j)*(args.ne0/2) + col + (x ^ 4);
++                device bfloat * p = (device bfloat *)dst + offset;
++                *(device bfloat4 *)p = bfloat4((l * s) * v);
++            } else {
++                out[0] = (l * s) * v;
++            }
++        } else {
++            out[0] = g;
++            out[4] = u;
++        }
++    }
++}
++typedef decltype(kernel_panel182<true>) panel182_t;
++template [[host_name("kernel_panel182_gate")]] kernel panel182_t kernel_panel182<true,true,true,true,48>;
++template [[host_name("kernel_panel182_down")]] kernel panel182_t kernel_panel182<false,true,true,true,48>;

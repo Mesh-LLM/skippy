@@ -497,6 +497,13 @@ impl AdaptiveRows {
         });
     }
 
+    /// History lookups bypass both the neural draft and the plain step.
+    /// Their wider windows must not set the rate the next neural draft has
+    /// to beat, or price a rejected history proposal as a plain step.
+    pub(super) fn discard_history_cycle(&mut self) {
+        self.open = None;
+    }
+
     fn finish_cycle(&mut self, kind: CycleKind, tokens: usize, micros: f64, now: Instant) {
         if tokens == 0 {
             return;
@@ -831,6 +838,20 @@ mod tests {
 
     fn weighed_plain_run(rows: &mut AdaptiveRows) -> usize {
         std::iter::from_fn(|| (!rows.wants_draft()).then_some(())).count()
+    }
+
+    #[test]
+    fn history_does_not_set_the_neural_rate_or_plain_step_cost() {
+        let mut rows = weighed_rows("/test/rows-history.gguf");
+        let plain = rows.cost.serial_micros();
+        rows.begin_cycle(0);
+        rows.discard_history_cycle();
+        rows.begin_cycle(1);
+        rows.discard_history_cycle();
+        rows.begin_cycle(65);
+        assert_eq!(rows.cost.serial_micros(), plain);
+        assert!(rows.overall.per_micro().is_none());
+        assert!(rows.open.is_some());
     }
 
     #[test]

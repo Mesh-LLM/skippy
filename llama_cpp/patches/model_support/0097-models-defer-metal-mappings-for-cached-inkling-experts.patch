@@ -1,0 +1,288 @@
+From dd1b84ea9ca01d5d263ec3a8491938091b715430 Mon Sep 17 00:00:00 2001
+From: Skippy CI <ci@skippy.local>
+Date: Fri, 25 Dec 2026 06:34:39 +1300
+Subject: [PATCH] perf(models): defer Metal mappings for cached Inkling experts
+
+Reserve only complete, eligible pairs under INKLING2_PREFILL_CACHE_MIB.
+Pass the optional mirror to short prompts and decode as well. A
+backend without the mapping hook keeps the original allocation path.
+Preserve the original GGUF data, including for adapters and fallback.
+---
+ src/llama-graph.cpp          |  2 +-
+ src/llama-model-loader.cpp   | 33 ++++++++++++-
+ src/llama-model-loader.h     |  6 ++-
+ src/llama-model.cpp          | 12 ++++-
+ src/models/inkling2-loop.cpp | 93 +++++++++++++++++++++++-------------
+ src/models/models.h          |  1 +
+ 6 files changed, 107 insertions(+), 40 deletions(-)
+
+diff --git a/src/llama-graph.cpp b/src/llama-graph.cpp
+index 839d38f0a..6f6d5f6aa 100644
+--- a/src/llama-graph.cpp
++++ b/src/llama-graph.cpp
+@@ -2613,7 +2613,7 @@ ggml_tensor * llm_graph_context::build_lora_mm_id(
+ 
+     // MUL_MAT_ID reserves sources 3 and 4 for scales. Source 5 is an
+     // optional immutable Metal copy, never a substitute for source 0.
+-    if (expert_panels && !slots && ids->ne[1] > 32 && res->op == GGML_OP_MUL_MAT_ID && res->src[0] == w) {
++    if (expert_panels && !slots && res->op == GGML_OP_MUL_MAT_ID && res->src[0] == w) {
+         auto it = expert_panels->find(w);
+         if (it != expert_panels->end()) {
+             res->src[5] = it->second;
+diff --git a/src/llama-model-loader.cpp b/src/llama-model-loader.cpp
+index a9fac4e10..4cc26b7f7 100644
+--- a/src/llama-model-loader.cpp
++++ b/src/llama-model-loader.cpp
+@@ -1867,13 +1867,14 @@ static mapping_ranges sub_ranges(const mapping_ranges & a, const mapping_ranges
+     return res;
+ }
+ 
+-std::vector<llama_model_loader::mapping_range> llama_model_loader::get_mapping_ranges(uint32_t idx, ggml_context * ctx) const {
++std::vector<llama_model_loader::mapping_range> llama_model_loader::get_mapping_ranges(uint32_t idx, ggml_context * ctx, bool split_deferred) const {
+     GGML_ASSERT(idx < mappings.size());
+ 
+     // data of this context, and data of the other contexts that share the same file
+     // a weight that is mapped in several contexts (e.g. the token embedding) is not foreign data
+     std::unordered_set<const llama_tensor_weight *> own;
+     mapping_ranges own_ranges;
++    mapping_ranges deferred;
+     mapping_ranges other;
+ 
+     for (ggml_tensor * tensor = ggml_get_first_tensor(ctx); tensor; tensor = ggml_get_next_tensor(ctx, tensor)) {
+@@ -1883,6 +1884,9 @@ std::vector<llama_model_loader::mapping_range> llama_model_loader::get_mapping_r
+         }
+         own.insert(weight);
+         own_ranges.push_back({ weight->offs, weight->offs + ggml_nbytes(tensor) });
++        if (split_deferred && deferred_mappings.count(tensor)) {
++            deferred.push_back(own_ranges.back());
++        }
+     }
+ 
+     for (const auto & it : ctx_map) {
+@@ -1899,7 +1903,32 @@ std::vector<llama_model_loader::mapping_range> llama_model_loader::get_mapping_r
+         }
+     }
+ 
+-    return sub_ranges(merge_ranges(std::move(own_ranges)), merge_ranges(std::move(other)));
++    auto ranges = sub_ranges(merge_ranges(std::move(own_ranges)), merge_ranges(std::move(other)));
++    if (deferred.empty()) {
++        return ranges;
++    }
++
++    // Only split a complete tensor out of an owned interval. Never extend a
++    // mapping into a foreign or lazy range to accommodate a deferred tensor.
++    std::sort(deferred.begin(), deferred.end(), [](const auto & a, const auto & b) { return a.first < b.first; });
++    mapping_ranges result;
++    auto it = deferred.begin();
++    for (auto range : ranges) {
++        while (it != deferred.end() && it->first < range.last) {
++            if (it->first >= range.first && it->last <= range.last) {
++                if (it->first > range.first) {
++                    result.push_back({ range.first, it->first });
++                }
++                result.push_back({ it->first, it->last, true });
++                range.first = it->last;
++            }
++            ++it;
++        }
++        if (range.first < range.last) {
++            result.push_back(range);
++        }
++    }
++    return result;
+ }
+ 
+ void llama_model_loader::unmap_weight(const llama_tensor_weight & w) const {
+diff --git a/src/llama-model-loader.h b/src/llama-model-loader.h
+index fc1b0e7a5..f14bcc8a5 100644
+--- a/src/llama-model-loader.h
++++ b/src/llama-model-loader.h
+@@ -103,6 +103,9 @@ struct llama_model_loader {
+     size_t   n_bytes    = 0;
+ 
+     bool use_mmap = false;
++    // Keep these tensors in individual file ranges. A backend may defer
++    // registering them if it prepares a different representation.
++    std::unordered_set<const ggml_tensor *> deferred_mappings;
+     bool use_direct_io = false;
+     bool check_tensors;
+     bool no_alloc;
+@@ -290,12 +293,13 @@ struct llama_model_loader {
+     struct mapping_range {
+         size_t first; // inclusive
+         size_t last;  // exclusive
++        bool deferred = false;
+     };
+ 
+     // sorted, non-overlapping ranges of file 'idx' that back the tensors of 'ctx'
+     // ranges owned by other contexts are excluded, so that a buffer wrapping them won't pin
+     // data that this context never reads (lazy tensors, -cmoe tensors, ...)
+-    std::vector<mapping_range> get_mapping_ranges(uint32_t idx, ggml_context * ctx) const;
++    std::vector<mapping_range> get_mapping_ranges(uint32_t idx, ggml_context * ctx, bool split_deferred = false) const;
+ 
+     // release a weight's mmap pages
+     void unmap_weight(const llama_tensor_weight & w) const;
+diff --git a/src/llama-model.cpp b/src/llama-model.cpp
+index f73d0f1bd..b9e57bdcf 100644
+--- a/src/llama-model.cpp
++++ b/src/llama-model.cpp
+@@ -2123,8 +2123,16 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
+                 //     size, but not the RAM size
+                 void * addr = ml.mappings.at(idx)->addr();
+ 
+-                for (const auto & range : ml.get_mapping_ranges(idx, ctx)) {
+-                    ggml_backend_buffer_t buf = ggml_backend_dev_buffer_from_host_ptr(dev, (char *) addr + range.first, range.last - range.first, max_size);
++                using map_fn = ggml_backend_buffer_t (*)(ggml_backend_dev_t, void *, size_t);
++                auto defer = ml.deferred_mappings.empty() ? nullptr : (map_fn) ggml_backend_reg_get_proc_address(
++                    ggml_backend_dev_backend_reg(dev), "ggml_backend_metal_map_deferred");
++                for (const auto & range : ml.get_mapping_ranges(idx, ctx, defer != nullptr)) {
++                    void * base = (char *) addr + range.first;
++                    const size_t size = range.last - range.first;
++                    auto buf = range.deferred && defer ? defer(dev, base, size) : nullptr;
++                    if (!buf) {
++                        buf = ggml_backend_dev_buffer_from_host_ptr(dev, base, size, max_size);
++                    }
+                     if (buf == nullptr) {
+                         throw std::runtime_error(format("unable to allocate %s buffer", ggml_backend_buft_name(buft)));
+                     }
+diff --git a/src/models/inkling2-loop.cpp b/src/models/inkling2-loop.cpp
+index e46b4ffb1..903e7e39e 100644
+--- a/src/models/inkling2-loop.cpp
++++ b/src/models/inkling2-loop.cpp
+@@ -88,7 +88,60 @@ void llama_model_inkling2_loop::load_arch_tensors(llama_model_loader & ml) {
+     }
+ }
+ 
+-void llama_model_inkling2_loop::post_arch_tensors(llama_model_loader &) {
++static size_t inkling2_panel_budget() {
++    const char * value = getenv("INKLING2_PREFILL_CACHE_MIB");
++    if (!value || !*value) {
++        return 0;
++    }
++    size_t mib = 0;
++    const char * end = value + strlen(value);
++    const auto parsed = std::from_chars(value, end, mib);
++    if (parsed.ec != std::errc() || parsed.ptr != end || mib == 0 || mib > SIZE_MAX/(1024*1024)) {
++        return 0;
++    }
++    return mib*1024*1024;
++}
++
++// Select the same complete pairs when reserving mappings and packing weights.
++// Once allocated, skip any pair the target device cannot access.
++static std::vector<const ggml_tensor *> inkling2_panel_sources(
++        const llama_model_inkling2_loop & m, ggml_backend_dev_t dev) {
++    const size_t budget = m.panel_budget;
++    size_t used = 0;
++    std::vector<const ggml_tensor *> src;
++    auto eligible = [dev](const ggml_tensor * w, int k) {
++        return w && !w->view_src && w->type == GGML_TYPE_NVFP4 &&
++            w->ne[0] == k && w->ne[1] == 2304 && w->ne[2] == 128 && w->ne[3] == 1 &&
++            ggml_is_contiguous(w) && (!dev || (w->data && w->buffer &&
++                ggml_backend_dev_supports_buft(dev, ggml_backend_buffer_get_type(w->buffer))));
++    };
++    for (int pass = 0; pass < 2; ++pass) {
++        for (int ip = 0; ip < m.n_phys; ++ip) {
++            const bool core = ip >= int(m.core_start) && ip < int(m.core_end);
++            if (core != (pass == 0)) {
++                continue;
++            }
++            const auto & layer = m.layers[ip];
++            auto * g = layer.ffn_gate_up_exps;
++            auto * d = layer.ffn_down_exps;
++            if (!eligible(g, 2304) || !eligible(d, 1152) || ggml_nbytes(g) + ggml_nbytes(d) > budget - used) {
++                continue;
++            }
++            used += ggml_nbytes(g) + ggml_nbytes(d);
++            src.push_back(g);
++            src.push_back(d);
++        }
++    }
++    return src;
++}
++
++void llama_model_inkling2_loop::post_arch_tensors(llama_model_loader & ml) {
++    panel_budget = inkling2_panel_budget();
++    if (panel_budget && ml.use_mmap && !ml.no_alloc) {
++        for (const auto * w : inkling2_panel_sources(*this, nullptr)) {
++            ml.deferred_mappings.insert(w);
++        }
++    }
+     // share the physical weights, each cache slot keeps its own KV and conv state
+     for (int il = n_phys; il < (int) hparams.n_layer(); ++il) {
+         layers[il] = layers[layer_phys(il)];
+@@ -169,14 +222,8 @@ static void inkling2_pack_exact(std::vector<inkling2_copy_entry> & entries, ggml
+ // Cache complete gate/up and down pairs only. The repeated core gets
+ // priority since its weights are revisited on every loop pass.
+ static void inkling2_prepare_panels(const llama_model_inkling2_loop & m, ggml_backend_dev_t dev) {
+-    const char * value = getenv("INKLING2_PREFILL_CACHE_MIB");
+-    if (!value || !*value) {
+-        return;
+-    }
+-    size_t mib = 0;
+-    const char * end = value + strlen(value);
+-    const auto parsed = std::from_chars(value, end, mib);
+-    if (parsed.ec != std::errc() || parsed.ptr != end || mib == 0 || mib > SIZE_MAX/(1024*1024)) {
++    const size_t budget = m.panel_budget;
++    if (!budget) {
+         return;
+     }
+ 
+@@ -187,31 +234,7 @@ static void inkling2_prepare_panels(const llama_model_inkling2_loop & m, ggml_ba
+         return;
+     }
+     const int64_t start = ggml_time_us();
+-    const size_t budget = mib*1024*1024;
+-    size_t used = 0;
+-    std::vector<const ggml_tensor *> src;
+-    auto eligible = [dev](const ggml_tensor * w, int k) {
+-        return w && w->data && w->buffer && !w->view_src && w->type == GGML_TYPE_NVFP4 &&
+-            w->ne[0] == k && w->ne[1] == 2304 && w->ne[2] == 128 && w->ne[3] == 1 &&
+-            ggml_is_contiguous(w) && ggml_backend_dev_supports_buft(dev, ggml_backend_buffer_get_type(w->buffer));
+-    };
+-    for (int pass = 0; pass < 2; ++pass) {
+-        for (int ip = 0; ip < m.n_phys; ++ip) {
+-            const bool core = ip >= int(m.core_start) && ip < int(m.core_end);
+-            if (core != (pass == 0)) {
+-                continue;
+-            }
+-            const auto & layer = m.layers[ip];
+-            auto * g = layer.ffn_gate_up_exps;
+-            auto * d = layer.ffn_down_exps;
+-            if (!eligible(g, 2304) || !eligible(d, 1152) || ggml_nbytes(g) + ggml_nbytes(d) > budget - used) {
+-                continue;
+-            }
+-            used += ggml_nbytes(g) + ggml_nbytes(d);
+-            src.push_back(g);
+-            src.push_back(d);
+-        }
+-    }
++    auto src = inkling2_panel_sources(m, dev);
+     if (src.empty()) {
+         return;
+     }
+@@ -220,7 +243,9 @@ static void inkling2_prepare_panels(const llama_model_inkling2_loop & m, ggml_ba
+         return;
+     }
+     std::vector<ggml_tensor *> dst;
++    size_t used = 0;
+     for (auto * w : src) {
++        used += ggml_nbytes(w);
+         auto * t = ggml_new_tensor_3d(ctx, GGML_TYPE_I8, 576, 72*w->ne[0]/32, 128);
+         ggml_format_name(t, "panels.%s", w->name);
+         dst.push_back(t);
+diff --git a/src/models/models.h b/src/models/models.h
+index a098a04c5..7f745755e 100644
+--- a/src/models/models.h
++++ b/src/models/models.h
+@@ -2862,6 +2862,7 @@ struct llama_model_inkling2 : public llama_model_base {
+     // Optional copies for prefill attention and decode routing, indexed by physical layer.
+     mutable std::vector<ggml_tensor *> compact_rel;
+     mutable std::vector<ggml_tensor *> compact_router;
++    size_t panel_budget = 0;
+     mutable std::unordered_map<const ggml_tensor *, ggml_tensor *> panels;
+     mutable ggml_context * panels_ctx = nullptr;
+     mutable ggml_backend_buffer_t panels_buf = nullptr;
+-- 
+2.54.0 (Apple Git-157)
+

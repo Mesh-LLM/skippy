@@ -1,0 +1,155 @@
+From 1a9899332e8c4c5981c1f24fc31aa7537a8a1bdc Mon Sep 17 00:00:00 2001
+From: Skippy CI <ci@skippy.local>
+Date: Fri, 25 Dec 2026 02:25:58 +1300
+Subject: [PATCH] perf(metal): cover short Inkling convolutions and attention
+
+Use the four-tap convolution window for a single sequence of
+17-31 rows, between the serial step and larger prompt cases. Test
+both static and dynamic taps, residuals and cached state.
+
+At 17-19 queries the vector attention path launches 32 groups,
+although only eight can read the 256-key cache. Skip the empty
+groups while retaining the same scratch stride and reduction order.
+---
+ ggml/src/ggml-metal/ggml-metal-fusion.cpp |  7 +++++-
+ ggml/src/ggml-metal/ggml-metal-ops.cpp    | 27 +++++++++++++++++------
+ tests/test-skippy-prefill-metal.cpp       | 13 +++++++++--
+ 3 files changed, 37 insertions(+), 10 deletions(-)
+
+diff --git a/ggml/src/ggml-metal/ggml-metal-fusion.cpp b/ggml/src/ggml-metal/ggml-metal-fusion.cpp
+index ab61f34b7..cbc5d14f2 100644
+--- a/ggml/src/ggml-metal/ggml-metal-fusion.cpp
++++ b/ggml/src/ggml-metal/ggml-metal-fusion.cpp
+@@ -501,7 +501,12 @@ static bool ggml_metal_fusion_check_ssm_conv_update_epi(
+     // a few tokens run on the kernel that walks a channel's tokens in turn; GGML_METAL_CONV_EPI_ROWS_OFF keeps
+     // the chain to one token
+     static const bool rows_off = getenv("GGML_METAL_CONV_EPI_ROWS_OFF") != nullptr;
+-    const bool prefill = !rows_off && x->ne[1] >= 32 && x->ne[1] <= 65536 &&
++    // Between the serial and tiled ranges, fuse the single-sequence
++    // Inkling widths that can use the four-tap register window.
++    const bool window = x->ne[1] > 16 && x->ne[1] < 32 && x->ne[2] == 1 &&
++        (x->ne[0] == 1024 || (x->ne[0] == 2304 && !conv->src[3])) &&
++        (mode == GGML_METAL_FUSION_STRUCTURAL || !getenv("GGML_METAL_SHORT_PREFILL_OFF"));
++    const bool prefill = !rows_off && (window || x->ne[1] >= 32) && x->ne[1] <= 65536 &&
+         conv->src[2]->ne[0] == 4 && ggml_get_op_params_i32(conv, 1) <= 1 &&
+         ggml_get_op_params_i32(conv, 0) == 0 && ggml_is_contiguous(x) &&
+         (mode == GGML_METAL_FUSION_STRUCTURAL || !getenv("GGML_METAL_PREFILL_OFF"));
+diff --git a/ggml/src/ggml-metal/ggml-metal-ops.cpp b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+index 0f18d0efc..363480f74 100644
+--- a/ggml/src/ggml-metal/ggml-metal-ops.cpp
++++ b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+@@ -2321,9 +2321,11 @@ int ggml_metal_op_ssm_conv_update(ggml_metal_op_t ctx, int idx) {
+ 
+     // Use register windows for the single-sequence prefill widths
+     // where the fused epilogue can read consecutive input rows.
+-    const bool static_window = !taps && epi && n_t >= 32 && n_s == 1 && (nr == 1024 || nr == 2304) &&
++    const bool short_window = n_t > 16 && n_t < 32 && n_s == 1 && (nr == 1024 || (nr == 2304 && !taps)) &&
++        !getenv("GGML_METAL_SHORT_PREFILL_OFF");
++    const bool static_window = !taps && epi && n_s == 1 && (nr == 1024 || nr == 2304) &&
+         ggml_metal_device_get_props(ctx->dev)->gpu_family == 10 && !getenv("GGML_METAL_INKLING_CONV_BLOCK_OFF");
+-    if ((taps || static_window) && nc == 4 && n_slots == 1 && n_t >= 32 && ggml_get_op_params_i32(op, 0) == 0 &&
++    if ((taps || static_window) && nc == 4 && n_slots == 1 && (short_window || n_t >= 32) && ggml_get_op_params_i32(op, 0) == 0 &&
+             !getenv("GGML_METAL_PREFILL_OFF")) {
+         const char * name = taps ? "kernel_ssm_conv_update_taps_4" : "kernel_ssm_conv_update_static_4";
+         auto pipe = ggml_metal_library_get_pipeline(lib, name);
+@@ -2346,8 +2348,8 @@ int ggml_metal_op_ssm_conv_update(ggml_metal_op_t ctx, int idx) {
+         }
+     }
+ 
+-    // Large fused batches split time into disjoint 32-token tiles.
+-    const bool tiled = epi != 0 && n_t >= 32;
++    // The tiled fallback supports a partial first tile.
++    const bool tiled = epi != 0 && n_t > 16;
+     if (n_t > 1 && nc >= 2 && nc <= 16 && (epi == 0 || tiled) && n_slots == 1 && !taps) {
+         const ggml_metal_device_props * props_dev = ggml_metal_device_get_props(ctx->dev);
+         auto pipeline = ggml_metal_library_get_pipeline_ssm_conv_update_mt(lib, op);
+@@ -6174,12 +6176,23 @@ static int ggml_metal_encode_attention(ggml_metal_op_t ctx, int idx, bool projec
+             GGML_ASSERT(ne01*ne02*ne03 == ne1*ne2*ne3);
+             GGML_ASSERT((uint64_t)ne1*ne2*ne3 <= (1u << 31));
+ 
++            // The vector path handles 17-19 queries above the multi-row
++            // kernel's range. At 256 keys only eight groups have a block.
++            // Keep the 32-way scratch stride and substitute neutral values
++            // for the omitted groups in the existing compact reduction.
++            const bool compact = ne01 >= 17 && ne01 < 20 && ne03 == 1 && ne02 == 24 && ne12 == 8 &&
++                ne00 == 128 && ne20 == 128 && ne11 == 256 && ne11_attn == ne11 &&
++                nwg == 32 && nsg == 1 && ncpsg == 32 && has_mask && has_sinks && has_ibias &&
++                !use_sparse && !has_rows && op->src[1]->type == GGML_TYPE_Q8_0 &&
++                op->src[2]->type == GGML_TYPE_Q8_0 && !getenv("GGML_METAL_INKLING_SHORT_ATTN_OFF");
++            const int32_t active = compact ? int32_t(ne11/ncpsg) : nwg;
++
+             // write the results from each workgroup into a temp buffer
+             ggml_metal_encoder_set_buffer(enc, bid_pad, 6);
+             ggml_metal_encoder_set_buffer(enc, bid_tmp, 7);
+ 
+             ggml_metal_encoder_set_threadgroup_memory_size(enc, smem, 0);
+-            ggml_metal_encoder_dispatch_threadgroups(enc, (ne01 + nqptg - 1)/nqptg, (ne02 + nhptg - 1)/nhptg, ne03*nwg, 32, nsg, 1);
++            ggml_metal_encoder_dispatch_threadgroups(enc, (ne01 + nqptg - 1)/nqptg, (ne02 + nhptg - 1)/nhptg, ne03*active, 32, nsg, 1);
+ 
+             // sync the 2 kernels
+             ggml_metal_op_concurrency_reset(ctx);
+@@ -6192,14 +6205,14 @@ static int ggml_metal_encode_attention(ggml_metal_op_t ctx, int idx, bool projec
+                     nrows,
+                 };
+ 
+-                auto pipeline0 = ggml_metal_library_get_pipeline_flash_attn_ext_vec_reduce(lib, op, ne20, nwg, false);
++                auto pipeline0 = ggml_metal_library_get_pipeline_flash_attn_ext_vec_reduce(lib, op, ne20, nwg, compact);
+ 
+                 ggml_metal_encoder_set_pipeline(enc, pipeline0);
+                 ggml_metal_encoder_set_bytes   (enc, &args0, sizeof(args0), 0);
+                 ggml_metal_encoder_set_buffer  (enc, bid_tmp, 1);
+                 ggml_metal_encoder_set_buffer  (enc, bid_dst, 2);
+ 
+-                ggml_metal_encoder_dispatch_threadgroups(enc, nrows, 1, 1, 32*nwg, 1, 1);
++                ggml_metal_encoder_dispatch_threadgroups(enc, nrows, 1, 1, 32*active, 1, 1);
+             }
+         }
+     }
+diff --git a/tests/test-skippy-prefill-metal.cpp b/tests/test-skippy-prefill-metal.cpp
+index ce093623d..9e7db18bc 100644
+--- a/tests/test-skippy-prefill-metal.cpp
++++ b/tests/test-skippy-prefill-metal.cpp
+@@ -17,7 +17,7 @@ static void init(ggml_tensor * t, int seed, float divisor = 64.0f) {
+ }
+ 
+ static bool check(ggml_backend_t backend, int tokens, bool residual, bool dynamic = false, int width = 67, int seqs = 2) {
+-    constexpr int heads = 3;
++    const int heads = dynamic && width == 128 ? 8 : 3;
+     const int channels = dynamic ? width*heads : width;
+     ggml_context_ptr ctx(ggml_init({ 64*ggml_tensor_overhead() + ggml_graph_overhead_custom(64, false), nullptr, true }));
+     if (!ctx) {
+@@ -65,7 +65,7 @@ static bool check(ggml_backend_t backend, int tokens, bool residual, bool dynami
+     init(b, 13);
+     std::vector<float> baseline;
+     for (bool off : { true, false }) {
+-        const char * flag = window ? "GGML_METAL_INKLING_CONV_BLOCK_OFF" : "GGML_METAL_PREFILL_OFF";
++        const char * flag = window && tokens >= 32 ? "GGML_METAL_INKLING_CONV_BLOCK_OFF" : "GGML_METAL_PREFILL_OFF";
+         if (off) {
+             setenv(flag, "1", 1);
+         } else {
+@@ -1314,6 +1314,11 @@ int main() {
+         }
+     }
+     if (!backend || !check_cache_store(backend.get(), false) || !check_cache_store(backend.get(), true) ||
++            !check(backend.get(), 17, false, false, 1024, 1) ||
++            !check(backend.get(), 17, true, false, 2304, 1) ||
++            !check(backend.get(), 31, true, false, 2304, 1) ||
++            !check(backend.get(), 17, false, true, 128, 1) ||
++            !check(backend.get(), 31, false, true, 128, 1) ||
+             !check(backend.get(), 32, false, false, 1024, 1) ||
+             !check(backend.get(), 33, true, false, 2304, 1) ||
+             !check(backend.get(), 127, false, false, 2304, 1) ||
+@@ -1325,6 +1330,10 @@ int main() {
+             !check_attention(backend.get(), 256, 4, false, 0, false, false, mask_test::short_grid) ||
+             !check_attention(backend.get(), 256, 8, false, 0, false, false, mask_test::short_grid) ||
+             !check_attention(backend.get(), 256, 13, false, 0, false, false, mask_test::short_grid) ||
++            !check_attention(backend.get(), 256, 17, false, 0, false, false, mask_test::short_grid) ||
++            !check_attention(backend.get(), 256, 18, false, 0, false, false, mask_test::short_grid) ||
++            !check_attention(backend.get(), 256, 19, false, 0, false, false, mask_test::short_grid) ||
++            !check_attention(backend.get(), 256, 20, false, 0, false, false, mask_test::short_grid) ||
+             !check_attention(backend.get(), 512, 16, false, 0, false, false, mask_test::short_grid) ||
+             !check_attention(backend.get(), 768, 16, false, 0, false, false, mask_test::short_grid) ||
+             !check_attention(backend.get(), 512, 17, false, 0, false, false, mask_test::short_grid) ||
+-- 
+2.54.0 (Apple Git-157)
+

@@ -1,0 +1,165 @@
+From 1f37a5650133d529424102503ba3eb20523b1a7f Mon Sep 17 00:00:00 2001
+From: Skippy CI <ci@skippy.local>
+Date: Wed, 30 Dec 2026 22:54:49 +1300
+Subject: [PATCH] fix(metal): guard mixed cache attention and masked Q8 tails
+
+---
+ ggml/src/ggml-metal/ggml-metal-device.cpp |  2 +-
+ ggml/src/ggml-metal/ggml-metal-ops.cpp    | 89 ++++++++++++-----------
+ ggml/src/ggml-metal/kernels/fa_aux.metal  |  1 +
+ 3 files changed, 50 insertions(+), 42 deletions(-)
+
+diff --git a/ggml/src/ggml-metal/ggml-metal-device.cpp b/ggml/src/ggml-metal/ggml-metal-device.cpp
+index 8f6333e7a..0c8312369 100644
+--- a/ggml/src/ggml-metal/ggml-metal-device.cpp
++++ b/ggml/src/ggml-metal/ggml-metal-device.cpp
+@@ -2174,7 +2174,7 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_flash_attn_ext_t
+     const bool post_scale = turbo4_q8;
+     const bool eager_rescale = turbo4_q8 && getenv("GGML_METAL_TURBO4_Q8_TENSOR_EAGER_RESCALE") != nullptr;
+     const bool float_sum = turbo4_q8 && getenv("GGML_METAL_TURBO4_Q8_TENSOR_FLOAT_SUM") != nullptr;
+-    const bool probe_shape = turbo4_q8 && dk == 128 && dv == 128;
++    const bool probe_shape = turbo4_q8 && !grouped && dk == 128 && dv == 128;
+     const bool f32_p = probe_shape && getenv("GGML_METAL_TURBO4_Q8_TENSOR_F32_P") != nullptr;
+     const bool nsg4 = probe_shape && getenv("GGML_METAL_TURBO4_Q8_TENSOR_NSG4") != nullptr;
+     // The F32 kernel takes precedence when both precision probes are enabled.
+diff --git a/ggml/src/ggml-metal/ggml-metal-ops.cpp b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+index 5ebab7324..1672488eb 100644
+--- a/ggml/src/ggml-metal/ggml-metal-ops.cpp
++++ b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+@@ -5067,7 +5067,7 @@ static ggml_metal_fa_mrow_cfg ggml_metal_op_flash_attn_ext_mrow_cfg(const ggml_t
+         return res;
+     }
+ 
+-    if (k->type != GGML_TYPE_F16 && k->type != GGML_TYPE_Q8_0) {
++    if (k->type != v->type || (k->type != GGML_TYPE_F16 && k->type != GGML_TYPE_Q8_0)) {
+         return res;
+     }
+ 
+@@ -5509,7 +5509,7 @@ static int ggml_metal_encode_attention(ggml_metal_op_t ctx, int idx, bool projec
+         ? ggml_metal_library_get_pipeline_flash_attn_ext_mrow(lib, op, has_mask, has_sinks, has_scap, mrow.F, mrow.W, mrow_nwg)
+         : ggml_metal_pipeline_with_params{};
+ 
+-    if (mrow.use && 4*mrow.W*32 <= ggml_metal_pipeline_max_theads_per_threadgroup(mrow_pipeline)) {
++    if (mrow.use && mrow_pipeline.pipeline && 4*mrow.W*32 <= ggml_metal_pipeline_max_theads_per_threadgroup(mrow_pipeline)) {
+         assert(ggml_metal_op_flash_attn_ext_extra_tmp(op) != 0);
+ 
+         GGML_ASSERT(ne01*ne02*ne03 == ne1*ne2*ne3);
+@@ -5657,7 +5657,9 @@ static int ggml_metal_encode_attention(ggml_metal_op_t ctx, int idx, bool projec
+     uint64_t nb22_attn = nb22;
+     uint64_t nb23_attn = nb23;
+ 
+-    const bool grouped = use_tensor_direct && project && !getenv("GGML_METAL_INKLING_V2_OFF") &&
++    // Turbo4 probability probes specialize the generic tensor kernel.
++    const bool grouped = use_tensor_direct && project && op->src[2]->type != GGML_TYPE_TURBO4_0 &&
++        !getenv("GGML_METAL_INKLING_V2_OFF") &&
+         ne00 == 128 && ne20 == 128 && ne02 == 24 && ne12 == 8 && ne32 == 1 && ne03 == 1 &&
+         has_mask && has_sinks && !has_bias && !has_scap && props_dev->gpu_family == 10 &&
+         op->src[1]->type != GGML_TYPE_BF16 && ib_n_keys == ne11 && ib_n_bins == 1025 &&
+@@ -5676,52 +5678,57 @@ static int ggml_metal_encode_attention(ggml_metal_op_t ctx, int idx, bool projec
+ 
+         const bool v_is_view_of_k = ggml_metal_op_flash_attn_ext_v_is_view_of_k(op);
+ 
+-        const int64_t nblocks1_64 = (ne10/ggml_blck_size(op->src[1]->type))*(int64_t) ne11*ne12*ne13;
+-        GGML_ASSERT(nblocks1_64 <= INT32_MAX);
+-        const int32_t nblocks1 = nblocks1_64;
+-
+         ggml_metal_buffer_id bid_v_f16 = bid_kv_f16;
+         bid_v_f16.offs += ggml_metal_op_flash_attn_ext_kv_f16_k_size(op);
+ 
+-        auto pipeline0 = ggml_metal_library_get_pipeline_flash_attn_ext_kv_f16(lib, op->src[1]->type);
+-        const int nth = std::min(ggml_metal_pipeline_max_theads_per_threadgroup(pipeline0), 256);
+-
+-        const bool skip_empty = cached && ne11 >= 4096 && ne10 == 128 && ne21 == ne11 &&
+-            ne13 == 1 && ne23 == 1 && !v_is_view_of_k && nth == 256 &&
+-            op->src[1]->type == GGML_TYPE_Q8_0 && op->src[2]->type == GGML_TYPE_Q8_0;
++        ggml_metal_pipeline_with_params pipeline0 = {};
++        bool skip_empty = false;
+         uint32_t mask_groups = (ne01+31)/32;
+-        if (skip_empty) {
+-            const char * name = "kernel_q8_inkling_visible";
+-            auto pipeline = ggml_metal_library_get_pipeline(lib, name);
+-            if (!pipeline.pipeline) {
+-                pipeline = ggml_metal_library_compile_pipeline(lib, name, name, nullptr);
++        // F16 keys already have the destination format, even with compressed values.
++        if (op->src[1]->type != GGML_TYPE_F16) {
++            const int64_t nblocks1_64 = (ne10/ggml_blck_size(op->src[1]->type))*(int64_t) ne11*ne12*ne13;
++            GGML_ASSERT(nblocks1_64 <= INT32_MAX);
++            const int32_t nblocks1 = nblocks1_64;
++
++            pipeline0 = ggml_metal_library_get_pipeline_flash_attn_ext_kv_f16(lib, op->src[1]->type);
++            const int nth = std::min(ggml_metal_pipeline_max_theads_per_threadgroup(pipeline0), 256);
++
++            skip_empty = cached && ne11 >= 4096 && ne10 == 128 && ne21 == ne11 &&
++                ne13 == 1 && ne23 == 1 && !v_is_view_of_k && nth == 256 &&
++                op->src[1]->type == GGML_TYPE_Q8_0 && op->src[2]->type == GGML_TYPE_Q8_0;
++            if (skip_empty) {
++                const char * name = "kernel_q8_inkling_visible";
++                auto pipeline = ggml_metal_library_get_pipeline(lib, name);
++                if (!pipeline.pipeline) {
++                    pipeline = ggml_metal_library_compile_pipeline(lib, name, name, nullptr);
++                }
++                pipeline0 = pipeline;
+             }
+-            pipeline0 = pipeline;
+-        }
+-
+-        // K
+-        ggml_metal_kargs_flash_attn_ext_kv_f16 args_k = {
+-            /*.ne0    =*/ ne10,
+-            /*.ne1    =*/ ne11,
+-            /*.ne2    =*/ ne12,
+-            /*.ne3    =*/ ne13,
+-            /*.nb0    =*/ nb10,
+-            /*.nb1    =*/ nb11,
+-            /*.nb2    =*/ nb12,
+-            /*.nb3    =*/ nb13,
+-            /*.nblocks =*/ nblocks1,
+-        };
+ 
+-        ggml_metal_encoder_set_pipeline(enc, pipeline0);
+-        ggml_metal_encoder_set_bytes   (enc, &args_k, sizeof(args_k), 0);
+-        ggml_metal_encoder_set_buffer  (enc, bid_src1,        1);
+-        ggml_metal_encoder_set_buffer  (enc, bid_kv_f16, 2);
++            // K
++            ggml_metal_kargs_flash_attn_ext_kv_f16 args_k = {
++                /*.ne0    =*/ ne10,
++                /*.ne1    =*/ ne11,
++                /*.ne2    =*/ ne12,
++                /*.ne3    =*/ ne13,
++                /*.nb0    =*/ nb10,
++                /*.nb1    =*/ nb11,
++                /*.nb2    =*/ nb12,
++                /*.nb3    =*/ nb13,
++                /*.nblocks =*/ nblocks1,
++            };
++
++            ggml_metal_encoder_set_pipeline(enc, pipeline0);
++            ggml_metal_encoder_set_bytes   (enc, &args_k, sizeof(args_k), 0);
++            ggml_metal_encoder_set_buffer  (enc, bid_src1,        1);
++            ggml_metal_encoder_set_buffer  (enc, bid_kv_f16, 2);
+ 
+-        if (skip_empty) {
+-            ggml_metal_encoder_set_buffer(enc, bid_blk, 3);
+-            ggml_metal_encoder_set_bytes(enc, &mask_groups, sizeof(mask_groups), 4);
++            if (skip_empty) {
++                ggml_metal_encoder_set_buffer(enc, bid_blk, 3);
++                ggml_metal_encoder_set_bytes(enc, &mask_groups, sizeof(mask_groups), 4);
++            }
++            ggml_metal_encoder_dispatch_threadgroups(enc, (nblocks1 + nth - 1)/nth, 1, 1, nth, 1, 1);
+         }
+-        ggml_metal_encoder_dispatch_threadgroups(enc, (nblocks1 + nth - 1)/nth, 1, 1, nth, 1, 1);
+ 
+         // V (skip when V is a view of K: the dequantized V is a view of the dequantized K)
+         if (!v_is_view_of_k) {
+diff --git a/ggml/src/ggml-metal/kernels/fa_aux.metal b/ggml/src/ggml-metal/kernels/fa_aux.metal
+index 63a4ecd59..1c85381a9 100644
+--- a/ggml/src/ggml-metal/kernels/fa_aux.metal
++++ b/ggml/src/ggml-metal/kernels/fa_aux.metal
+@@ -1125,6 +1125,7 @@ kernel void kernel_q8_inkling_visible(
+         constant uint & groups,
+         uint gid [[thread_position_in_grid]],
+         uint lane [[thread_index_in_simdgroup]]) {
++    if (gid >= (uint) args.nblocks) return;
+     const uint row = (gid/4)%args.ne1;
+     const uint ncols = args.ne1/64;
+     const uint head = gid/(4*args.ne1);

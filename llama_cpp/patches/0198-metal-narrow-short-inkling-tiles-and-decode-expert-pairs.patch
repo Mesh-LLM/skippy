@@ -1,0 +1,328 @@
+From 498a26a14cc22cd24cfb3d765e5c85f78612bd14 Mon Sep 17 00:00:00 2001
+From: Skippy CI <ci@skippy.local>
+Date: Thu, 24 Dec 2026 21:16:10 +1300
+Subject: [PATCH] perf(metal): narrow short Inkling tiles and decode expert
+ pairs
+
+Assign 16 output channels to each SIMD group for Q8 projections
+through 48 tokens. The smaller tiles expose more parallel work for
+the narrow projections without changing the order of dot products.
+
+Share the lossless NVFP4 pair table with the grouped matrix-vector
+path at 2-32 tokens on Apple10. Cover both dot and matrix tiles, the
+chained projection, masked routes and a partial Q8 tile.
+---
+ ggml/src/ggml-metal/ggml-metal-device.cpp     | 12 ++++-
+ ggml/src/ggml-metal/ggml-metal-ops.cpp        | 10 ++--
+ ggml/src/ggml-metal/kernels/dequantize.h      | 30 +++++++++++
+ .../ggml-metal/kernels/mul_mm_tensor.metal    | 51 ++++---------------
+ ggml/src/ggml-metal/kernels/mul_mv_mma.metal  | 27 ++++++----
+ tests/test-skippy-prefill-metal.cpp           |  5 ++
+ 6 files changed, 81 insertions(+), 54 deletions(-)
+
+diff --git a/ggml/src/ggml-metal/ggml-metal-device.cpp b/ggml/src/ggml-metal/ggml-metal-device.cpp
+index 8a1f78001..d272466c2 100644
+--- a/ggml/src/ggml-metal/ggml-metal-device.cpp
++++ b/ggml/src/ggml-metal/ggml-metal-device.cpp
+@@ -1059,7 +1059,17 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv_mma_id(gg
+     static const bool nvfp4_table = getenv("GGML_METAL_MV_ID_NVFP4_TABLE") != nullptr;
+     const bool nvfp4d = tsrc0 == GGML_TYPE_NVFP4 && !nvfp4_table;
+ 
+-    snprintf(base, 256, "kernel_mul_mv_mma_id_%s%s_f32_nt%d", ggml_type_name(tsrc0), nvfp4d ? "d" : "", nt);
++    // The paired lookup serves both dot and MMA tiles. Keep the same
++    // reduction and the same threshold for choosing between them.
++    if (nvfp4d && nt == 2 && nsg == 4 && (ne00 == 2304 || ne00 == 1152) &&
++            op->src[0]->ne[1] == 2304 && op->src[0]->ne[2] == 128 && op->src[2]->ne[0] == 8 &&
++            op->src[2]->ne[1] > 1 && op->src[2]->ne[1] <= 32 &&
++            ggml_metal_device_get_props(ggml_metal_library_get_device(lib))->gpu_family == 10 &&
++            !getenv("GGML_METAL_SHORT_PREFILL_OFF")) {
++        snprintf(base, 256, "kernel_mul_mv_mma_id_nvfp4_pairs");
++    } else {
++        snprintf(base, 256, "kernel_mul_mv_mma_id_%s%s_f32_nt%d", ggml_type_name(tsrc0), nvfp4d ? "d" : "", nt);
++    }
+     snprintf(name, 256, "%s_nsg=%d_ne00=%d", base, nsg, ne00_fc);
+ 
+     ggml_metal_pipeline_with_params res = ggml_metal_library_get_pipeline(lib, name);
+diff --git a/ggml/src/ggml-metal/ggml-metal-ops.cpp b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+index 7639f6c0d..354cd4d66 100644
+--- a/ggml/src/ggml-metal/ggml-metal-ops.cpp
++++ b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+@@ -3529,10 +3529,11 @@ int ggml_metal_op_mul_mat(ggml_metal_op_t ctx, int idx) {
+             ggml_prec_get_src(op, 1) != GGML_PREC_F32 && ggml_prec_get_src(op, 1) != GGML_PREC_BF16 &&
+             !getenv("GGML_METAL_INKLING_V35_OFF");
+         ggml_metal_pipeline_with_params pipeline;
++        const bool square = q8_prompt && ne11 <= 48;
+         if (narrow || q8_prompt) {
+-            // The shared transpose pays off for short batches. Larger
+-            // batches keep the original direct store to sustain occupancy.
+-            const char * name = q8_prompt && small ? "kernel_q8_0_prompt_16" :
++            // Distribute short batches across more SIMD groups. The shared
++            // transpose pays off at intermediate sizes only.
++            const char * name = square ? "kernel_q8_0_prompt_16" :
+                 q8_prompt && ne11 <= 512 ?
+                 (ne11 % 32 == 0 ? "kernel_q8_0_prompt_short_full" : "kernel_q8_0_prompt_short_tail") :
+                 q8_prompt ? (ne11 % 32 == 0 ? "kernel_q8_0_prompt_full" : "kernel_q8_0_prompt_tail") :
+@@ -3570,7 +3571,8 @@ int ggml_metal_op_mul_mat(ggml_metal_op_t ctx, int idx) {
+         ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(op),         3);
+ 
+         if (q8_prompt) {
+-            ggml_metal_encoder_dispatch_threadgroups(enc, small ? 2 : (ne11 + 31)/32, ne01/128, 1, 32, 4, 1);
++            const int tile = square ? 16 : 32;
++            ggml_metal_encoder_dispatch_threadgroups(enc, (ne11 + tile - 1)/tile, ne01/(4*tile), 1, 32, 4, 1);
+             return 1;
+         }
+         if (narrow) {
+diff --git a/ggml/src/ggml-metal/kernels/dequantize.h b/ggml/src/ggml-metal/kernels/dequantize.h
+index cc774b87b..b883d957b 100644
+--- a/ggml/src/ggml-metal/kernels/dequantize.h
++++ b/ggml/src/ggml-metal/kernels/dequantize.h
+@@ -380,6 +380,36 @@ void dequantize_mxfp4_t4(device const block_mxfp4 * xb, short il, thread type4 &
+ 
+ // NVFP4: 64 weights per block split into four 16-weight sub-blocks, each with its own UE4M3 scale.
+ // the 16 weights of a sub-block are the low nibbles of its 8 bytes followed by the high nibbles
++// Each input byte contains one weight from each nibble plane. Pair the
++// values once in constant memory so each tile needs only eight lookups.
++// UE4M3 times E2M1 is exactly representable in half (including 2^-10).
++#define NVFP4_PAIRS(h) \
++    half2( 0, h), half2( 0.5, h), half2( 1, h), half2( 1.5, h), half2( 2, h), half2( 3, h), half2( 4, h), half2( 6, h), \
++    half2( 0, h), half2(-0.5, h), half2(-1, h), half2(-1.5, h), half2(-2, h), half2(-3, h), half2(-4, h), half2(-6, h)
++constant half2 nvfp4_pairs[256] = {
++    NVFP4_PAIRS(0), NVFP4_PAIRS( 0.5), NVFP4_PAIRS( 1), NVFP4_PAIRS( 1.5),
++    NVFP4_PAIRS( 2), NVFP4_PAIRS( 3), NVFP4_PAIRS( 4), NVFP4_PAIRS( 6),
++    NVFP4_PAIRS(0), NVFP4_PAIRS(-0.5), NVFP4_PAIRS(-1), NVFP4_PAIRS(-1.5),
++    NVFP4_PAIRS(-2), NVFP4_PAIRS(-3), NVFP4_PAIRS(-4), NVFP4_PAIRS(-6),
++};
++#undef NVFP4_PAIRS
++
++template <typename type4x4>
++void dequantize_nvfp4_vec(device const block_nvfp4 * x, short il, thread type4x4 & reg) {
++    device const uchar4 * bytes = (device const uchar4 *) (x->qs + 8*il);
++    const half scale = half(ue4m3_to_fp32(x->d[il]));
++    half4x4 tile;
++    FOR_UNROLL (short i = 0; i < 2; ++i) {
++        const uchar4 v = bytes[i];
++        FOR_UNROLL (short j = 0; j < 4; ++j) {
++            const half2 pair = scale*nvfp4_pairs[v[j]];
++            tile[i][j]     = pair.x;
++            tile[i + 2][j] = pair.y;
++        }
++    }
++    reg = (type4x4) tile;
++}
++
+ template <typename type4x4>
+ void dequantize_nvfp4(device const block_nvfp4 * xb, short il, thread type4x4 & reg) {
+     device const uint8_t * q = (device const uint8_t *)xb->qs + 8*il;
+diff --git a/ggml/src/ggml-metal/kernels/mul_mm_tensor.metal b/ggml/src/ggml-metal/kernels/mul_mm_tensor.metal
+index c3ed979e9..0001630f8 100644
+--- a/ggml/src/ggml-metal/kernels/mul_mm_tensor.metal
++++ b/ggml/src/ggml-metal/kernels/mul_mm_tensor.metal
+@@ -15,9 +15,9 @@ constant bool    FC_mul_mm_id_scale     [[function_constant(FC_MUL_MM + 9)]];
+ constant bool    FC_mul_mm_id_situ      [[function_constant(FC_MUL_MM + 10)]];
+ 
+ // Four SIMD groups read the same input rows. Each group decodes
+-// 32 Q8_0 columns directly into its right operand. Apple10 assigns
++// 16 or 32 Q8_0 columns into its right operand. Apple10 assigns
+ // each lane four consecutive values in each 16-wide half of a block.
+-template<bool Full, int Rows = 32>
++template<bool Full, int Rows = 32, int Cols = 32>
+ kernel void kernel_q8_0_prompt(
+         constant ggml_metal_kargs_mul_mm & args,
+         device const block_q8_0 * weights,
+@@ -28,7 +28,7 @@ kernel void kernel_q8_0_prompt(
+         ushort sg [[simdgroup_index_in_threadgroup]]) {
+     using namespace mpp::tensor_ops;
+     const int row = group.x*Rows;
+-    const int col = (group.y*4 + sg)*32;
++    const int col = (group.y*4 + sg)*Cols;
+     // Every dispatch has at least Rows tokens. Anchor a partial tile
+     // at the end of the input to keep all products at fixed extents.
+     const int start = Full ? row : min(row, args.ne1 - Rows);
+@@ -37,22 +37,23 @@ kernel void kernel_q8_0_prompt(
+     const int k = args.ne00;
+     const int n = args.ne0;
+ 
+-    matmul2d<matmul2d_descriptor(Rows, 32, 32, false, true, true, matmul2d_descriptor::mode::multiply_accumulate),
++    matmul2d<matmul2d_descriptor(Rows, Cols, 32, false, true, true, matmul2d_descriptor::mode::multiply_accumulate),
+              execution_simdgroup> mm;
+     auto a = mm.template get_left_input_cooperative_tensor<float, half, float>();
+     auto b = mm.template get_right_input_cooperative_tensor<float, half, float>();
+     auto acc = mm.template get_destination_cooperative_tensor<decltype(a), decltype(b), float>();
+-    FOR_UNROLL (int i = 0; i < Rows; ++i) {
++    constexpr int elements = Rows*Cols/32;
++    FOR_UNROLL (int i = 0; i < elements; ++i) {
+         acc[i] = 0.0f;
+     }
+     for (int t = 0; t < k; t += 32) {
+-        FOR_UNROLL (int j = 0; j < 4; ++j) {
++        FOR_UNROLL (int j = 0; j < Cols/8; ++j) {
+             device const block_q8_0 * w = weights + (col + y + 8*j)*(k/32) + t/32;
+             FOR_UNROLL (int z = 0; z < 2; ++z) {
+                 const float4 q = float4(*(device const packed_char4 *)(w->qs + x + z*16));
+                 const half4 values = half4(q*float(w->d));
+                 FOR_UNROLL (int i = 0; i < 4; ++i) {
+-                    b[j*4 + z*16 + i] = values[i];
++                    b[j*4 + z*(Cols/2) + i] = values[i];
+                 }
+             }
+         }
+@@ -60,12 +61,12 @@ kernel void kernel_q8_0_prompt(
+         mm.run(rows, b, acc);
+     }
+     if (start == row) {
+-        auto out = tensor(dst + row*n + col, dextents<int, 2>(32, Rows), array<int, 2>{1, n});
++        auto out = tensor(dst + row*n + col, dextents<int, 2>(Cols, Rows), array<int, 2>{1, n});
+         acc.store(out);
+     } else {
+         // The preceding tile owns the overlapping rows. Write each
+         // result exactly once, even for a single trailing token.
+-        FOR_UNROLL (int i = 0; i < Rows; ++i) {
++        FOR_UNROLL (int i = 0; i < elements; ++i) {
+             const auto coord = acc.get_multidimensional_index(i);
+             const int token = start + coord[1];
+             if (token >= row) {
+@@ -76,7 +77,7 @@ kernel void kernel_q8_0_prompt(
+ }
+ 
+ typedef decltype(kernel_q8_0_prompt<true>) q8_0_prompt_t;
+-template [[host_name("kernel_q8_0_prompt_16")]] kernel q8_0_prompt_t kernel_q8_0_prompt<false, 16>;
++template [[host_name("kernel_q8_0_prompt_16")]] kernel q8_0_prompt_t kernel_q8_0_prompt<false, 16, 16>;
+ template [[host_name("kernel_q8_0_prompt_full")]] kernel q8_0_prompt_t kernel_q8_0_prompt<true>;
+ template [[host_name("kernel_q8_0_prompt_tail")]] kernel q8_0_prompt_t kernel_q8_0_prompt<false>;
+ 
+@@ -698,36 +699,6 @@ template [[host_name("kernel_mul_mm_id_tensor_q5_1_f32")]]    kernel mul_mm_id_t
+ template [[host_name("kernel_mul_mm_id_tensor_q8_0_f32")]]    kernel mul_mm_id_tensor_t kernel_mul_mm_id_tensor<half, half, block_q8_0, 2, dequantize_q8_0, float, float>;
+ #if defined(GGML_METAL_HAS_BF16)
+ template [[host_name("kernel_mul_mm_id_tensor_mxfp4_f32")]]   kernel mul_mm_id_tensor_t kernel_mul_mm_id_tensor<bfloat, bfloat, block_mxfp4, 2, dequantize_mxfp4, float, float>;
+-// Each input byte contains one weight from each nibble plane. Pair the
+-// values once in constant memory so each tile needs only eight lookups.
+-// UE4M3 times E2M1 is exactly representable in half (including 2^-10).
+-#define NVFP4_PAIRS(h) \
+-    half2( 0, h), half2( 0.5, h), half2( 1, h), half2( 1.5, h), half2( 2, h), half2( 3, h), half2( 4, h), half2( 6, h), \
+-    half2( 0, h), half2(-0.5, h), half2(-1, h), half2(-1.5, h), half2(-2, h), half2(-3, h), half2(-4, h), half2(-6, h)
+-constant half2 nvfp4_pairs[256] = {
+-    NVFP4_PAIRS(0), NVFP4_PAIRS( 0.5), NVFP4_PAIRS( 1), NVFP4_PAIRS( 1.5),
+-    NVFP4_PAIRS( 2), NVFP4_PAIRS( 3), NVFP4_PAIRS( 4), NVFP4_PAIRS( 6),
+-    NVFP4_PAIRS(0), NVFP4_PAIRS(-0.5), NVFP4_PAIRS(-1), NVFP4_PAIRS(-1.5),
+-    NVFP4_PAIRS(-2), NVFP4_PAIRS(-3), NVFP4_PAIRS(-4), NVFP4_PAIRS(-6),
+-};
+-#undef NVFP4_PAIRS
+-
+-template <typename type4x4>
+-void dequantize_nvfp4_vec(device const block_nvfp4 * x, short il, thread type4x4 & reg) {
+-    device const uchar4 * bytes = (device const uchar4 *) (x->qs + 8*il);
+-    const half scale = half(ue4m3_to_fp32(x->d[il]));
+-    half4x4 tile;
+-    FOR_UNROLL (short i = 0; i < 2; ++i) {
+-        const uchar4 v = bytes[i];
+-        FOR_UNROLL (short j = 0; j < 4; ++j) {
+-            const half2 pair = scale*nvfp4_pairs[v[j]];
+-            tile[i][j]     = pair.x;
+-            tile[i + 2][j] = pair.y;
+-        }
+-    }
+-    reg = (type4x4) tile;
+-}
+-
+ // Each group of 32 Q5_K values shares a scale and offset. Reassemble
+ // four 5-bit values per load before applying the original FP32 affine transform.
+ template <typename type4x4>
+diff --git a/ggml/src/ggml-metal/kernels/mul_mv_mma.metal b/ggml/src/ggml-metal/kernels/mul_mv_mma.metal
+index 482088837..c9b19556a 100644
+--- a/ggml/src/ggml-metal/kernels/mul_mv_mma.metal
++++ b/ggml/src/ggml-metal/kernels/mul_mv_mma.metal
+@@ -818,7 +818,7 @@ static inline void dequantize_nvfp4_words(device const block_nvfp4 * xb, short i
+ // an NVFP4 expert tile of NE or fewer entries: most experts of a small batch serve one or two tokens, and the 8x8 MMA tile then
+ // spends most of its work on padding columns. a simdgroup takes 4 rows; lane l takes the 16-weight sub-block l % 4 of every
+ // 8th block from l / 4, decodes it once for the 4 rows and multiplies it with the src1 row of every entry
+-template<short NE>
++template<short NE, bool Pairs>
+ inline void mul_mv_id_nvfp4_dot(
+         constant ggml_metal_kargs_mul_mv_ext & args,
+         device const char * src0,
+@@ -854,7 +854,11 @@ inline void mul_mv_id_nvfp4_dot(
+         float4 w[4][4];
+         FOR_UNROLL (short r = 0; r < 4; ++r) {
+             float4x4 reg;
+-            dequantize_nvfp4_words(x[r] + ib, sb, reg);
++            if constexpr (Pairs) {
++                dequantize_nvfp4_vec(x[r] + ib, sb, reg);
++            } else {
++                dequantize_nvfp4_words(x[r] + ib, sb, reg);
++            }
+             FOR_UNROLL (short j = 0; j < 4; ++j) {
+                 w[r][j] = reg[j];
+             }
+@@ -893,8 +897,8 @@ inline void mul_mv_id_nvfp4_dot(
+ }
+ 
+ // NVFP4 MUL_MAT_ID over the expert tiles: the tiles of at most args_id.nr_dot entries take the dot-product path above (when the
+-// threadgroup has 4 rows per simdgroup), the others the MMA path with the table-free decode
+-template<short NT>
++// threadgroup has 4 rows per simdgroup), the others the MMA path. Both use the selected weight decoder.
++template<short NT, bool Pairs = false>
+ kernel void kernel_mul_mv_mma_id_nvfp4d_f32(MUL_MV_MMA_ID_ARGS) {
+     mul_mv_mma_id map;
+     if (!mul_mv_mma_id_map(args_id, htpe, hids, tgpig, map)) {
+@@ -904,18 +908,22 @@ kernel void kernel_mul_mv_mma_id_nvfp4d_f32(MUL_MV_MMA_ID_ARGS) {
+     if (8*NT == 4*FC_mul_mv_mma_nsg && map.nr <= args_id.nr_dot) {
+         const int r0 = tgpig.x*(8*NT) + sgitg*4;
+         if (map.nr == 1) {
+-            mul_mv_id_nvfp4_dot<1>(args, src0, src1, dst, map, r0, tiisg);
++            mul_mv_id_nvfp4_dot<1, Pairs>(args, src0, src1, dst, map, r0, tiisg);
+         } else if (map.nr == 2) {
+-            mul_mv_id_nvfp4_dot<2>(args, src0, src1, dst, map, r0, tiisg);
++            mul_mv_id_nvfp4_dot<2, Pairs>(args, src0, src1, dst, map, r0, tiisg);
+         } else if (map.nr <= 4) {
+-            mul_mv_id_nvfp4_dot<4>(args, src0, src1, dst, map, r0, tiisg);
++            mul_mv_id_nvfp4_dot<4, Pairs>(args, src0, src1, dst, map, r0, tiisg);
+         } else {
+-            mul_mv_id_nvfp4_dot<8>(args, src0, src1, dst, map, r0, tiisg);
++            mul_mv_id_nvfp4_dot<8, Pairs>(args, src0, src1, dst, map, r0, tiisg);
+         }
+         return;
+     }
+ 
+-    mul_mv_mma_gen_impl<NT, 1, block_nvfp4, 4, dequantize_nvfp4_words>(args, src0, src1, dst, dst, map, shmem, tgpig, tiisg, sgitg);
++    if constexpr (Pairs) {
++        mul_mv_mma_gen_impl<NT, 1, block_nvfp4, 4, dequantize_nvfp4_vec<float4x4>>(args, src0, src1, dst, dst, map, shmem, tgpig, tiisg, sgitg);
++    } else {
++        mul_mv_mma_gen_impl<NT, 1, block_nvfp4, 4, dequantize_nvfp4_words>(args, src0, src1, dst, dst, map, shmem, tgpig, tiisg, sgitg);
++    }
+ }
+ 
+ #undef MUL_MV_MMA_ID_ARGS
+@@ -939,6 +947,7 @@ MUL_MV_MMA_ID_GEN("nvfp4", block_nvfp4, 4,     dequantize_nvfp4)
+ 
+ #undef MUL_MV_MMA_ID_GEN
+ 
++template [[host_name("kernel_mul_mv_mma_id_nvfp4_pairs")]] kernel mul_mv_mma_id_t kernel_mul_mv_mma_id_nvfp4d_f32<2, true>;
+ template [[host_name("kernel_mul_mv_mma_id_nvfp4d_f32_nt1")]] kernel mul_mv_mma_id_t kernel_mul_mv_mma_id_nvfp4d_f32<1>;
+ template [[host_name("kernel_mul_mv_mma_id_nvfp4d_f32_nt2")]] kernel mul_mv_mma_id_t kernel_mul_mv_mma_id_nvfp4d_f32<2>;
+ template [[host_name("kernel_mul_mv_mma_id_nvfp4d_f32_nt4")]] kernel mul_mv_mma_id_t kernel_mul_mv_mma_id_nvfp4d_f32<4>;
+diff --git a/tests/test-skippy-prefill-metal.cpp b/tests/test-skippy-prefill-metal.cpp
+index 7c422669b..b2d6ecd4c 100644
+--- a/tests/test-skippy-prefill-metal.cpp
++++ b/tests/test-skippy-prefill-metal.cpp
+@@ -1289,6 +1289,8 @@ int main() {
+             !check_q8_projection(backend.get(), 3072, 2304, 31) ||
+             !check_q8_projection(backend.get(), 3072, 2304, 32) ||
+             !check_q8_projection(backend.get(), 2304, 3072, 33) ||
++            !check_q8_projection(backend.get(), 2304, 384, 48) ||
++            !check_q8_projection(backend.get(), 2304, 384, 49) ||
+             !check_q8_projection(backend.get(), 3072, 2304, 64) ||
+             !check_q8_projection(backend.get(), 2304, 1024, 63) ||
+             !check_q8_projection(backend.get(), 2304, 384, 97) ||
+@@ -1303,6 +1305,9 @@ int main() {
+             !check_q8_projection(backend.get(), 2304, 3072, 2048) ||
+             !check_experts(backend.get(), true, GGML_TYPE_NVFP4, 257) ||
+             !check_experts(backend.get(), false, GGML_TYPE_NVFP4, 257) ||
++            !check_experts(backend.get(), true, GGML_TYPE_NVFP4, 2, false, false, "GGML_METAL_SHORT_PREFILL_OFF") ||
++            !check_experts(backend.get(), false, GGML_TYPE_NVFP4, 17, false, false, "GGML_METAL_SHORT_PREFILL_OFF") ||
++            !check_experts(backend.get(), true, GGML_TYPE_NVFP4, 32, true, false, "GGML_METAL_SHORT_PREFILL_OFF") ||
+             !check_experts(backend.get(), true, GGML_TYPE_NVFP4, 33, true, false, "GGML_METAL_SHORT_PREFILL_OFF") ||
+             !check_experts(backend.get(), true, GGML_TYPE_NVFP4, 64, true, false, "GGML_METAL_SHORT_PREFILL_OFF", route_pattern::masked) ||
+             !check_experts(backend.get(), true, GGML_TYPE_NVFP4, 127, true, false, "GGML_METAL_SHORT_PREFILL_OFF") ||
+-- 
+2.54.0 (Apple Git-157)
+

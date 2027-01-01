@@ -1,0 +1,490 @@
+From aa9b710e28fd65993afdf4d41a0a694b072e96db Mon Sep 17 00:00:00 2001
+From: Skippy CI <ci@skippy.local>
+Date: Thu, 24 Dec 2026 18:56:45 +1300
+Subject: [PATCH] perf(metal): reuse routed rows through mixed Inkling experts
+
+Carry Q5_K gate/up products into the Q8_0 down projection in expert
+order. The private activation keeps the down projection's half input
+rounding. Use one SIMD group for short tiles and reuse the 64-row
+product for larger tiles. Scatter only the final FP32 result.
+
+Require a private activation, matching expert IDs and compatible
+precision. Keep the original handling for visible intermediates,
+external scales, masked routes and unsupported layouts.
+---
+ ggml/src/ggml-metal/ggml-metal-device.cpp     |   6 +-
+ ggml/src/ggml-metal/ggml-metal-fusion.cpp     |  24 ++-
+ ggml/src/ggml-metal/ggml-metal-ops.cpp        |  26 +--
+ .../ggml-metal/kernels/mul_mm_tensor.metal    | 178 ++++++++++++++----
+ tests/test-skippy-prefill-metal.cpp           |  24 ++-
+ 5 files changed, 199 insertions(+), 59 deletions(-)
+
+diff --git a/ggml/src/ggml-metal/ggml-metal-device.cpp b/ggml/src/ggml-metal/ggml-metal-device.cpp
+index 867dfca1d..8a1f78001 100644
+--- a/ggml/src/ggml-metal/ggml-metal-device.cpp
++++ b/ggml/src/ggml-metal/ggml-metal-device.cpp
+@@ -1454,7 +1454,8 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mm_id(ggml_m
+     char name[256];
+ 
+     const ggml_type tsrc0 = op->src[0]->type;
+-    const ggml_type tsrc1 = packed ? (tsrc0 == GGML_TYPE_Q5_K ? GGML_TYPE_F16 : GGML_TYPE_BF16) : op->src[1]->type;
++    const ggml_type row_type = tsrc0 == GGML_TYPE_NVFP4 ? GGML_TYPE_BF16 : GGML_TYPE_F16;
++    const ggml_type tsrc1 = packed ? row_type : op->src[1]->type;
+ 
+     const ggml_metal_device_props * props_dev = ggml_metal_device_get_props(ggml_metal_library_get_device(lib));
+ 
+@@ -1495,7 +1496,8 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mm_id(ggml_m
+     const size_t ab_bytes = (size_t) (64*32 + nr1*32)*s_size;
+     const size_t c_bytes  = (size_t) 64*nr1*sizeof(float);
+     // The direct kernel stages two weight panels and reads the routed rows in place.
+-    res.smem = direct ? 2*64*32*s_size : std::max(ab_bytes, c_bytes);
++    const bool mixed_chain = chain && (tsrc0 == GGML_TYPE_Q5_K || tsrc0 == GGML_TYPE_Q8_0);
++    res.smem = direct || mixed_chain ? 2*64*32*s_size : std::max(ab_bytes, c_bytes);
+ 
+     return res;
+ }
+diff --git a/ggml/src/ggml-metal/ggml-metal-fusion.cpp b/ggml/src/ggml-metal/ggml-metal-fusion.cpp
+index 83f10d7b6..ad92820dc 100644
+--- a/ggml/src/ggml-metal/ggml-metal-fusion.cpp
++++ b/ggml/src/ggml-metal/ggml-metal-fusion.cpp
+@@ -945,7 +945,8 @@ static bool ggml_metal_fusion_check_mul_mat_id_situ(
+ }
+ 
+ // The activation is consumed only by the down projection. Both products
+-// must use the same expert IDs and the same BF16 input rounding.
++// must use the same expert IDs. The private rows keep the input precision
++// of the down projection, BF16 for NVFP4 and FP16 for Q5_K followed by Q8_0.
+ static bool ggml_metal_fusion_check_expert_chain(
+         const ggml_metal_fusion * fusion, const ggml_tensor * const * nodes,
+         const ggml_cgraph * gf, const int * node_idxs, int idx, ggml_metal_fusion_mode mode) {
+@@ -960,14 +961,24 @@ static bool ggml_metal_fusion_check_expert_chain(
+         !ggml_metal_fusion_check_mul_mat_id_situ(fusion, nodes, gf, node_idxs, idx, mode)) {
+         return false;
+     }
++    const bool mixed = up->src[0]->type == GGML_TYPE_Q5_K && down->src[0]->type == GGML_TYPE_Q8_0;
++    if (mixed && getenv("GGML_METAL_INKLING_MIXED_CHAIN_OFF")) {
++        return false;
++    }
+     for (const auto * mm : {up, down}) {
+         const auto * w = mm->src[0];
+         const auto * scale = ggml_get_src_scale(mm, 0);
+-        if (w->type != GGML_TYPE_NVFP4 || w->ne[1] != 2304 || w->ne[2] != 128 || w->ne[3] != 1 ||
++        if (w->ne[1] != 2304 || w->ne[2] != 128 || w->ne[3] != 1 ||
+             !ggml_is_contiguous(w) || mm->type != GGML_TYPE_F32 || !ggml_is_contiguous(mm) ||
+-            mm->src[1]->type != GGML_TYPE_F32 || ggml_prec_get_src(mm, 1) == GGML_PREC_F32 ||
+-            !scale || scale->type != GGML_TYPE_F32 || !ggml_is_vector(scale) ||
+-            scale->ne[0] != 128 || !ggml_is_contiguous(scale)) {
++            mm->src[1]->type != GGML_TYPE_F32 || ggml_prec_get_src(mm, 1) == GGML_PREC_F32) {
++            return false;
++        }
++        if (mixed) {
++            if (scale || ggml_prec_get_src(mm, 1) == GGML_PREC_BF16) {
++                return false;
++            }
++        } else if (w->type != GGML_TYPE_NVFP4 || !scale || scale->type != GGML_TYPE_F32 ||
++                   !ggml_is_vector(scale) || scale->ne[0] != 128 || !ggml_is_contiguous(scale)) {
+             return false;
+         }
+     }
+@@ -984,6 +995,9 @@ static bool ggml_metal_fusion_check_expert_chain(
+         }
+         const ggml_tensor * inputs[] = { down->src[0], ids, ggml_get_src_scale(down, 0) };
+         for (const auto * input : inputs) {
++            if (!input) {
++                continue;
++            }
+             if (ggml_metal_fusion_overlap(down, input) || ggml_metal_fusion_overlap(act, input) ||
+                 ggml_metal_fusion_overlap(up, input)) {
+                 return false;
+diff --git a/ggml/src/ggml-metal/ggml-metal-ops.cpp b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+index 74494b917..2771f88c7 100644
+--- a/ggml/src/ggml-metal/ggml-metal-ops.cpp
++++ b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+@@ -3934,7 +3934,7 @@ int ggml_metal_op_mul_mat_id(ggml_metal_op_t ctx, int idx) {
+ 
+         // The upper half of the private activation holds the route map.
+         // It stays live until the down projection has scattered every row.
+-        if (down && packed && vector_weights && props_dev->gpu_family == 10 &&
++        if (down && packed && (vector_weights || q5_pair) && props_dev->gpu_family == 10 &&
+             ggml_metal_op_mul_mat_id_extra_tpe(op) + ggml_metal_op_mul_mat_id_extra_ids(op) <= ggml_nbytes(dst)/2) {
+             bid_tpe = bid_dst;
+             bid_tpe.offs += ggml_nbytes(dst)/2;
+@@ -3945,12 +3945,12 @@ int ggml_metal_op_mul_mat_id(ggml_metal_op_t ctx, int idx) {
+             down = nullptr;
+         }
+ 
+-        // The chain validates both contiguous weight layouts, the BF16
+-        // rounding contract and the private route buffer. The register
+-        // kernel uses the same 64-row map for both products.
+-        const bool register_tiles = down && !getenv("GGML_METAL_INKLING_V17_OFF") &&
++        // Both products use the same 64-row map. The private gate output
++        // is in route order, rounded to the down projection's input type.
++        const bool register_tiles = down && !q5_pair && !getenv("GGML_METAL_INKLING_V17_OFF") &&
+             !getenv("GGML_METAL_INKLING_V4_OFF");
+-        const bool split_small_tiles = (small && compact) || register_tiles;
++        const bool mixed_chain = down && q5_pair;
++        const bool split_small_tiles = (small && compact) || register_tiles || mixed_chain;
+         // Use indirect dispatch whenever the existing 8-row MMA scratch
+         // can hold both grids, the 64-row map and one tail per expert.
+         // The size check also covers short prompts and partial batches.
+@@ -4116,8 +4116,10 @@ int ggml_metal_op_mul_mat_id(ggml_metal_op_t ctx, int idx) {
+             }
+             dispatch(pipeline, (ne01 + 63)/64);
+             if (split_small_tiles) {
+-                dispatch_small(exchange ? "kernel_expert_exchange_pair" : down ? "kernel_expert_chain_pair" :
+-                    packed ? "kernel_expert_lanes_pair" : "kernel_expert_lanes_down");
++                dispatch_small(mixed_chain ? "kernel_mixed_small_pair" :
++                               exchange    ? "kernel_expert_exchange_pair" :
++                               down        ? "kernel_expert_chain_pair" :
++                               packed      ? "kernel_expert_lanes_pair" : "kernel_expert_lanes_down");
+             }
+             if (down) {
+                 ggml_metal_op_concurrency_reset(ctx);
+@@ -4126,20 +4128,22 @@ int ggml_metal_op_mul_mat_id(ggml_metal_op_t ctx, int idx) {
+                 bid_dst = ggml_metal_get_buffer_id(down);
+                 scale = ggml_get_src_scale(down, 0);
+                 // Both products have the same output width and tile grid.
+-                // The packed input kernel addresses BF16 rows by their width.
++                // The packed input kernel addresses 16-bit rows by their width.
+                 args.ne00 = (int32_t) down->src[0]->ne[0];
+                 args.ne11 = (int32_t) down->src[1]->ne[1];
+                 args.nb01 = down->src[0]->nb[1];
+                 args.nb02 = down->src[0]->nb[2];
+                 args.nb03 = down->src[0]->nb[3];
+                 clear_masked(down);
+-                auto pass = ggml_metal_library_get_pipeline_mul_mm_id(lib, down, true, false, true, true, tile_rows, false, register_tiles);
++                auto pass = ggml_metal_library_get_pipeline_mul_mm_id(lib, down, scale_in_store, false, true,
++                        vector_weights, tile_rows, mixed_chain, register_tiles);
+                 if (medium) {
+                     dispatch_small("kernel_expert_medium_down");
+                 }
+                 dispatch(pass, ne01/64);
+                 if (split_small_tiles) {
+-                    dispatch_small(exchange ? "kernel_expert_exchange_down" : "kernel_expert_chain_down");
++                    dispatch_small(mixed_chain ? "kernel_mixed_small_down" :
++                                   exchange    ? "kernel_expert_exchange_down" : "kernel_expert_chain_down");
+                 }
+             }
+         }
+diff --git a/ggml/src/ggml-metal/kernels/mul_mm_tensor.metal b/ggml/src/ggml-metal/kernels/mul_mm_tensor.metal
+index 77c662ac0..e3da20775 100644
+--- a/ggml/src/ggml-metal/kernels/mul_mm_tensor.metal
++++ b/ggml/src/ggml-metal/kernels/mul_mm_tensor.metal
+@@ -727,23 +727,46 @@ void dequantize_nvfp4_vec(device const block_nvfp4 * x, short il, thread type4x4
+     reg = (type4x4) tile;
+ }
+ 
++// Each group of 32 Q5_K values shares a scale and offset. Reassemble
++// four 5-bit values per load before applying the original FP32 affine transform.
++template <typename type4x4>
++void dequantize_q5_k_routed(device const block_q5_K * block, short il, thread type4x4 & reg) {
++    const ushort chunk = il/2;
++    const uchar2 scales = get_scale_min_k4_just2(2*(il/4), chunk%2, block->scales);
++    const float factor = float(block->d) * scales.x;
++    const float bias = float(block->dmin) * scales.y;
++    const int offset = 16*(il & 1);
++    device const uchar4 * low = (device const uchar4 *)(block->qs + 32*(il/4) + offset);
++    device const uchar4 * high = (device const uchar4 *)(block->qh + offset);
++    FOR_UNROLL (int i = 0; i < 4; ++i) {
++        const uchar4 q = ((low[i] >> (4*(chunk & 1))) & 15) | (((high[i] >> chunk) & 1) << 4);
++        reg[i] = half4(float4(q)*factor - bias);
++    }
++}
+ // A routed activation tile is already contiguous in device memory. Use
+ // its true row extent for the tail so no load reaches the next expert.
+ // Alternate two 4 KiB weight panels. Each barrier publishes one panel
+ // and retires the other before its storage is reused.
+-template <bool Full, typename Op, typename Acc>
+-static inline void nvfp4_routed_product(
+-        thread Op & mm, thread Acc & acc, device const bfloat * rows,
+-        device const block_nvfp4 * w, threadgroup bfloat * buf,
++template <bool Full, typename Op, typename Acc, typename T, typename Block>
++static inline void expert_routed_product(
++        thread Op & mm, thread Acc & acc, device const T * rows,
++        device const Block * w, threadgroup T * buf,
+         int live, int K, ushort tid) {
+     #pragma clang loop unroll_count(2)
+     for (int k = 0; k < K; k += 32) {
+-        threadgroup bfloat * sw = buf + (k & 32)*64;
+-        bfloat4x4 values;
+-        dequantize_nvfp4_vec(w + (k >> 6), (tid & 1) + ((k >> 4) & 2), values);
+-        *(threadgroup bfloat4x4 *)(sw + tid*16) = values;
++        threadgroup T * sw = buf + (k & 32)*64;
++        using panel = typename value_type_4x4<T>::type;
++        panel values;
++        if constexpr (is_same<Block, block_q5_K>::value) {
++            dequantize_q5_k_routed(w + (k >> 8), (tid & 1) + ((k >> 4) & 14), values);
++        } else if constexpr (is_same<Block, block_q8_0>::value) {
++            dequantize_q8_0(w + (k >> 5), tid & 1, values);
++        } else {
++            dequantize_nvfp4_vec(w + (k >> 6), (tid & 1) + ((k >> 4) & 2), values);
++        }
++        *(threadgroup panel *)(sw + tid*16) = values;
+         threadgroup_barrier(mem_flags::mem_threadgroup);
+-        auto a = tensor((device bfloat *) rows + k, dextents<int, 2>(32, Full ? 64 : live), array<int, 2>({1, K}));
++        auto a = tensor((device T *) rows + k, dextents<int, 2>(32, Full ? 64 : live), array<int, 2>({1, K}));
+         auto b = tensor(sw, dextents<int, 2>(32, 64));
+         mm.run(a, b, acc);
+     }
+@@ -753,16 +776,16 @@ static inline void nvfp4_routed_product(
+ // four values and their partners 32 columns to the right. Keep the two
+ // projections in registers until SiTU, and scatter only the final down
+ // projection. The companion lane kernel handles tiles of up to 32 rows.
+-template <bool Direct>
+-kernel void kernel_nvfp4_routed(
++template <bool Direct, typename T = bfloat, typename Block = block_nvfp4>
++kernel void kernel_expert_routed(
+         constant ggml_metal_kargs_mul_mm_id & args,
+         device const char * weights,
+-        device const bfloat * rows,
++        device const T * rows,
+         device const uint * tiles,
+         device const int * ids,
+         device float * dst,
+         device const float * scales,
+-        threadgroup bfloat * buf [[threadgroup(0)]],
++        threadgroup T * buf [[threadgroup(0)]],
+         uint2 group [[threadgroup_position_in_grid]],
+         ushort tid [[thread_index_in_threadgroup]]) {
+     using namespace mpp::tensor_ops;
+@@ -779,7 +802,7 @@ kernel void kernel_nvfp4_routed(
+     const int K = FC_mul_mm_id_situ ? 2304 : 1152;
+     const int col = group.y*(FC_mul_mm_id_situ ? 32 : 64);
+     const int ch = col + tid/2 + (FC_mul_mm_id_situ && tid >= 64 ? args.ne0/2 - 32 : 0);
+-    device const block_nvfp4 * w = (device const block_nvfp4 *)(weights + im*args.nb02 + ch*args.nb01);
++    device const Block * w = (device const Block *)(weights + im*args.nb02 + ch*args.nb01);
+     matmul2d<matmul2d_descriptor(64, 64, 32, false, true, false, matmul2d_descriptor::mode::multiply_accumulate),
+              execution_simdgroups<4>> mm;
+     auto tile = tensor(buf, dextents<int, 2>(32, 64));
+@@ -791,9 +814,9 @@ kernel void kernel_nvfp4_routed(
+     if constexpr (Direct) {
+         rows += (ulong)idb*K;
+         if (live == 64) {
+-            nvfp4_routed_product<true>(mm, acc, rows, w, buf, live, K, tid);
++            expert_routed_product<true>(mm, acc, rows, w, buf, live, K, tid);
+         } else {
+-            nvfp4_routed_product<false>(mm, acc, rows, w, buf, live, K, tid);
++            expert_routed_product<false>(mm, acc, rows, w, buf, live, K, tid);
+         }
+     } else {
+         rows += (ulong)idb*K + (tid%4)*8;
+@@ -818,7 +841,7 @@ kernel void kernel_nvfp4_routed(
+         }
+     }
+ 
+-    const float scale = scales[im];
++    const float scale = is_same<Block, block_nvfp4>::value ? scales[im] : 1.0f;
+     FOR_UNROLL (int j = 0; j < 4; ++j) {
+         const int idx = (j & 1)*4 + (j >> 1)*16;
+         const auto coord = acc.get_multidimensional_index(idx);
+@@ -839,8 +862,8 @@ kernel void kernel_nvfp4_routed(
+             const float4 l = args.b0 * precise::tanh(args.s0 * g);
+             const float4 s = 1 / (1 + exp(-g));
+             const float4 v = args.b1 * precise::tanh(args.s1 * u);
+-            device bfloat * out = (device bfloat *)dst + (ulong)(idb + r)*(args.ne0/2) + col + (c ^ 4);
+-            *(device bfloat4 *)out = bfloat4((l * s) * v);
++            device T * out = (device T *)dst + (ulong)(idb + r)*(args.ne0/2) + col + (c ^ 4);
++            *(device vec<T, 4> *)out = vec<T, 4>((l * s) * v);
+         } else {
+             device float4 * out = (device float4 *)(dst + (ulong)ids[idb + r]*args.ne0 + col + c);
+             out[0] = g;
+@@ -849,9 +872,13 @@ kernel void kernel_nvfp4_routed(
+     }
+ }
+ 
+-typedef decltype(kernel_nvfp4_routed<false>) nvfp4_routed_t;
+-template [[host_name("kernel_mul_mm_id_tensor_nvfp4_bf16_registers")]] kernel nvfp4_routed_t kernel_nvfp4_routed<false>;
+-template [[host_name("kernel_mul_mm_id_tensor_nvfp4_bf16_direct")]]    kernel nvfp4_routed_t kernel_nvfp4_routed<true>;
++typedef decltype(kernel_expert_routed<false>) nvfp4_routed_t;
++template [[host_name("kernel_mul_mm_id_tensor_nvfp4_bf16_registers")]] kernel nvfp4_routed_t kernel_expert_routed<false>;
++template [[host_name("kernel_mul_mm_id_tensor_nvfp4_bf16_direct")]]    kernel nvfp4_routed_t kernel_expert_routed<true>;
++
++typedef decltype(kernel_expert_routed<true, half, block_q5_K>) mixed_routed_t;
++template [[host_name("kernel_mul_mm_id_tensor_q5_K_f16_chain")]] kernel mixed_routed_t kernel_expert_routed<true, half, block_q5_K>;
++template [[host_name("kernel_mul_mm_id_tensor_q8_0_f16_chain")]] kernel mixed_routed_t kernel_expert_routed<true, half, block_q8_0>;
+ 
+ // The four lanes with the same y read one 32-weight row apiece. Each
+ // word pairs the two K halves of a tensor fragment in its nibble planes.
+@@ -1062,22 +1089,101 @@ template [[host_name("kernel_pack_expert_ranges")]] kernel decltype(kernel_pack_
+ template [[host_name("kernel_pack_expert_rows_2304")]] kernel decltype(kernel_pack_expert_rows<bfloat4>) kernel_pack_expert_rows<bfloat4>;
+ template [[host_name("kernel_pack_expert_half")]] kernel decltype(kernel_pack_expert_rows<half4>) kernel_pack_expert_rows<half4>;
+ 
+-// Each group of 32 Q5_K values shares a scale and offset. Reassemble
+-// four 5-bit values per load before applying the original FP32 affine transform.
+-template <typename type4x4>
+-void dequantize_q5_k_routed(device const block_q5_K * block, short il, thread type4x4 & reg) {
+-    const ushort chunk = il/2;
+-    const uchar2 scales = get_scale_min_k4_just2(2*(il/4), chunk%2, block->scales);
+-    const float factor = float(block->d) * scales.x;
+-    const float bias = float(block->dmin) * scales.y;
+-    const int offset = 16*(il & 1);
+-    device const uchar4 * low = (device const uchar4 *)(block->qs + 32*(il/4) + offset);
+-    device const uchar4 * high = (device const uchar4 *)(block->qh + offset);
+-    FOR_UNROLL (int i = 0; i < 4; ++i) {
+-        const uchar4 q = ((low[i] >> (4*(chunk & 1))) & 15) | (((high[i] >> chunk) & 1) << 4);
+-        reg[i] = half4(float4(q)*factor - bias);
++// A single SIMD group owns 32 rows and 32 output channels. Build the
++// weight fragment directly, keeping the same FP32 affine transform and
++// half conversion as the larger tile.
++template <bool Pair>
++kernel void kernel_mixed_small(constant ggml_metal_kargs_mul_mm_id & args, device const char * weights, device const char * rows,
++                    device const uint * tiles, device const int * ids, device float * dst,
++                    device const float * scales, uint2 group [[threadgroup_position_in_grid]],
++                    ushort lane [[thread_index_in_simdgroup]], ushort sg [[simdgroup_index_in_threadgroup]]) {
++    using namespace mpp::tensor_ops;
++    if (group.x >= tiles[0]) {
++        return;
++    }
++    const int expert = tiles[3 * group.x + 1];
++    const int live = min(64, int(tiles[3 * group.x + 3]));
++    if (live <= 0 || live > 32) {
++        return;
++    }
++    const int idb = tiles[3 * group.x + 2];
++    const int col = (group.y * 4 + sg) * (Pair ? 16 : 32);
++    // Apple10 tensor fragments assign four consecutive values to each lane.
++    const int x = (lane & 1) * 4 + (lane & 8);
++    const int y = ((lane >> 1) & 3) + ((lane & 16) >> 2);
++    const int K = args.ne00;
++
++    weights += expert * args.nb02;
++    constexpr int count = 4;
++    matmul2d<matmul2d_descriptor(32, 32, 32, false, true, false, matmul2d_descriptor::mode::multiply_accumulate),
++             execution_simdgroup> mm;
++    auto left = mm.template get_left_input_cooperative_tensor<half, half, float>();
++    auto right = mm.template get_right_input_cooperative_tensor<half, half, float>();
++    auto a = mm.template get_destination_cooperative_tensor<decltype(left), decltype(right), float>();
++    FOR_UNROLL (int i = 0; i < 32; ++i) {
++        a[i] = 0;
++    }
++    for (int k = 0; k < K; k += 32) {
++        FOR_UNROLL (int j = 0; j < 4; ++j) {
++            const int ch = col + y + (Pair && j >= 2 ? args.ne0/2 + (j-2)*8 : j*8);
++            device const char * row = weights + ch*args.nb01;
++            if constexpr (Pair) {
++                device const block_q5_K * w = (device const block_q5_K *)row + (k >> 8);
++                const int chunk = (k >> 5) & 7;
++                const uchar2 codes = get_scale_min_k4_just2(chunk & 6, chunk & 1, w->scales);
++                const float d = float(w->d)*codes.x;
++                const float m = float(w->dmin)*codes.y;
++                FOR_UNROLL (int z = 0; z < 2; ++z) {
++                    const uchar4 lo = *(device const uchar4 *)(w->qs + (chunk >> 1)*32 + x + z*16);
++                    const uchar4 hi = *(device const uchar4 *)(w->qh + x + z*16);
++                    const uchar4 q = ((lo >> (4*(chunk & 1))) & 15) | (((hi >> chunk) & 1) << 4);
++                    const half4 v = half4(float4(q)*d - m);
++                    FOR_UNROLL (int i = 0; i < 4; ++i) {
++                        right[16*z + 4*j + i] = v[i];
++                    }
++                }
++            } else {
++                device const block_q8_0 * w = (device const block_q8_0 *)row + (k >> 5);
++                FOR_UNROLL (int z = 0; z < 2; ++z) {
++                    const char4 q = *(device const packed_char4 *)(w->qs + x + z*16);
++                    const half4 v = half4(float4(q)*float(w->d));
++                    FOR_UNROLL (int i = 0; i < 4; ++i) {
++                        right[16*z + 4*j + i] = v[i];
++                    }
++                }
++            }
++        }
++        auto input = tensor((device half *)rows + (ulong)idb*K + k, dextents<int, 2>(32, live), array<int, 2>({1, K}));
++        mm.run(input, right, a);
++    }
++    FOR_UNROLL (int j = 0; j < count; ++j) {
++        if (y + 8*j >= live) {
++            continue;
++        }
++        float4 g, u;
++        FOR_UNROLL (int i = 0; i < 4; ++i) {
++            const int idx = (j % 2) * 4 + i;
++            g[i] = a[(j/2)*16 + idx];
++            u[i] = a[(j/2)*16 + idx + 8];
++        }
++        if constexpr (Pair) {
++            const float4 l = args.b0 * precise::tanh(args.s0 * g);
++            const float4 s = 1 / (1 + exp(-g));
++            const float4 v = args.b1 * precise::tanh(args.s1 * u);
++            device half * out = (device half *)dst + (ulong)(idb + y + 8*j)*(args.ne0/2) + col + x;
++            *(device half4 *)out = half4((l * s) * v);
++        } else {
++            device float4 * out = (device float4 *)(dst + (ulong)ids[idb + y + 8*j]*args.ne0 + col + x);
++            out[0] = g;
++            out[4] = u;
++        }
+     }
+ }
++
++typedef decltype(kernel_mixed_small<true>) mixed_small_t;
++template [[host_name("kernel_mixed_small_pair")]] kernel mixed_small_t kernel_mixed_small<true>;
++template [[host_name("kernel_mixed_small_down")]] kernel mixed_small_t kernel_mixed_small<false>;
++
+ template [[host_name("kernel_mul_mm_id_tensor_q5_K_f16_routed")]] kernel mul_mm_id_tensor_t kernel_mul_mm_id_tensor<half, half, block_q5_K, QK_NL, dequantize_q5_k_routed, float, half, true>;
+ template [[host_name("kernel_mul_mm_id_tensor_nvfp4_bf16_chain")]] kernel mul_mm_id_tensor_t kernel_mul_mm_id_tensor<bfloat, bfloat, block_nvfp4, 4, dequantize_nvfp4_vec, float, bfloat, true>;
+ template [[host_name("kernel_mul_mm_id_tensor_nvfp4_bf16_vec")]] kernel mul_mm_id_tensor_t kernel_mul_mm_id_tensor<bfloat, bfloat, block_nvfp4, 4, dequantize_nvfp4_vec, float, bfloat>;
+diff --git a/tests/test-skippy-prefill-metal.cpp b/tests/test-skippy-prefill-metal.cpp
+index 8f50d3958..4e0adbfbb 100644
+--- a/tests/test-skippy-prefill-metal.cpp
++++ b/tests/test-skippy-prefill-metal.cpp
+@@ -418,14 +418,16 @@ static bool check_experts(ggml_backend_t backend, bool pair, ggml_type type, int
+         out = ggml_mul(c, a, b);
+     }
+     auto * activation = out;
+-    auto * down = chain ? ggml_new_tensor_3d(c, type, channels/2, channels, experts) : nullptr;
+-    auto * down_scale = chain ? ggml_new_tensor_1d(c, GGML_TYPE_F32, experts) : nullptr;
++    auto * down = chain ? ggml_new_tensor_3d(c, scaled ? type : GGML_TYPE_Q8_0, channels/2, channels, experts) : nullptr;
++    auto * down_scale = chain && scaled ? ggml_new_tensor_1d(c, GGML_TYPE_F32, experts) : nullptr;
+     if (chain) {
+         if (expose) {
+             ggml_set_output(activation);
+         }
+         out = ggml_mul_mat_id_ext(c, down, activation, ids, down_scale, nullptr);
+-        ggml_prec_set_acc(out, GGML_PREC_BF16);
++        if (scaled) {
++            ggml_prec_set_acc(out, GGML_PREC_BF16);
++        }
+     }
+     ggml_build_forward_expand(graph, out);
+     ggml_backend_buffer_ptr buffer(ggml_backend_alloc_ctx_tensors(c, backend));
+@@ -436,7 +438,7 @@ static bool check_experts(ggml_backend_t backend, bool pair, ggml_type type, int
+     if (scaled) {
+         init(scales, 5, 2031.0f);
+     }
+-    if (chain) {
++    if (down_scale) {
+         init(down_scale, 23, 1507.0f);
+     }
+     std::vector<uint8_t> weights(w->nb[2]);
+@@ -465,10 +467,15 @@ static bool check_experts(ggml_backend_t backend, bool pair, ggml_type type, int
+                 }
+             }
+         }
++        ggml_backend_tensor_set(w, weights.data(), expert*w->nb[2], weights.size());
+         if (chain) {
++            if (!scaled) {
++                for (size_t i = 0; i < down->nb[2]; i += ggml_type_size(down->type)) {
++                    weights[i + 1] = (weights[i + 1] & 7) + 20;
++                }
++            }
+             ggml_backend_tensor_set(down, weights.data(), expert*down->nb[2], down->nb[2]);
+         }
+-        ggml_backend_tensor_set(w, weights.data(), expert*w->nb[2], weights.size());
+     }
+     const int counts[slots] = { 1, 16, 17, 32, 33, 64, 65, 96 };
+     std::vector<int32_t> routes(tokens*slots);
+@@ -1226,6 +1233,13 @@ int main() {
+             !check_experts(backend.get(), true, GGML_TYPE_NVFP4, 257, true) ||
+             !check_experts(backend.get(), true, GGML_TYPE_NVFP4, 513, true) ||
+             !check_experts(backend.get(), true, GGML_TYPE_NVFP4, 257, true, true) ||
++            !check_experts(backend.get(), true, GGML_TYPE_Q5_K, 33, true) ||
++            !check_experts(backend.get(), true, GGML_TYPE_Q5_K, 128, true) ||
++            !check_experts(backend.get(), true, GGML_TYPE_Q5_K, 256, true) ||
++            !check_experts(backend.get(), true, GGML_TYPE_Q5_K, 384, true) ||
++            !check_experts(backend.get(), true, GGML_TYPE_Q5_K, 512, true, true) ||
++            !check_experts(backend.get(), true, GGML_TYPE_Q5_K, 513, true, false, nullptr, route_pattern::masked) ||
++            !check_experts(backend.get(), true, GGML_TYPE_Q5_K, 1024, true, false, nullptr, route_pattern::uniform) ||
+             !check_experts(backend.get(), true, GGML_TYPE_Q5_K, 257) ||
+             !check_experts(backend.get(), false, GGML_TYPE_Q8_0, 513)) {
+         return 1;
+-- 
+2.54.0 (Apple Git-157)
+

@@ -1,0 +1,101 @@
+From 58c0f728c31ee1772ba1c179e3c389fc976f6b77 Mon Sep 17 00:00:00 2001
+From: Skippy CI <ci@skippy.local>
+Date: Thu, 24 Dec 2026 16:04:49 +1300
+Subject: [PATCH] perf(metal): parallelize Inkling token message queries
+
+Give each of four queries a separate threadgroup on a single row.
+Keep the two states in registers and preserve the existing reciprocal
+and output rounding. Retain shared state loads for prompt batches.
+---
+ ggml/src/ggml-metal/ggml-metal-ops.cpp |  7 ++++---
+ ggml/src/ggml-metal/kernels/misc.metal | 14 ++++++++++----
+ 2 files changed, 14 insertions(+), 7 deletions(-)
+
+diff --git a/ggml/src/ggml-metal/ggml-metal-ops.cpp b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+index 294137f01..22ff53276 100644
+--- a/ggml/src/ggml-metal/ggml-metal-ops.cpp
++++ b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+@@ -8844,7 +8844,8 @@ int ggml_metal_op_depth_mix(ggml_metal_op_t ctx, int idx) {
+         args.n_a >= 1 && args.n_a <= 4 && args.n_split == 1 &&
+         ggml_metal_device_get_props(ctx->dev)->gpu_family == 10 &&
+         !getenv("GGML_METAL_INKLING_V11_OFF") && (states->ne[2] == 1 || prefill);
+-    const bool messages = prefill && !args.b_norm && args.n_a == 1 && args.n_b == 1 &&
++    const bool token = states->ne[0] == 2304 && states->ne[2] == 1 && !getenv("GGML_METAL_INKLING_MSG_OFF");
++    const bool messages = (token || prefill) && !args.b_norm && args.n_a == 1 && args.n_b == 1 &&
+         args.n_split == 1 && q->ne[1] == 4 && ggml_metal_device_get_props(ctx->dev)->gpu_family == 10 &&
+         !getenv("GGML_METAL_INKLING_V27_OFF");
+     const bool post = fixed && prefill && !tail && q->ne[1] == 1 &&
+@@ -8863,7 +8864,7 @@ int ggml_metal_op_depth_mix(ggml_metal_op_t ctx, int idx) {
+     if (fixed || messages) {
+         char name[64];
+         if (messages) {
+-            snprintf(name, sizeof(name), "kernel_depth_mix_messages");
++            snprintf(name, sizeof(name), "%s", token ? "kernel_depth_mix_token_1" : "kernel_depth_mix_messages");
+         } else {
+             snprintf(name, sizeof(name), post ? "kernel_mix_post_%d" : "kernel_depth_mix_rows_%d", args.n_a + 1);
+         }
+@@ -8889,7 +8890,7 @@ int ggml_metal_op_depth_mix(ggml_metal_op_t ctx, int idx) {
+         ggml_metal_encoder_set_threadgroup_memory_size(enc, pipeline.smem, 0);
+     }
+ 
+-    ggml_metal_encoder_dispatch_threadgroups(enc, messages ? 1 : (int) q->ne[1], (int) states->ne[2], n_split, 256, 1, 1);
++    ggml_metal_encoder_dispatch_threadgroups(enc, messages && !token ? 1 : (int) q->ne[1], (int) states->ne[2], n_split, 256, 1, 1);
+ 
+     ctx->count_fusions(fusion);
+ 
+diff --git a/ggml/src/ggml-metal/kernels/misc.metal b/ggml/src/ggml-metal/kernels/misc.metal
+index 5da0bf348..6e170b412 100644
+--- a/ggml/src/ggml-metal/kernels/misc.metal
++++ b/ggml/src/ggml-metal/kernels/misc.metal
+@@ -985,7 +985,9 @@ kernel void kernel_depth_mix(
+     }
+ }
+ 
+-// Each lane retains nine features of both states for the four message queries.
++// Use all four queries per threadgroup during prefill to reuse state loads.
++// For one token, give each query its own group to run in parallel.
++template<int Q>
+ kernel void kernel_depth_mix_messages(
+         constant ggml_metal_kargs_depth_mix & args,
+         device const char * src_a,
+@@ -996,7 +998,6 @@ kernel void kernel_depth_mix_messages(
+         ushort tid [[thread_index_in_threadgroup]],
+         ushort sg [[simdgroup_index_in_threadgroup]],
+         ushort lane [[thread_index_in_simdgroup]]) {
+-    constexpr int Q = 4;
+     const int it = group.y;
+     device const float * a = (device const float *)(src_a + it*args.nba2);
+     device const float * b = (device const float *)(src_b + it*args.nbb2);
+@@ -1008,7 +1009,7 @@ kernel void kernel_depth_mix_messages(
+     threadgroup float2 part[Q][8];
+     threadgroup float2 prob[Q];
+     FOR_UNROLL (int iq = 0; iq < Q; ++iq) {
+-        device const float * q = (device const float *)(src_q + iq*args.nbq1 + it*args.nbq2);
++        device const float * q = (device const float *)(src_q + (group.x*Q + iq)*args.nbq1 + it*args.nbq2);
+         float2 dot = 0.0f;
+         FOR_UNROLL (int j = 0; j < 9; ++j) {
+             dot += states[j]*q[tid + 256*j];
+@@ -1031,7 +1032,7 @@ kernel void kernel_depth_mix_messages(
+     FOR_UNROLL (int iq = 0; iq < Q; ++iq) {
+         const float2 pr = prob[iq];
+         const float inv = 1.0f/(pr.x + pr.y);
+-        device float * out = (device float *)(dst + iq*args.nb1 + it*args.nb2);
++        device float * out = (device float *)(dst + (group.x*Q + iq)*args.nb1 + it*args.nb2);
+         FOR_UNROLL (int j = 0; j < 9; ++j) {
+             // Keep the reciprocal last, as in the dynamic state loop.
+             #pragma clang fp reassociate(off)
+@@ -1041,6 +1042,11 @@ kernel void kernel_depth_mix_messages(
+     }
+ }
+ 
++typedef decltype(kernel_depth_mix_messages<1>) depth_message_t;
++template [[host_name("kernel_depth_mix_messages")]] kernel depth_message_t kernel_depth_mix_messages<4>;
++template [[host_name("kernel_depth_mix_token_1")]] kernel depth_message_t kernel_depth_mix_messages<1>;
++
++
+ // Each of 256 lanes owns nine features of every state. Keep the values
+ // through the softmax so the weighted sum needs no second device read.
+ template <int S, bool Normalize = false>
+-- 
+2.54.0 (Apple Git-157)
+

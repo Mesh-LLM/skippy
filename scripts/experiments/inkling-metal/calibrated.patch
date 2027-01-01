@@ -1,0 +1,387 @@
+From 501e21a1e7165b1b62a0c3f62a5aa647a16f869a Mon Sep 17 00:00:00 2001
+From: Skippy CI <ci@skippy.local>
+Date: Wed, 30 Dec 2026 23:19:52 +1300
+Subject: [PATCH] perf(metal): calibrate INT8 panels and restore sliding-window
+ positions
+
+---
+ ggml/src/ggml-metal/ggml-metal-ops.cpp        |  5 +-
+ .../ggml-metal/kernels/mul_mm_tensor.metal    | 43 ++++++++++++-
+ ggml/src/ggml-metal/kernels/norm.metal        | 13 ++++
+ src/llama-kv-cache.cpp                        | 36 ++++++++++-
+ src/models/inkling2-loop.cpp                  | 24 +++++++-
+ tests/test-skippy-nvfp4-routing-metal.cpp     | 26 +++++---
+ tests/test-skippy-prefill-metal.cpp           | 60 ++++++++++++++++++-
+ 7 files changed, 192 insertions(+), 15 deletions(-)
+
+diff --git a/ggml/src/ggml-metal/ggml-metal-ops.cpp b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+index d2177dd13..4881dc377 100644
+--- a/ggml/src/ggml-metal/ggml-metal-ops.cpp
++++ b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+@@ -3489,6 +3489,8 @@ static bool ggml_metal_has_prompt_mirror(const ggml_tensor * op) {
+     // A Q8 mirror stores signed bytes followed by one scale per 256 weights.
+     // The output allocation owns a matching temporary copy of the input.
+     const auto * dense = op->src[5];
++    const char * floor = getenv("GI_MIN_ROWS117");
++    if (floor && ne11 < atoi(floor)) return false;
+     return ne11 >= 32 && dense && dense->buffer && dense->data && dense->type == GGML_TYPE_I8 &&
+         dense->op == GGML_OP_NONE && !dense->view_src && ggml_is_contiguous(dense) && ggml_is_matrix(dense) &&
+         dense->ne[0] == ne00 / 256 * 260 && dense->ne[1] == ne01;
+@@ -4359,10 +4361,11 @@ int ggml_metal_op_mul_mat_id(ggml_metal_op_t ctx, int idx) {
+         // A single tile list drives both products. Only select the 48-row grid
+         // when both attribute arrays and the down input fit in the unused half
+         // of the fused activation. The retained gate input guards against aliasing.
++        const char * floor117 = getenv("GI_MIN_ROWS117");
+         // The tile list before the IDs is only word aligned. Account for
+         // padding from the actual buffer offset in both admission and dispatch.
+         const size_t down_offset = GGML_PAD(bid_ids.offs + ggml_metal_op_mul_mat_id_extra_ids(op), 256);
+-        const bool int8_grid =
++        const bool int8_grid = (!floor117 || ne21 >= atoi(floor117)) &&
+             register_tiles && packed && scale_in_store && ne21 >= 64 && ggml_metal_has_expert_panels(op) &&
+             (9 + 3*ggml_metal_op_mul_mat_id_max_tiles(op, 48))*sizeof(uint32_t) <= ggml_metal_op_mul_mat_id_extra_tpe(op) &&
+             ggml_metal_has_expert_panels(down) && down->src[6] == op->src[1] &&
+diff --git a/ggml/src/ggml-metal/kernels/mul_mm_tensor.metal b/ggml/src/ggml-metal/kernels/mul_mm_tensor.metal
+index 2439ba43c..0a8fd515e 100644
+--- a/ggml/src/ggml-metal/kernels/mul_mm_tensor.metal
++++ b/ggml/src/ggml-metal/kernels/mul_mm_tensor.metal
+@@ -34,12 +34,17 @@ kernel void kernel_quantize_q8_prompt(constant q8_prompt_shape & args, device co
+             v[i] = float(w->qs[lane]) * float(w->d);
+         } else
+             v[i] = ((device const float *)src)[at];
++        // Apply H32 at load time for weights and once per shared input.
++        FOR_UNROLL (ushort mask = 1; mask < 32; mask <<= 1) {
++            float other = simd_shuffle_xor(v[i], mask);
++            v[i] = other + ((lane & mask) ? -v[i] : v[i]);
++        }
+         mx = max(mx, abs(v[i]));
+     }
+     float scale = simd_max(mx) / 127.0f;
+     float inv = scale > 0 ? 1.f / scale : 0.f;
+     if (lane == 0)
+-        scales[g.x * n + g.y] = scale;
++        scales[g.x * n + g.y] = Weights ? scale * (1.f / 32.f) : scale;
+     FOR_UNROLL (int i = 0; i < count; i++)
+         dst[g.y * k + g.x * K + i * 32 + lane] = char(clamp(rint(v[i] * inv), -127.f, 127.f));
+ }
+@@ -1555,7 +1560,41 @@ kernel void kernel_nvfp4_panel_row_scales(device const block_nvfp4 * w, device f
+         const half2 q = nvfp4_pairs[p->qs[lane]];
+         peak = max(peak, float(max(abs(q.x), abs(q.y))) * ue4m3_to_fp32(p->d[lane / 8]));
+     }
+-    float scale = simd_max(peak) / 127.f;
++    // The FP4 codebook has many exact multiples. Select the lowest-error
++    // multiplier at load time, including the original max/127 candidate.
++    // Use the half-rounding operation of both packed and expanded GEMMs.
++    const float maximum = simd_max(peak);
++    float scale = maximum / 127.f;
++    if (maximum > 0.0f) {
++        constexpr int N = 6;
++        constexpr float levels[N] = {127.f, 120.f, 108.f, 112.f, 96.f, 104.f};
++        float err[N] = {};
++        float steps[N], inverses[N];
++        FOR_UNROLL (int n = 0; n < N; n++) {
++            steps[n] = maximum / levels[n];
++            inverses[n] = 1.f / steps[n];
++        }
++        for (int z = 0; z < K/64; ++z) {
++            auto p = w + ch * (K/64) + z;
++            const float d = ue4m3_to_fp32(p->d[lane/8]);
++            const half2 codes = nvfp4_pairs[p->qs[lane]];
++            const float2 original = float2(codes) * d;
++            FOR_UNROLL (int n = 0; n < N; n++) {
++                const half f = half(min(d * inverses[n], 254.f));
++                const char2 q = as_type<char4>(fma(half2(f), codes, half2(1536))).xz;
++                const float2 residual = original - float2(q) * steps[n];
++                err[n] += dot(residual, residual);
++            }
++        }
++        float best = simd_sum(err[0]);
++        FOR_UNROLL (int n = 1; n < N; n++) {
++            const float cost = simd_sum(err[n]);
++            if (cost < best) {
++                best = cost;
++                scale = steps[n];
++            }
++        }
++    }
+     if (!lane) {
+         s[row] = scale;
+         s[2304 * 128 + row] = scale > 0 ? 1.f / scale : 0.f;
+diff --git a/ggml/src/ggml-metal/kernels/norm.metal b/ggml/src/ggml-metal/kernels/norm.metal
+index 3ab97bad0..374ab96b6 100644
+--- a/ggml/src/ggml-metal/kernels/norm.metal
++++ b/ggml/src/ggml-metal/kernels/norm.metal
+@@ -173,6 +173,16 @@ kernel void kernel_rms_norm_fuse_impl(
+     }
+ }
+ 
++inline float4 h32_norm207(float4 x, ushort lane) {
++    x = x.yxwz + x * float4(1,-1,1,-1);
++    x = x.zwxy + x * float4(1,1,-1,-1);
++    FOR_UNROLL (ushort mask = 1; mask < 8; mask <<= 1) {
++        float4 other = simd_shuffle_xor(x, mask);
++        x = other + ((lane & mask) ? -x : x);
++    }
++    return x;
++}
++
+ template<bool Store>
+ kernel void kernel_prompt_norm_pack(
+         constant ggml_metal_kargs_norm & args,
+@@ -221,6 +231,9 @@ kernel void kernel_prompt_norm_pack(
+             dst[base] = a;
+             dst[base + 32] = b;
+         }
++        // Keep the unrotated float output for non-INT8 consumers.
++        a = h32_norm207(a, lane);
++        b = h32_norm207(b, lane);
+         float4 peak = max(abs(a), abs(b));
+         float scale = simd_max(max(max(peak.x, peak.y), max(peak.z, peak.w))) / 127.f;
+         float inv = scale > 0 ? 1.f / scale : 0.f;
+diff --git a/src/llama-kv-cache.cpp b/src/llama-kv-cache.cpp
+index ae0c7231f..8c04f1cf5 100644
+--- a/src/llama-kv-cache.cpp
++++ b/src/llama-kv-cache.cpp
+@@ -1675,7 +1675,16 @@ llama_kv_cache::slot_info llama_kv_cache::find_slot(
+ 
+         // if we have enough unused cells before the current head ->
+         //   better to start searching from the beginning of the cache, hoping to fill it
+-        if (head_cur > cells.get_used() + 2*n_tokens) {
++        // A restored full-size window can have masked space before its first row.
++        // Keep appends in their absolute columns while the next batch fits.
++        const bool aligned_append = n_tokens && ubatch.n_seqs_unq == 1 &&
++            ubatch.pos[0] >= 0 && head_cur == uint32_t(ubatch.pos[0]) &&
++            head_cur <= cells.size() && n_tokens <= cells.size() - head_cur &&
++            n_swa == 1024 && swa_type == LLAMA_SWA_TYPE_STANDARD && n_stream == 1 &&
++            !receipt_memory_observer && !receipt_keep_swa_cells && receipt_forced_cells.empty() &&
++            !receipt_has_pins.load(std::memory_order_acquire) &&
++            getenv("GI_ABS215") && strcmp(getenv("GI_ABS215"), "1") == 0;
++        if (head_cur > cells.get_used() + 2*n_tokens && !aligned_append) {
+             head_cur = 0;
+         }
+ 
+@@ -5155,6 +5164,31 @@ bool llama_kv_cache::state_read_meta(llama_io_read_i & io, uint32_t strm, uint32
+             }
+         }
+ 
++        // Preserve the uninterrupted attention reduction order on a vacant
++        // stream. Only the live rows are copied. Do not reserve or populate
++        // historical slots which the window has masked.
++        if (!sinfo_in && cell_count && cells.get_used() == 0 &&
++            n_swa == 1024 && swa_type == LLAMA_SWA_TYPE_STANDARD && n_stream == 1 &&
++            !receipt_memory_observer && !receipt_keep_swa_cells && receipt_forced_cells.empty() &&
++            !receipt_has_pins.load(std::memory_order_acquire) &&
++            ubatch.pos[0] >= 0 && uint64_t(ubatch.pos[0]) + cell_count <= cells.size() &&
++            getenv("GI_ABS215") && strcmp(getenv("GI_ABS215"), "1") == 0) {
++            const uint32_t first = uint32_t(ubatch.pos[0]);
++            bool linear = true;
++            for (uint32_t i = 0; i < cell_count; ++i) {
++                if (int64_t(ubatch.pos[i]) != int64_t(first) + i) {
++                    linear = false;
++                    break;
++                }
++            }
++            if (linear) {
++                for (uint32_t i = 0; i < cell_count; ++i) {
++                    sinfo.idxs[0][i] = first + i;
++                }
++                if (getenv("GI_DEBUG87")) fprintf(stderr, "ABS215,%u,%u,%u\n", first, cell_count, cells.size());
++            }
++        }
++
+         // note: apply_ubatch() rebuilds llama_kv_cell_ext from the ubatch
+         //       only ext.tok and the M-RoPE 2D position round-trip through it
+         //       see: https://github.com/ggml-org/llama.cpp/pull/16825#issuecomment-3460868350
+diff --git a/src/models/inkling2-loop.cpp b/src/models/inkling2-loop.cpp
+index 86650a8a4..93b970d53 100644
+--- a/src/models/inkling2-loop.cpp
++++ b/src/models/inkling2-loop.cpp
+@@ -293,6 +293,23 @@ static void inkling2_prepare_panels(const llama_model_inkling2_loop & m, ggml_ba
+             src.resize(expert_count);
+         }
+     }
++    const char * exact_dense = getenv("GI_EXACT_DENSE117");
++    const char * exact_expert = getenv("GI_EXACT_EXPERT117");
++    auto use_original = [&](const ggml_tensor * w, const char * mask) {
++        if (!mask) return false;
++        if (strcmp(mask, "all") == 0) return true;
++        int layer = -1;
++        if (sscanf(w->name, "blk.%d.", &layer) != 1) return false;
++        const bool core = layer >= int(m.core_start) && layer < int(m.core_end);
++        if (strcmp(mask, "core") == 0) return core;
++        if (strcmp(mask, "outer") == 0) return !core;
++        return strstr(w->name, mask) != nullptr;
++    };
++    if (scaled && exact_dense) {
++        src.erase(std::remove_if(src.begin() + expert_count, src.end(),
++                    [&](const ggml_tensor * w) { return use_original(w, exact_dense); }), src.end());
++    }
++    size_t exact_count = 0;
+     auto * ctx = ggml_init({ggml_tensor_overhead()*(src.size() + 2), nullptr, true});
+     if (!ctx) {
+         return;
+@@ -301,10 +318,12 @@ static void inkling2_prepare_panels(const llama_model_inkling2_loop & m, ggml_ba
+     size_t used = 0;
+     for (auto * w : src) {
+         // An INT8 mirror adds K * 2304 bytes per expert, or 4*K rows of 576.
+-        const int64_t extra_rows = dst.size() < expanded ? 4 * w->ne[0] : 0;
++        const bool original = dst.size() < expert_count && use_original(src[dst.size() & ~size_t(1)], exact_expert);
++        exact_count += size_t(original);
++        const int64_t extra_rows = !original && dst.size() < expanded ? 4 * w->ne[0] : 0;
+         auto * t = w->type == GGML_TYPE_Q8_0
+                        ? ggml_new_tensor_2d(ctx, GGML_TYPE_I8, w->ne[0] / 256 * 260, w->ne[1])
+-                       : ggml_new_tensor_3d(ctx, GGML_TYPE_I8, 576, 72 * w->ne[0] / 32 + (scaled ? 32 : 0) + extra_rows, 128);
++                       : ggml_new_tensor_3d(ctx, GGML_TYPE_I8, 576, 72 * w->ne[0] / 32 + (scaled && !original ? 32 : 0) + extra_rows, 128);
+         used += ggml_nbytes(t);
+         ggml_format_name(t, "panels.%s", w->name);
+         dst.push_back(t);
+@@ -320,6 +339,7 @@ static void inkling2_prepare_panels(const llama_model_inkling2_loop & m, ggml_ba
+         return;
+     }
+     ggml_backend_buffer_set_usage(buf, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
++    fprintf(stderr, "PANELS117,%zu,%zu,%zu,%zu,%zu\n", expert_count / 2, exact_count / 2, src.size() - expert_count, used, expanded / 2);
+     m.panels_ctx = ctx;
+     m.panels_buf = buf;
+     for (size_t i = 0; i < src.size(); ++i) {
+diff --git a/tests/test-skippy-nvfp4-routing-metal.cpp b/tests/test-skippy-nvfp4-routing-metal.cpp
+index 6e48a4724..e0cb212b6 100644
+--- a/tests/test-skippy-nvfp4-routing-metal.cpp
++++ b/tests/test-skippy-nvfp4-routing-metal.cpp
+@@ -175,8 +175,9 @@ static bool check_panels(ggml_backend_t backend, int k, bool deferred) {
+ 
+ using panel_pack_fn = bool (*)(ggml_backend_dev_t, const ggml_tensor **, ggml_tensor **, size_t);
+ 
+-// Each group of eight Q8_0 blocks has its own maximum. Use exact powers
+-// of two so the expected signed bytes and scales need no tolerance.
++// A signed Walsh basis vector transforms to one signed impulse. The
++// first block sets a group maximum of 32*127*d. The weight-side 1/32
++// compensation must restore d exactly, including all-zero groups.
+ static bool check_dense_mirror(ggml_backend_t backend, panel_pack_fn pack) {
+     constexpr int k = 2304, rows = 384, groups = k/256;
+     ggml_context_ptr ctx(ggml_init({ 4*ggml_tensor_overhead(), nullptr, true }));
+@@ -204,10 +205,15 @@ static bool check_dense_mirror(ggml_backend_t backend, panel_pack_fn pack) {
+             for (int i = 0; i < 8; ++i) {
+                 auto * block = raw.data() + ((r*groups + g)*8 + i)*34;
+                 std::memcpy(block, &d, sizeof(d));
++                const int basis = (r + 5*g + 7*i)%32;
++                const int amplitude = (i == 0 ? 127 : 1 + (r + i)%126)*((r + i)%2 ? -1 : 1);
+                 for (int j = 0; j < 32; ++j) {
+-                    const int8_t v = j == 0 ? -127 : int((r + 32*i + j)%255) - 127;
+-                    block[2 + j] = uint8_t(v);
+-                    want[r*k + 256*g + 32*i + j] = scale == 0.0f ? 0 : v;
++                    int sign = 1;
++                    for (int bits = basis & j; bits; bits &= bits - 1) {
++                        sign = -sign;
++                    }
++                    block[2 + j] = uint8_t(sign*amplitude);
++                    want[r*k + 256*g + 32*i + j] = scale != 0.0f && j == basis ? amplitude : 0;
+                 }
+             }
+         }
+@@ -242,15 +248,17 @@ static bool check_scaled_mirror(ggml_backend_t backend, panel_pack_fn pack, int
+     ggml_backend_buffer_clear(buffer.get(), 0);
+     std::vector<float> want(rows);
+     for (int r : { 0, 15, 16, 1152, 1169, rows - 1 }) {
+-        // One nonzero nibble at the end of the row. E4M3 0x38 is 1,
+-        // and the magnitude of the E2M1 code 0xf is 6.
++        // Magnitudes 0.125 and 6 force a unique calibration winner. Only
++        // 96 among the candidate levels represents both exactly (2 and 96).
+         uint8_t block[36] = {};
++        block[0] = 0x28; // E4M3 0.25
++        block[4] = 0x01; // E2M1 0.5
+         block[3] = 0x38;
+         block[35] = 0xf0;
+         ggml_backend_tensor_set(data, block, (r + 1)*data->nb[1] - sizeof(block), sizeof(block));
+         const int col = r%2304;
+         const int panel = (col%1152)/16*32 + (col/1152)*16 + col%16;
+-        want[k == 2304 ? r - col + panel : r] = 6.0f/127;
++        want[k == 2304 ? r - col + panel : r] = 6.0f/96;
+     }
+     if (!pack(ggml_backend_get_device(backend), &weights, &dst, 1)) {
+         return false;
+@@ -260,6 +268,8 @@ static bool check_scaled_mirror(ggml_backend_t backend, panel_pack_fn pack, int
+     for (int r = 0; r < rows; ++r) {
+         const float inv = want[r] == 0.0f ? 0.0f : 1.0f/want[r];
+         if (!(std::abs(got[r] - want[r]) < 1e-7f && std::abs(got[rows + r] - inv) < 1e-5f)) {
++            std::fprintf(stderr, "Expert scale mismatch at row %d, got %g and %g, expected %g and %g\n",
++                         r, got[r], got[rows + r], want[r], inv);
+             return false;
+         }
+     }
+diff --git a/tests/test-skippy-prefill-metal.cpp b/tests/test-skippy-prefill-metal.cpp
+index 53400afdb..82efd441f 100644
+--- a/tests/test-skippy-prefill-metal.cpp
++++ b/tests/test-skippy-prefill-metal.cpp
+@@ -934,6 +934,62 @@ static bool check_projection(ggml_backend_t backend, int inner, int width, int t
+     return true;
+ }
+ 
++// Independently form H32 input blocks and check the first and last tile,
++// including the overlapping tail. Packed weight scales already include 1/32.
++static bool check_h32_product(ggml_tensor * x, ggml_tensor * mirror, int width, int cols, int rows,
++                              const std::vector<float> & result) {
++    std::vector<int8_t> weights(width*cols);
++    std::vector<float> scales(width/256*cols);
++    ggml_backend_tensor_get(mirror, weights.data(), 0, weights.size());
++    ggml_backend_tensor_get(mirror, scales.data(), weights.size(), scales.size()*sizeof(float));
++    std::vector<float> input(width);
++    for (int row : {0, rows/2, rows - 1}) {
++        ggml_backend_tensor_get(x, input.data(), row*x->nb[1], width*sizeof(float));
++        for (int i = 0; i < width; i += 32) {
++            for (int step = 1; step < 32; step *= 2) {
++                for (int j = 0; j < 32; ++j) {
++                    if (j & step) {
++                        continue;
++                    }
++                    const float a = input[i + j], b = input[i + j + step];
++                    input[i + j] = a + b;
++                    input[i + j + step] = a - b;
++                }
++            }
++        }
++        std::vector<float> expected(cols);
++        for (int k = 0; k < width; k += 256) {
++            float peak = 0;
++            for (int j = 0; j < 256; ++j) {
++                peak = std::fmax(peak, std::fabs(input[k + j]));
++            }
++            const float scale = peak/127.0f;
++            int8_t q[256];
++            for (int j = 0; j < 256; ++j) {
++                q[j] = scale ? int8_t(std::nearbyint(input[k + j]*(1.0f/scale))) : 0;
++            }
++            for (int c = 0; c < cols; ++c) {
++                int dot = 0;
++                for (int j = 0; j < 256; ++j) {
++                    dot += q[j]*weights[c*width + k + j];
++                }
++                expected[c] += dot*(scale*scales[(k/256)*cols + c]);
++            }
++        }
++        double error = 0, signal = 0;
++        for (int c = 0; c < cols; ++c) {
++            const double delta = double(expected[c]) - result[row*cols + c];
++            error += delta*delta;
++            signal += double(expected[c])*expected[c];
++        }
++        if (!(error <= 1e-10*signal)) {
++            std::fprintf(stderr, "H32 product at row %d relative RMS error %.9g\n", row, std::sqrt(error/signal));
++            return false;
++        }
++    }
++    return true;
++}
++
+ static bool check_q8_projection(ggml_backend_t backend, int width, int cols, int rows, panel_pack_fn pack = nullptr) {
+     ggml_context_ptr ctx(ggml_init({16*ggml_tensor_overhead() + ggml_graph_overhead_custom(16, false), nullptr, true}));
+     if (!ctx) {
+@@ -978,7 +1034,9 @@ static bool check_q8_projection(ggml_backend_t backend, int width, int cols, int
+         ggml_backend_tensor_get(out, off ? reference.data() : result.data(), 0, ggml_nbytes(out));
+     }
+     if (pack) {
+-        return check_quantized_error("INT8 dense projection", reference, result, 0.02);
++        // H32 mixes each group of channels before requantization, changing the step size.
++        return check_h32_product(x, mirror, width, cols, rows, result) &&
++               check_quantized_error("H32 dense projection", reference, result, 0.03);
+     }
+     if (result != reference) {
+         std::fprintf(stderr, "Metal Q8_0 projection mismatch at %dx%d rows=%d\n", width, cols, rows);

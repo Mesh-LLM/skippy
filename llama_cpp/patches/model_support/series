@@ -86,3 +86,16 @@
 0086-inkling-cap-image-tokens-before-creating-patch-entries.patch
 0087-skippy-free-a-kept-sampler-before-a-decode-it-cannot-serve.patch
 0088-skippy-refresh-contested-checkpoint-slot-claims.patch
+0089-models-preserve-inkling-decode-order.patch
+0090-models-prepare-exact-inkling-controller-weights.patch
+0091-models-reuse-inkling-controller-weights-for-prefill.patch
+0092-models-keep-exact-bf16-copies-of-inkling-routers.patch
+0093-models-prepare-exact-inkling-relative-bias-copies.patch
+0094-models-share-exact-inkling-weights-for-short-prompts.patch
+0095-models-fold-short-inkling-prompt-taps.patch
+0096-models-opt-into-bounded-inkling-expert-prefill-cache.patch
+0097-models-defer-metal-mappings-for-cached-inkling-experts.patch
+0098-models-budget-optional-inkling-int8-prompt-mirrors.patch
+0099-metal-guard-mixed-cache-attention.patch
+0100-models-declare-panel-lifetimes-and-align-int8-scratch.patch
+0101-metal-test-inkling-products-and-mixed-cache-dispatch.patch

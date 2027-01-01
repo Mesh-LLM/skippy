@@ -1,0 +1,305 @@
+From f7497154950c4853006e0bb241dda1617cacca7b Mon Sep 17 00:00:00 2001
+From: Skippy CI <ci@skippy.local>
+Date: Thu, 24 Dec 2026 15:34:14 +1300
+Subject: [PATCH] perf(metal): combine Inkling token clipping and rotations
+
+Run the three clip paths and both cache rotations in one threadgroup
+for one token. Stage inputs before writing any output and keep the
+existing path for exposed intermediates or incompatible buffers.
+
+Exercise both the fused graph and a graph that exports an intermediate.
+---
+ ggml/src/ggml-metal/ggml-metal-ops.cpp | 97 ++++++++++++++++++++++++++
+ ggml/src/ggml-metal/kernels/misc.metal | 54 ++++++++++++++
+ tests/test-skippy-prefill-metal.cpp    | 84 +++++++++++++++++++++-
+ 3 files changed, 234 insertions(+), 1 deletion(-)
+
+diff --git a/ggml/src/ggml-metal/ggml-metal-ops.cpp b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+index 99621eccd..34f26b8e8 100644
+--- a/ggml/src/ggml-metal/ggml-metal-ops.cpp
++++ b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+@@ -162,6 +162,7 @@ struct ggml_metal_op {
+ 
+     bool can_normalize_mix(int last, const ggml_tensor * a, const ggml_tensor * b, const ggml_tensor * q) const;
+     bool can_gate_attention(int i, unsigned & copies);
++    bool try_clip_qkr(int i);
+     void group_relative_bias(int i);
+ 
+     // consult the fusion table for the longest pattern starting at i0
+@@ -5913,6 +5914,97 @@ static int ggml_metal_encode_attention(ggml_metal_op_t ctx, int idx, bool projec
+ 
+ static int ggml_metal_op_l2_norm_impl(ggml_metal_op_t ctx, int idx, int n_mul, bool rotate = false);
+ 
++bool ggml_metal_op::try_clip_qkr(int i) {
++    if (i + 9 >= n_nodes() || node(i)->ne[0] != 128 || node(i)->ne[1] != 24 ||
++        node(i)->ne[2] != 1 || node(i)->ne[3] != 1 || node(i + 8)->op != GGML_OP_MUL_MAT ||
++        node(i + 9)->op != GGML_OP_MUL_MAT || getenv("GGML_METAL_INKLING_QKR_OFF") ||
++        getenv("GGML_METAL_INKLING_V9_OFF")) {
++        return false;
++    }
++    const auto shape = [](const ggml_tensor * t, int d, int heads) {
++        return t && t->type == GGML_TYPE_F32 && ggml_is_contiguous(t) &&
++            t->ne[0] == d && t->ne[1] == heads && t->ne[2] == 1 && t->ne[3] == 1;
++    };
++    int nk, nr;
++    const auto * fk = can_fuse(i + 3, GGML_METAL_FUSION_FULL, &nk);
++    const auto * fr = can_fuse(i + 5, GGML_METAL_FUSION_FULL, &nr);
++    if (!fk || nk != 2 || ggml_metal_fusion_get_id(fk) != GGML_METAL_FUSION_L2_NORM_SCALE ||
++        !fr || nr != 3 || ggml_metal_fusion_get_id(fr) != GGML_METAL_FUSION_MUL_L2_NORM_SCALE) {
++        return false;
++    }
++    auto * mq = node(i);
++    auto * mk = node(i + 3);
++    auto * mr = node(i + 5);
++    if (!shape(mq->src[0], 128, 24) || !shape(mq->src[1], 128, 24) || !shape(mk->src[0], 128, 8) ||
++        !shape(mr->src[0], 16, 24) || !shape(mr->src[1], 16, 24) || !shape(node(i + 7), 16, 24)) {
++        return false;
++    }
++    for (int j = 0; j < 2; ++j) {
++        auto * mm = node(i + 8 + j);
++        auto * view = mm->src[1];
++        const int last = i + (j ? 4 : 2);
++        if (!view || view->op != GGML_OP_RESHAPE || view->src[0] != node(last) || view->view_offs ||
++            !ggml_metal_op_mul_mat_use_fwht(mm, 0) || !shape(mm, 128, j ? 8 : 24) ||
++            !ggml_is_contiguous(node(last))) {
++            return false;
++        }
++        int pos = idxs[last] + 1;
++        while (pos < idxs[i + 8 + j] && gf->nodes[pos] != view) {
++            ++pos;
++        }
++        if (pos >= idxs[i + 8 + j]) {
++            return false;
++        }
++        const int raw[] = { idxs[i], idxs[last - 1], idxs[last], pos, idxs[i + 8 + j] };
++        const enum ggml_op ops[] = { GGML_OP_MUL, GGML_OP_L2_NORM, GGML_OP_SCALE, GGML_OP_RESHAPE, GGML_OP_MUL_MAT };
++        if (!ggml_can_fuse_subgraph_ext(gf, raw + j, 5 - j, ops + j, raw + 4, 1)) {
++            return false;
++        }
++    }
++
++    // Inputs may share storage with later results. The one workgroup
++    // consumes every input before writing. Results must be disjoint.
++    for (int j = 7; j < 10; ++j) {
++        const auto a = ggml_metal_get_buffer_id(node(i + j));
++        for (int l = 7; l < j; ++l) {
++            const auto b = ggml_metal_get_buffer_id(node(i + l));
++            if (a.metal == b.metal && a.offs < b.offs + ggml_nbytes(node(i + l)) &&
++                b.offs < a.offs + ggml_nbytes(node(i + j))) {
++                return false;
++            }
++        }
++    }
++    const char * name = "kernel_clip_qkr_token";
++    auto pipe = ggml_metal_library_get_pipeline(lib, name);
++    if (!pipe.pipeline) {
++        pipe = ggml_metal_library_compile_pipeline(lib, name, name, nullptr);
++    }
++    if (!pipe.pipeline || ggml_metal_pipeline_max_theads_per_threadgroup(pipe) < 1024) {
++        return false;
++    }
++    for (int j = 1; j < 10; ++j) {
++        if (!ggml_metal_op_concurrency_check(this, node(i + j))) {
++            ggml_metal_op_concurrency_reset(this);
++            break;
++        }
++    }
++    float cfg[6];
++    const int norms[] = { i + 1, i + 3, i + 6 };
++    for (int j = 0; j < 3; ++j) {
++        memcpy(cfg + 2*j, node(norms[j])->op_params, sizeof(float));
++        memcpy(cfg + 2*j + 1, node(norms[j] + 1)->op_params, sizeof(float));
++    }
++    ggml_metal_encoder_set_pipeline(enc, pipe);
++    ggml_metal_encoder_set_bytes(enc, cfg, sizeof(cfg), 0);
++    const ggml_tensor * args[] = { mq->src[0], mq->src[1], mk->src[0], mr->src[0], mr->src[1],
++                                   node(i + 8), node(i + 9), node(i + 7) };
++    for (int j = 0; j < 8; ++j) {
++        ggml_metal_encoder_set_buffer(enc, ggml_metal_get_buffer_id(args[j]), j + 1);
++    }
++    ggml_metal_encoder_dispatch_threadgroups(enc, 1, 1, 1, 1024, 1, 1);
++    return true;
++}
++
+ int ggml_metal_op_bin(ggml_metal_op_t ctx, int idx) {
+     int n_fuse = 1;
+     const ggml_metal_fusion * fusion = nullptr;
+@@ -5924,6 +6016,11 @@ int ggml_metal_op_bin(ggml_metal_op_t ctx, int idx) {
+         fusion = ctx->can_fuse(idx, GGML_METAL_FUSION_FULL, &n);
+         n_fuse = n;
+ 
++        if (fusion && n == 3 && ggml_metal_fusion_get_id(fusion) == GGML_METAL_FUSION_MUL_L2_NORM_SCALE &&
++            ctx->try_clip_qkr(idx)) {
++            return 10;
++        }
++
+         // snake activation autofuse: mul -> sin -> sqr -> mul -> add
+         if (fusion && ggml_metal_fusion_get_id(fusion) == GGML_METAL_FUSION_SNAKE) {
+             ctx->count_fusions(fusion);
+diff --git a/ggml/src/ggml-metal/kernels/misc.metal b/ggml/src/ggml-metal/kernels/misc.metal
+index a292a25d3..7cb73ccc4 100644
+--- a/ggml/src/ggml-metal/kernels/misc.metal
++++ b/ggml/src/ggml-metal/kernels/misc.metal
+@@ -2064,3 +2064,57 @@ kernel void kernel_gate_blend_f32(
+     const float g = precise::tanh(gain[j]);
+     dst[i] = (cur[i] - f*cur[i]) + g*msg[i];
+ }
++
++// One workgroup loads every head before any output can overwrite the
++// allocator's temporary buffers. Only the first 24 groups have relative rows.
++kernel void kernel_clip_qkr_token(
++        constant float * cfg,
++        device const float * q,
++        device const float * q_gain,
++        device const float * k,
++        device const float4 * rel,
++        device const float4 * rel_gain,
++        device float * qout,
++        device float * kout,
++        device float4 * rout,
++        ushort sg [[simdgroup_index_in_threadgroup]],
++        ushort lane [[thread_index_in_simdgroup]]) {
++    const bool weighted = sg < 24;
++    const short head = weighted ? sg : sg - 24;
++    device const float * x = (weighted ? q : k) + 128*head;
++    device const float * g = q_gain + 128*head;
++    float4 v = ((device const float4 *)x)[lane];
++    if (weighted) {
++        v *= ((device const float4 *)g)[lane];
++    }
++    const float scale = 1.0f/max(sqrt(simd_sum(dot(v, v))), cfg[weighted ? 0 : 2]);
++    float reg[4];
++    FOR_UNROLL (int i = 0; i < 4; ++i) {
++#pragma clang fp reassociate(off)
++        const int at = 32*i + lane;
++        const float val = x[at] * (scale * cfg[weighted ? 1 : 3]);
++        reg[i] = (weighted ? val*g[at] : val) * (1.0f/sqrt(128.0f));
++    }
++    fwht_butterflies<128>(reg, lane);
++
++    float4 r = 0.0f;
++    if (weighted) {
++        const int pos = 4*head + lane;
++        if (lane < 4) {
++            r = rel[pos]*rel_gain[pos];
++        }
++        const float norm = 1.0f/max(sqrt(simd_sum(dot(r, r))), cfg[4]);
++        if (lane < 4) {
++#pragma clang fp reassociate(off)
++            r = (rel[pos] * (norm * cfg[5])) * rel_gain[pos];
++        }
++    }
++    threadgroup_barrier(mem_flags::mem_device);
++    device float * out = (weighted ? qout : kout) + 128*head;
++    FOR_UNROLL (int i = 0; i < 4; ++i) {
++        out[i*32 + lane] = reg[i];
++    }
++    if (weighted && lane < 4) {
++        rout[4*head + lane] = r;
++    }
++}
+diff --git a/tests/test-skippy-prefill-metal.cpp b/tests/test-skippy-prefill-metal.cpp
+index a8c1de6ef..4ee688ad9 100644
+--- a/tests/test-skippy-prefill-metal.cpp
++++ b/tests/test-skippy-prefill-metal.cpp
+@@ -706,6 +706,87 @@ static bool check_q8_projection(ggml_backend_t backend, int width, int cols, int
+     return true;
+ }
+ 
++// A single decoder token with independent Q, K and relative-position
++// clips. Exposing a pre-rotation result must keep the original chain.
++static bool check_token_clips(ggml_backend_t backend, bool expose) {
++    ggml_context_ptr ctx(ggml_init({32*ggml_tensor_overhead() + ggml_graph_overhead_custom(32, false), nullptr, true}));
++    if (!ctx) {
++        return false;
++    }
++    auto * c = ctx.get();
++    auto * graph = ggml_new_graph_custom(c, 32, false);
++    auto * q = ggml_new_tensor_2d(c, GGML_TYPE_F32, 128, 24);
++    auto * k = ggml_new_tensor_2d(c, GGML_TYPE_F32, 128, 8);
++    auto * r = ggml_new_tensor_2d(c, GGML_TYPE_F32, 16, 24);
++    auto * qg = ggml_dup_tensor(c, q);
++    auto * rg = ggml_dup_tensor(c, r);
++    auto * basis = ggml_new_tensor_2d(c, GGML_TYPE_F32, 128, 128);
++    auto clip = [&](ggml_tensor * src, float limit) {
++        auto * out = ggml_scale(c, ggml_l2_norm(c, src, limit), limit);
++        ggml_build_forward_expand(graph, out);
++        return out;
++    };
++    auto * qc = clip(ggml_mul(c, q, qg), 1.7f);
++    auto * kc = clip(k, 2.3f);
++    auto * rc = clip(ggml_mul(c, r, rg), 0.75f);
++    if (expose) {
++        ggml_set_output(qc);
++    }
++    auto rotate = [&](ggml_tensor * src) {
++        auto * out = ggml_mul_mat(c, basis, ggml_reshape_2d(c, src, 128, src->ne[1]));
++        ggml_mul_mat_set_hint(out, GGML_HINT_SRC0_IS_HADAMARD);
++        ggml_build_forward_expand(graph, out);
++        return out;
++    };
++    auto * qr = rotate(qc);
++    auto * kr = rotate(kc);
++    ggml_backend_buffer_ptr buf(ggml_backend_alloc_ctx_tensors(c, backend));
++    if (!buf) {
++        return false;
++    }
++    init(q, 29, 43.7f);
++    init(k, 13, 28.1f);
++    init(r, 31, 18.3f);
++    init(qg, 37, 50.6f);
++    init(rg, 19, 21.2f);
++    std::vector<float> h(128*128);
++    for (int i = 0; i < 128*128; ++i) {
++        h[i] = (__builtin_parity((i/128) & (i%128)) ? -1.0f : 1.0f)/std::sqrt(128.0f);
++    }
++    ggml_backend_tensor_set(basis, h.data(), 0, ggml_nbytes(basis));
++    std::vector<float> ref;
++    for (int i = 0; i < 4; ++i) {
++        if (i == 0) {
++            setenv("GGML_METAL_INKLING_QKR_OFF", "1", 1);
++        } else {
++            unsetenv("GGML_METAL_INKLING_QKR_OFF");
++        }
++        std::vector<ggml_tensor *> outputs = { qr, kr, rc };
++        if (expose) {
++            outputs.push_back(qc);
++        }
++        for (auto * t : outputs) {
++            ggml_backend_tensor_memset(t, 0xff, 0, ggml_nbytes(t));
++        }
++        if (ggml_backend_graph_compute(backend, graph) != GGML_STATUS_SUCCESS) {
++            return false;
++        }
++        std::vector<float> data;
++        for (auto * t : outputs) {
++            const size_t start = data.size();
++            data.resize(start + ggml_nelements(t));
++            ggml_backend_tensor_get(t, data.data() + start, 0, ggml_nbytes(t));
++        }
++        if (!i) {
++            ref = data;
++        } else if (ref != data) {
++            std::fprintf(stderr, "Metal fused token clip differs, expose=%d\n", int(expose));
++            return false;
++        }
++    }
++    return true;
++}
++
+ static bool check_attention_rows(ggml_backend_t backend, int width, bool weighted, bool keep_rotation) {
+     ggml_context_ptr ctx(ggml_init({32*ggml_tensor_overhead() + ggml_graph_overhead_custom(32, false), nullptr, true}));
+     if (!ctx) {
+@@ -864,7 +945,8 @@ int main() {
+             }
+         }
+     }
+-    if (!backend || !check_attention(backend.get()) || !check_attention(backend.get(), 512, 513) ||
++    if (!backend || !check_token_clips(backend.get(), false) || !check_token_clips(backend.get(), true) ||
++            !check_attention(backend.get()) || !check_attention(backend.get(), 512, 513) ||
+             !check_attention(backend.get(), 2048, 257) ||
+             !check_attention(backend.get(), 4096, 2033, true) ||
+             !check_attention(backend.get(), 512, 33, true) ||
+-- 
+2.54.0 (Apple Git-157)
+

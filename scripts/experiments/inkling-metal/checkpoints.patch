@@ -1,0 +1,36 @@
+diff --git a/crates/skippy-serving/src/frontend/local_generation/token_generation/cache_prefill.rs b/crates/skippy-serving/src/frontend/local_generation/token_generation/cache_prefill.rs
+index b0b1b657..81c8bfcd 100644
+--- a/crates/skippy-serving/src/frontend/local_generation/token_generation/cache_prefill.rs
++++ b/crates/skippy-serving/src/frontend/local_generation/token_generation/cache_prefill.rs
+@@ -386,6 +386,9 @@ impl StageOpenAiBackend {
+         let mut checkpoint_chunks = 0usize;
+         let mut exported_chat_prefix = false;
+         let mut exported_prompt_end = false;
++        let aligned_only = crate::frontend::iteration_scheduler::wide_prefill()
++            && std::env::var_os("GI_ALIGNED216").is_some()
++            && prefill_tokens.len() >= 512;
+         for (checkpoint, kind) in checkpoints {
+             let Some(boundary) = deferred_suffix_split(
+                 suffix_start,
+@@ -419,6 +422,11 @@ impl StageOpenAiBackend {
+                 .runtime_lock_acquires
+                 .saturating_add(checkpoint_prefill.chunk_count);
+ 
++            if aligned_only && !boundary.is_multiple_of(512) {
++                eprintln!("SKIP216,{boundary}");
++                suffix_start = boundary;
++                continue;
++            }
+             if self.enqueue_exact_state_record_at_tokens(
+                 session_id,
+                 request.ids,
+@@ -484,6 +492,9 @@ impl StageOpenAiBackend {
+             // full here, checkpoint capture stays optional and the
+             // eviction is carried onto the first decode operation instead
+             // so decode never starts without freeing headroom.
++            if aligned_only && !request.prompt_token_ids.len().is_multiple_of(512) {
++                return Ok(self.enqueue_decode_headroom(session_id, &mut outcome.record));
++            }
+             if prompt_end_covered(
+                 request.recurrent_cache_prefix_token_ids,
+                 prefill_tokens.as_ref(),

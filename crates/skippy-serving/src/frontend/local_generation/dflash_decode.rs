@@ -32,6 +32,7 @@ use crate::frontend::speculative::InferenceSpeculativeStats;
 use crate::frontend::util::openai_backend_error;
 
 use super::dflash_block_size::{AdaptiveBlockMode, WindowSizing, window_sizing};
+use super::dflash_history::HistoryWindow;
 use super::dflash_verify_rows::AdaptiveRows;
 use super::token_generation::DecodeState;
 use crate::frontend::iteration_scheduler::{IterationScheduler, PendingRuntime};
@@ -239,6 +240,7 @@ pub(super) struct DFlashDecodeState {
     rows: Option<AdaptiveRows>,
     overlap: bool,
     max_draft_tokens: usize,
+    history: Option<HistoryWindow>,
     draft_mode: DraftExecutionMode,
     backoff: DFlashBackoff,
     adaptive: Option<AdaptiveBlocks>,
@@ -369,6 +371,14 @@ impl AdaptiveBlocks {
         }
         self.serial_started = None;
         self.session.update_load(load);
+    }
+
+    /// Lookup bypasses the normal block chooser. Close the previous serial
+    /// step before verification and drop any unreported service-time sample.
+    fn before_history_verification(&mut self, load: SpeculativeLoad) {
+        self.update_load(load);
+        self.finish_serial_step();
+        self.serial_started = None;
     }
 
     /// Times the serial step that ran since the previous call, if one did.
@@ -565,6 +575,13 @@ impl DFlashDecodeState {
         }
     }
 
+    fn sync_history_capture(&mut self, execution: &LinearProposalExecution) {
+        // Shared verification can reactivate capture even during a drafting pause.
+        if let Some(mode) = execution.capture_after_verify {
+            self.capture_mode_sent = mode;
+        }
+    }
+
     pub(super) fn take_capture_mode_update(&mut self) -> Option<CaptureModeUpdate> {
         let paused = self
             .adaptive
@@ -647,6 +664,7 @@ impl DFlashDecodeState {
                     shared_draft,
                 )
             }),
+            history: None,
             next_draft: None,
             rows: None,
             overlap: false,
@@ -682,6 +700,9 @@ impl DFlashDecodeState {
     /// draft fits, leaving the request to decode serially.
     fn capped_to_batch(mut self, batch_size: usize) -> Option<Self> {
         self.max_draft_tokens = self.max_draft_tokens.min(batch_size.saturating_sub(1));
+        if self.draft_mode == DraftExecutionMode::InBand {
+            self.history = HistoryWindow::configured(batch_size);
+        }
         (self.max_draft_tokens > 0).then_some(self)
     }
 }
@@ -797,7 +818,8 @@ impl StageOpenAiBackend {
             {
                 state.adaptive = None;
                 state.rows = Some(AdaptiveRows::new(config.draft_model_path.clone()));
-                state.overlap = draft_overlap(reports_confidences);
+                // Lookup needs the committed output before choosing a draft source.
+                state.overlap = state.history.is_none() && draft_overlap(reports_confidences);
             }
             state.ensure_speculating_guards(&self.iteration_scheduler);
             state
@@ -828,13 +850,28 @@ impl StageOpenAiBackend {
         let Some(dflash) = state.dflash.as_mut() else {
             return Ok(DFlashSpanProgress::NotUsed);
         };
-        if dflash.rows.is_some() {
-            return self.execute_confidence_span(request, session_id, state, emit_token);
+        let remaining = (request.max_tokens as usize).saturating_sub(state.decoded_tokens);
+        let history = dflash.history.as_ref().and_then(|window| {
+            window.lookup(
+                request.prompt_token_ids,
+                &state.generated_token_ids,
+                state.decoded_tokens,
+                remaining,
+            )
+        });
+        if history.is_some()
+            && let Some(adaptive) = dflash.adaptive.as_mut()
+        {
+            adaptive.before_history_verification(self.generation_limit.generation_load());
+        }
+        if history.is_some() || dflash.rows.is_some() {
+            return self.execute_lookup_or_confidence_span(
+                request, session_id, state, history, emit_token,
+            );
         }
         let load = self.generation_limit.generation_load();
         let max_draft_tokens = dflash.max_draft_tokens;
         let draft_mode = dflash.draft_mode;
-        let remaining = (request.max_tokens as usize).saturating_sub(state.decoded_tokens);
         let cycle_context = dflash.adaptive.is_some().then(|| {
             self.build_off_primary_cycle_context(draft_mode, load.lanes, dflash.last_overlap_waves)
         });
@@ -1157,11 +1194,12 @@ impl StageOpenAiBackend {
     ///
     /// Returns [`DFlashSpanProgress::NotUsed`] without advancing the session
     /// when no block is drafted, in which case the caller decodes serially.
-    fn execute_confidence_span(
+    fn execute_lookup_or_confidence_span(
         &self,
         request: &LocalGeneration<'_>,
         session_id: &str,
         state: &mut DecodeState,
+        history: Option<skippy_runtime::DFlashProposal>,
         emit_token: &mut impl FnMut(i32) -> InferenceResult<TokenControl>,
     ) -> InferenceResult<DFlashSpanProgress> {
         let Some(dflash) = state.dflash.as_mut() else {
@@ -1189,16 +1227,19 @@ impl StageOpenAiBackend {
             .next_draft
             .take()
             .filter(|next| next.is_for(state.current, base_position, limit));
-        let wants_draft = match &decided {
-            Some(next) => next.block.is_some(),
-            None => limit > 0 && dflash.rows.as_mut().is_none_or(|rows| rows.wants_draft()),
+        let from_history = history.is_some();
+        let (proposal, draft_micros) = if let Some(proposal) = history {
+            (Some(proposal), 0.0)
+        } else {
+            let wants_draft = match &decided {
+                Some(next) => next.block.is_some(),
+                None => limit > 0 && dflash.rows.as_mut().is_none_or(|rows| rows.wants_draft()),
+            };
+            if limit == 0 || !wants_draft {
+                return Ok(DFlashSpanProgress::NotUsed);
+            }
+            self.dflash_block(session_id, state.current, limit, decided)?
         };
-        // A block is drafted whole or not at all; its window is sized below.
-        if limit == 0 || !wants_draft {
-            return Ok(DFlashSpanProgress::NotUsed);
-        }
-        let (proposal, draft_micros) =
-            self.dflash_block(session_id, state.current, limit, decided)?;
         let mut verify_drafts = None;
         if let Some(dflash) = state.dflash.as_mut() {
             dflash.stats.draft_propose_ms += draft_micros / 1_000.0;
@@ -1207,7 +1248,9 @@ impl StageOpenAiBackend {
                     .as_ref()
                     .is_some_and(|proposal| !proposal.tokens.is_empty()),
             );
-            if let (Some(rows), Some(proposal)) = (dflash.rows.as_mut(), proposal.as_ref()) {
+            if !from_history
+                && let (Some(rows), Some(proposal)) = (dflash.rows.as_mut(), proposal.as_ref())
+            {
                 rows.drafted(draft_micros);
                 let chosen = rows.rows_for(&proposal.confidences, proposal.tokens.len());
                 verify_drafts = Some(chosen.saturating_sub(1));
@@ -1285,15 +1328,27 @@ impl StageOpenAiBackend {
                 verify_inputs.len(),
                 &execution,
             );
-            dflash.backoff.record_window(accepted);
-            if let Some(rows) = dflash.rows.as_mut() {
-                rows.verified(
-                    verify_inputs.len(),
-                    window_micros,
-                    &proposal.confidences,
-                    proposal.tokens.len(),
-                    accepted,
-                );
+            // History has no neural confidence and can run much wider.
+            // Record its tokens above, but keep it out of neural calibration.
+            if from_history {
+                dflash.sync_history_capture(&execution);
+                if let Some(window) = dflash.history.as_mut() {
+                    window.record_verification(state.decoded_tokens, &execution);
+                }
+                if let Some(rows) = dflash.rows.as_mut() {
+                    rows.discard_history_cycle();
+                }
+            } else {
+                dflash.backoff.record_window(accepted);
+                if let Some(rows) = dflash.rows.as_mut() {
+                    rows.verified(
+                        verify_inputs.len(),
+                        window_micros,
+                        &proposal.confidences,
+                        proposal.tokens.len(),
+                        accepted,
+                    );
+                }
             }
         }
         apply_committed_tokens(state, &execution)?;
@@ -1504,6 +1559,38 @@ mod tests {
 
     fn load(lanes: usize, generation: u64) -> SpeculativeLoad {
         SpeculativeLoad::new(nz(lanes), generation)
+    }
+
+    #[test]
+    fn history_verification_leaves_no_serial_timer_or_extra_service_sample() {
+        for service_cost in [false, true] {
+            let policy = test_policy();
+            let path = PathBuf::from("/test/history-timer.gguf");
+            let key = SpeculativeModelKey::new(path.clone());
+            let mut blocks = AdaptiveBlocks::new(
+                path,
+                SpeculativeCostDomain::LocalSerial,
+                Arc::clone(&policy),
+                load(1, 0),
+                service_cost,
+                WindowAlignment::Independent,
+                DraftExecutionMode::InBand,
+            );
+            // The policy needs two samples before it reports a measured cost.
+            blocks.serial_started = Some(Instant::now() - std::time::Duration::from_millis(1));
+            blocks.finish_serial_step();
+            blocks.finish_serial_compute(load(1, 0), 1, 100.0);
+            blocks.serial_started = Some(Instant::now() - std::time::Duration::from_millis(1));
+            blocks.before_history_verification(load(1, 0));
+            assert!(blocks.serial_started.is_none());
+            blocks.finish_serial_compute(load(1, 0), 1, 10_000.0);
+            let measured = policy
+                .lock()
+                .unwrap()
+                .cost(&key, nz(1))
+                .is_some_and(skippy_scheduler::BlockCost::serial_measured);
+            assert_eq!(measured, !service_cost);
+        }
     }
 
     #[test]
@@ -1746,6 +1833,7 @@ mod tests {
             draft_mode: DraftExecutionMode::InBand,
             backoff: DFlashBackoff::default(),
             adaptive: None,
+            history: None,
             next_draft: None,
             rows: None,
             overlap: false,
@@ -1810,6 +1898,20 @@ mod tests {
         );
     }
 
+    fn assert_history_capture_follows_verification(state: &mut DFlashDecodeState) {
+        let mut history = execution(1, false, false);
+        history.capture_after_verify = Some(DFlashCaptureState::SuspendedClearDraftKv);
+        state.sync_history_capture(&history);
+        assert!(state.take_capture_mode_update().is_none());
+
+        history.capture_after_verify = Some(DFlashCaptureState::Active);
+        state.sync_history_capture(&history);
+        assert!(matches!(
+            state.take_capture_mode_update(),
+            Some(CaptureModeUpdate::Suspend(_))
+        ));
+    }
+
     #[test]
     fn paused_capture_gating_and_full_cycle_cost_wiring() {
         let policy = test_policy();
@@ -1860,6 +1962,7 @@ mod tests {
             draft_mode: DraftExecutionMode::OffPrimary,
             backoff: DFlashBackoff::default(),
             adaptive: Some(blocks),
+            history: None,
             next_draft: None,
             rows: None,
             overlap: false,
@@ -1883,6 +1986,8 @@ mod tests {
             Some(CaptureModeUpdate::Suspend(_))
         ));
         assert!(state.take_capture_mode_update().is_none());
+
+        assert_history_capture_follows_verification(&mut state);
 
         let pre_probe_step = ADAPTIVE_PROBE_INTERVAL as usize - 1;
         for _ in 1..pre_probe_step {
@@ -1933,6 +2038,7 @@ mod tests {
             draft_mode: DraftExecutionMode::OffPrimary,
             backoff: DFlashBackoff::default(),
             adaptive: Some(blocks),
+            history: None,
             next_draft: None,
             rows: None,
             overlap: false,
@@ -2006,6 +2112,7 @@ mod tests {
 
     fn execution(accepted: usize, rejected: bool, reached_stop: bool) -> LinearProposalExecution {
         LinearProposalExecution {
+            capture_after_verify: None,
             decision: NativeMtpVerifyWindowDecision {
                 accepted_proposal_tokens: accepted,
                 commit_count: accepted + 1,
@@ -2030,6 +2137,20 @@ mod tests {
             piggybacked_off_primary: None,
             runtime_lock_acquires: 1,
         }
+    }
+
+    #[test]
+    fn history_pause_excludes_the_target_token_committed_on_rejection() {
+        let mut window = HistoryWindow::bounded(64, 64).unwrap();
+        let mut rejected = execution(0, true, false);
+        rejected.committed_tokens.push(7);
+        window.record_verification(35, &rejected);
+        window.record_verification(36, &rejected);
+        // Verification commits token 37. The next eight tokens are 38 through 45.
+        for decoded in 37..45 {
+            assert!(window.lookup(&[], &[7; 45], decoded, 64).is_none());
+        }
+        assert!(window.lookup(&[], &[7; 45], 45, 64).is_some());
     }
 
     #[test]
@@ -2121,6 +2242,7 @@ mod tests {
             draft_mode: DraftExecutionMode::OffPrimary,
             backoff: DFlashBackoff::default(),
             adaptive: None,
+            history: None,
             next_draft: None,
             rows: None,
             overlap: false,

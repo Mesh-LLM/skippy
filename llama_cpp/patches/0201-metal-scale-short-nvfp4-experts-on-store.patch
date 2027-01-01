@@ -1,0 +1,173 @@
+From ed1dc29b68bc4c97998b6134994055dea1f22ae4 Mon Sep 17 00:00:00 2001
+From: Skippy CI <ci@skippy.local>
+Date: Thu, 24 Dec 2026 22:06:34 +1300
+Subject: [PATCH] perf(metal): scale short NVFP4 expert projections on store
+
+Apply a contiguous per-expert FP32 scale after the existing dot
+or MMA reduction. This saves a dispatch and a round trip through
+memory for each projection on Apple10 at 2 to 32 tokens. Masked
+routes retain the prepass zero. Keep separate scaling for all
+other layouts and cover mixed, concentrated and masked routes.
+---
+ ggml/src/ggml-metal/ggml-metal-device.cpp    |  9 +++++--
+ ggml/src/ggml-metal/ggml-metal-device.h      |  2 +-
+ ggml/src/ggml-metal/ggml-metal-ops.cpp       |  5 +++-
+ ggml/src/ggml-metal/kernels/mul_mv_mma.metal | 26 ++++++++++++++------
+ tests/test-skippy-prefill-metal.cpp          |  4 +++
+ 5 files changed, 34 insertions(+), 12 deletions(-)
+
+diff --git a/ggml/src/ggml-metal/ggml-metal-device.cpp b/ggml/src/ggml-metal/ggml-metal-device.cpp
+index d272466c2..6aaf03420 100644
+--- a/ggml/src/ggml-metal/ggml-metal-device.cpp
++++ b/ggml/src/ggml-metal/ggml-metal-device.cpp
+@@ -1035,7 +1035,9 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv_mma(ggml_
+ 
+ // the MMA MUL_MAT_ID kernels have many threadgroups (output blocks x expert tiles), so few simdgroups split K: 16 output rows
+ // and 4 simdgroups were fastest for the 2304 x 2304 and 2304 x 1152 experts of Inkling 2 Mini on an M5 Max (1, 2, 4 x 1..8 tried)
+-ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv_mma_id(ggml_metal_library_t lib, const ggml_tensor * op) {
++ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv_mma_id(ggml_metal_library_t lib, const ggml_tensor * op, bool * scaled) {
++
++    *scaled = false;
+ 
+     char base[256];
+     char name[256];
+@@ -1066,7 +1068,10 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv_mma_id(gg
+             op->src[2]->ne[1] > 1 && op->src[2]->ne[1] <= 32 &&
+             ggml_metal_device_get_props(ggml_metal_library_get_device(lib))->gpu_family == 10 &&
+             !getenv("GGML_METAL_SHORT_PREFILL_OFF")) {
+-        snprintf(base, 256, "kernel_mul_mv_mma_id_nvfp4_pairs");
++        const ggml_tensor * scale = ggml_get_src_scale(op, 0);
++        *scaled = scale && scale->type == GGML_TYPE_F32 && ggml_is_vector(scale) &&
++            scale->ne[0] == 128 && ggml_is_contiguous(scale) && !getenv("GGML_METAL_EXPERT_SCALE_OFF");
++        snprintf(base, 256, "kernel_mul_mv_mma_id_nvfp4_pairs%s", *scaled ? "_scaled" : "");
+     } else {
+         snprintf(base, 256, "kernel_mul_mv_mma_id_%s%s_f32_nt%d", ggml_type_name(tsrc0), nvfp4d ? "d" : "", nt);
+     }
+diff --git a/ggml/src/ggml-metal/ggml-metal-device.h b/ggml/src/ggml-metal/ggml-metal-device.h
+index fc22e2fca..caca1478e 100644
+--- a/ggml/src/ggml-metal/ggml-metal-device.h
++++ b/ggml/src/ggml-metal/ggml-metal-device.h
+@@ -148,7 +148,7 @@ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv_mm
+ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv_mma_auto   (ggml_metal_library_t lib, const struct ggml_tensor * op, bool add);
+ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mm            (ggml_metal_library_t lib, const struct ggml_tensor * op);
+ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv            (ggml_metal_library_t lib, const struct ggml_tensor * op);
+-struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv_mma_id     (ggml_metal_library_t lib, const struct ggml_tensor * op);
++struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv_mma_id     (ggml_metal_library_t lib, const struct ggml_tensor * op, bool * scaled);
+ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mm_id_map0    (ggml_metal_library_t lib, int ne02, int ne20, int nr1);
+ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mm_id_zero    (ggml_metal_library_t lib);
+ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mm_id         (ggml_metal_library_t lib, const struct ggml_tensor * op, bool scale, bool situ, bool packed, bool vector_weights, int nr1, bool chain, bool register_tiles);
+diff --git a/ggml/src/ggml-metal/ggml-metal-ops.cpp b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+index 671601a88..1c87ca6df 100644
+--- a/ggml/src/ggml-metal/ggml-metal-ops.cpp
++++ b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+@@ -3788,7 +3788,7 @@ int ggml_metal_op_mul_mat_id(ggml_metal_op_t ctx, int idx) {
+         ggml_metal_buffer_id bid_ind = bid_ids;
+         bid_ind.offs -= 16;
+ 
+-        auto pipeline_mma = ggml_metal_library_get_pipeline_mul_mv_mma_id(lib, op);
++        auto pipeline_mma = ggml_metal_library_get_pipeline_mul_mv_mma_id(lib, op, &scale_in_store);
+ 
+         const int nblk = (ne01 + pipeline_mma.nr0 - 1)/pipeline_mma.nr0;
+ 
+@@ -3816,6 +3816,9 @@ int ggml_metal_op_mul_mat_id(ggml_metal_op_t ctx, int idx) {
+             ggml_metal_encoder_set_buffer  (enc, bid_ids,  3);
+             ggml_metal_encoder_set_buffer  (enc, bid_ind,  4);
+ 
++            if (scale_in_store) {
++                ggml_metal_encoder_set_buffer(enc, ggml_metal_get_buffer_id(token_scale), 7);
++            }
+             ggml_metal_encoder_set_threadgroup_memory_size(enc, pipeline.smem, 0);
+ 
+             ggml_metal_encoder_dispatch_threadgroups(enc, 1, 1, 1, ne02, 1, 1);
+diff --git a/ggml/src/ggml-metal/kernels/mul_mv_mma.metal b/ggml/src/ggml-metal/kernels/mul_mv_mma.metal
+index c9b19556a..a20eb00d2 100644
+--- a/ggml/src/ggml-metal/kernels/mul_mv_mma.metal
++++ b/ggml/src/ggml-metal/kernels/mul_mv_mma.metal
+@@ -26,6 +26,7 @@ struct mul_mv_mma_dense {};
+ // entry ids[r] = token*ne20 + slot, for r < nr <= 8; the weights are those of expert im
+ struct mul_mv_mma_id {
+     device const int32_t * ids;
++    float    scale;
+     int      nr;
+     int      im;
+     int      ne20;
+@@ -107,7 +108,7 @@ inline void mul_mv_mma_write(
+         int r0, int r1, float sum, thread const mul_mv_mma_id & map) {
+     if (r0 < args.ne01 && r1 < map.nr) {
+         const int id = map.ids[r1];
+-        ((device float *) (dst + (uint64_t) (id % map.ne20)*map.nb1 + (uint64_t) (id / map.ne20)*map.nb2))[r0] = sum;
++        ((device float *) (dst + (uint64_t) (id % map.ne20)*map.nb1 + (uint64_t) (id / map.ne20)*map.nb2))[r0] = sum * map.scale;
+     }
+ }
+ 
+@@ -736,6 +737,7 @@ inline bool mul_mv_mma_id_map(
+         return false;
+     }
+ 
++    map.scale = 1.0f;
+     map.im   = tpe[1 + 3*tile];
+     map.ids  = (device const int32_t *) hids + tpe[1 + 3*tile + 1];
+     map.nr   = min(tpe[1 + 3*tile + 2], 8u);
+@@ -890,7 +892,7 @@ inline void mul_mv_id_nvfp4_dot(
+         FOR_UNROLL (short r = 0; r < 4; ++r) {
+             const float s = simd_sum(sum[r][e]);
+             if (tiisg == 0 && r0 + r < args.ne01) {
+-                d[r0 + r] = s;
++                d[r0 + r] = s * map.scale;
+             }
+         }
+     }
+@@ -898,13 +900,19 @@ inline void mul_mv_id_nvfp4_dot(
+ 
+ // NVFP4 MUL_MAT_ID over the expert tiles: the tiles of at most args_id.nr_dot entries take the dot-product path above (when the
+ // threadgroup has 4 rows per simdgroup), the others the MMA path. Both use the selected weight decoder.
+-template<short NT, bool Pairs = false>
+-kernel void kernel_mul_mv_mma_id_nvfp4d_f32(MUL_MV_MMA_ID_ARGS) {
++template<short NT, bool Pairs = false, bool Scaled = false>
++kernel void kernel_mul_mv_mma_id_nvfp4d_f32(MUL_MV_MMA_ID_ARGS, device const float * scales [[buffer(7)]]) {
+     mul_mv_mma_id map;
+     if (!mul_mv_mma_id_map(args_id, htpe, hids, tgpig, map)) {
+         return;
+     }
+ 
++    // Apply the per-expert scale after the original dot or MMA reduction.
++    // Masked slots keep the zero written by the map prepass.
++    if constexpr (Scaled) {
++        map.scale = scales[map.im];
++    }
++
+     if (8*NT == 4*FC_mul_mv_mma_nsg && map.nr <= args_id.nr_dot) {
+         const int r0 = tgpig.x*(8*NT) + sgitg*4;
+         if (map.nr == 1) {
+@@ -947,7 +955,9 @@ MUL_MV_MMA_ID_GEN("nvfp4", block_nvfp4, 4,     dequantize_nvfp4)
+ 
+ #undef MUL_MV_MMA_ID_GEN
+ 
+-template [[host_name("kernel_mul_mv_mma_id_nvfp4_pairs")]] kernel mul_mv_mma_id_t kernel_mul_mv_mma_id_nvfp4d_f32<2, true>;
+-template [[host_name("kernel_mul_mv_mma_id_nvfp4d_f32_nt1")]] kernel mul_mv_mma_id_t kernel_mul_mv_mma_id_nvfp4d_f32<1>;
+-template [[host_name("kernel_mul_mv_mma_id_nvfp4d_f32_nt2")]] kernel mul_mv_mma_id_t kernel_mul_mv_mma_id_nvfp4d_f32<2>;
+-template [[host_name("kernel_mul_mv_mma_id_nvfp4d_f32_nt4")]] kernel mul_mv_mma_id_t kernel_mul_mv_mma_id_nvfp4d_f32<4>;
++typedef decltype(kernel_mul_mv_mma_id_nvfp4d_f32<2>) mul_mv_mma_scaled_t;
++template [[host_name("kernel_mul_mv_mma_id_nvfp4_pairs_scaled")]] kernel mul_mv_mma_scaled_t kernel_mul_mv_mma_id_nvfp4d_f32<2, true, true>;
++template [[host_name("kernel_mul_mv_mma_id_nvfp4_pairs")]] kernel mul_mv_mma_scaled_t kernel_mul_mv_mma_id_nvfp4d_f32<2, true>;
++template [[host_name("kernel_mul_mv_mma_id_nvfp4d_f32_nt1")]] kernel mul_mv_mma_scaled_t kernel_mul_mv_mma_id_nvfp4d_f32<1>;
++template [[host_name("kernel_mul_mv_mma_id_nvfp4d_f32_nt2")]] kernel mul_mv_mma_scaled_t kernel_mul_mv_mma_id_nvfp4d_f32<2>;
++template [[host_name("kernel_mul_mv_mma_id_nvfp4d_f32_nt4")]] kernel mul_mv_mma_scaled_t kernel_mul_mv_mma_id_nvfp4d_f32<4>;
+diff --git a/tests/test-skippy-prefill-metal.cpp b/tests/test-skippy-prefill-metal.cpp
+index c0c2e9f6e..4a8ade064 100644
+--- a/tests/test-skippy-prefill-metal.cpp
++++ b/tests/test-skippy-prefill-metal.cpp
+@@ -1346,6 +1346,10 @@ int main() {
+             !check_experts(backend.get(), true, GGML_TYPE_NVFP4, 128, true, false, "GGML_METAL_INKLING_V16_OFF") ||
+             !check_experts(backend.get(), true, GGML_TYPE_NVFP4, 512, true, false, "GGML_METAL_INKLING_V16_OFF") ||
+             // Exactly 32 or 64 rows per expert leaves one grid empty.
++            !check_experts(backend.get(), true, GGML_TYPE_NVFP4, 2, true, true, "GGML_METAL_EXPERT_SCALE_OFF", route_pattern::uniform) ||
++            !check_experts(backend.get(), true, GGML_TYPE_NVFP4, 17, true, true, "GGML_METAL_EXPERT_SCALE_OFF", route_pattern::concentrated) ||
++            !check_experts(backend.get(), true, GGML_TYPE_NVFP4, 32, true, true, "GGML_METAL_EXPERT_SCALE_OFF") ||
++            !check_experts(backend.get(), true, GGML_TYPE_NVFP4, 32, true, true, "GGML_METAL_EXPERT_SCALE_OFF", route_pattern::masked) ||
+             // A fully masked batch leaves both grids empty.
+             // Eight routes over 128 experts yield exactly 33, 48 and 49 rows per expert.
+             !check_experts(backend.get(), true, GGML_TYPE_NVFP4, 528, true, false, "GGML_METAL_INKLING_MEDIUM_TILES_OFF", route_pattern::uniform) ||
+-- 
+2.54.0 (Apple Git-157)
+

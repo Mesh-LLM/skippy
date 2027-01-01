@@ -1,0 +1,893 @@
+diff --git a/crates/skippy-cache/src/payload/blob_store.rs b/crates/skippy-cache/src/payload/blob_store.rs
+index 0b81fe43..50b5850d 100644
+--- a/crates/skippy-cache/src/payload/blob_store.rs
++++ b/crates/skippy-cache/src/payload/blob_store.rs
+@@ -40,6 +40,68 @@ struct CacheStorage {
+     contiguous_owners: u64,
+ }
+ 
++// Large prompt snapshots occupy a bounded recorder slot until publication.
++// Hash disjoint blocks in parallel without changing block boundaries, their
++// order, or ownership of the allocation. Only the recorder mutates the store.
++fn block_hashes(bytes: &[u8], block_size: usize) -> Vec<(String, std::ops::Range<usize>)> {
++    const PARALLEL_BYTES: usize = 256 * 1024 * 1024;
++    // One helper keeps CPU use bounded while Metal is processing the next
++    // batch. Preserve serialized publication unless explicitly enabled.
++    let workers = if bytes.len() >= PARALLEL_BYTES
++        && std::env::var_os("SKIPPY_CACHE_PARALLEL_HASH").is_some_and(|value| value == "1")
++    {
++        std::thread::available_parallelism().map_or(1, |n| n.get().min(2))
++    } else {
++        1
++    };
++    ordered_hashes(bytes, block_size, workers)
++}
++
++fn ordered_hashes(
++    bytes: &[u8],
++    block_size: usize,
++    workers: usize,
++) -> Vec<(String, std::ops::Range<usize>)> {
++    let mut blocks = (0..bytes.len())
++        .step_by(block_size)
++        .map(|start| {
++            (
++                String::new(),
++                start..start.saturating_add(block_size).min(bytes.len()),
++            )
++        })
++        .collect::<Vec<_>>();
++    let hash = |part: &mut [(String, std::ops::Range<usize>)]| {
++        for (digest, range) in part {
++            *digest = blake3::hash(&bytes[range.clone()]).to_hex().to_string();
++        }
++    };
++    if workers <= 1 || blocks.len() < workers {
++        hash(&mut blocks);
++        return blocks;
++    }
++    let width = blocks.len().div_ceil(workers);
++    let complete = std::thread::scope(|scope| {
++        let (local, rest) = blocks.split_at_mut(width);
++        for part in rest.chunks_mut(width) {
++            if std::thread::Builder::new()
++                .spawn_scoped(scope, move || hash(part))
++                .is_err()
++            {
++                return false;
++            }
++        }
++        hash(local);
++        true
++    });
++    // Thread creation can fail under load. The scope has joined any started
++    // workers, so a serial retry can safely fill the entire result.
++    if !complete {
++        hash(&mut blocks);
++    }
++    blocks
++}
++
+ impl CacheBlobStore {
+     pub fn new(block_size: usize) -> Self {
+         Self {
+@@ -103,14 +165,7 @@ impl CacheBlobStore {
+             hash_bytes: bytes.len() as u64,
+             ..CacheDedupeStats::default()
+         };
+-        let chunks = (0..bytes.len())
+-            .step_by(self.block_size)
+-            .map(|start| {
+-                let end = start.saturating_add(self.block_size).min(bytes.len());
+-                let hash = blake3::hash(&bytes[start..end]).to_hex().to_string();
+-                (hash, start..end)
+-            })
+-            .collect::<Vec<_>>();
++        let chunks = block_hashes(&bytes, self.block_size);
+         let unique_hashes = chunks
+             .iter()
+             .map(|(hash, _)| hash.as_str())
+@@ -406,6 +461,26 @@ mod tests {
+ 
+     use crate::payload::{CacheBlobStore, ExactStatePayload, ExactStatePayloadKind};
+ 
++    #[test]
++    fn parallel_hashes_preserve_partial_blocks_order_and_duplicates() {
++        for size in [0, 1, 5, 16, 17, 30, 40, 53, 256] {
++            let data = (0u8..=11).cycle().take(size).collect::<Vec<_>>();
++            let expected = data
++                .chunks(4)
++                .enumerate()
++                .map(|(i, block)| {
++                    (
++                        blake3::hash(block).to_hex().to_string(),
++                        i * 4..i * 4 + block.len(),
++                    )
++                })
++                .collect::<Vec<_>>();
++            for workers in 1..=4 {
++                assert_eq!(super::ordered_hashes(&data, 4, workers), expected);
++            }
++        }
++    }
++
+     struct DeterministicRng(u64);
+ 
+     impl DeterministicRng {
+diff --git a/crates/skippy-runtime/src/dflash.rs b/crates/skippy-runtime/src/dflash.rs
+index cd5e46d0..a0f2432f 100644
+--- a/crates/skippy-runtime/src/dflash.rs
++++ b/crates/skippy-runtime/src/dflash.rs
+@@ -643,8 +643,13 @@ impl DFlashDraft {
+         }
+         let layers = self.feature_layers(first_row, positions.len(), remote)?;
+         let n_embd = self.n_embd_target;
+-        self.inject_rows(seq_id, positions, |row| {
+-            target_feature_row(&layers, n_embd, row)
++        let packed = std::env::var_os("GI_PACK31").is_some_and(|v| v == "1");
++        self.inject_rows(positions, |batch, row, position| {
++            if packed {
++                batch.push_layer_features(&layers, n_embd, row, position, seq_id);
++            } else {
++                batch.push_features(target_feature_row(&layers, n_embd, row), position, seq_id);
++            }
+         })
+     }
+ 
+@@ -786,18 +791,20 @@ impl DFlashDraft {
+             return ane.ingest(seq_id, features, positions);
+         }
+         let row_len = features.len() / positions.len();
+-        self.inject_rows(seq_id, positions, |row| {
+-            features[row * row_len..(row + 1) * row_len].iter().copied()
++        self.inject_rows(positions, |batch, row, position| {
++            batch.push_features(
++                features[row * row_len..(row + 1) * row_len].iter().copied(),
++                position,
++                seq_id,
++            );
+         })
+     }
+ 
+-    /// Injects one encoder row per position, `row(index)` giving its values,
+-    /// in microbatches of `n_ubatch` rows.
+-    fn inject_rows<I: IntoIterator<Item = f32>>(
++    /// Push one complete feature row per position, in draft microbatches.
++    fn inject_rows(
+         &mut self,
+-        seq_id: i32,
+         positions: &[i32],
+-        mut row: impl FnMut(usize) -> I,
++        mut push: impl FnMut(&mut DraftBatch, usize, i32),
+     ) -> Result<()> {
+         let ctx = self
+             .native_ctx
+@@ -806,8 +813,7 @@ impl DFlashDraft {
+             self.batch.clear();
+             let chunk_row = chunk_index * self.n_ubatch;
+             for (offset, &position) in chunk.iter().enumerate() {
+-                self.batch
+-                    .push_features(row(chunk_row + offset), position, seq_id);
++                push(&mut self.batch, chunk_row + offset, position);
+             }
+             let rc = unsafe { (self.api.decode)(ctx.as_ptr(), self.batch.as_raw(self.mrope)) };
+             if rc != 0 {
+@@ -1067,6 +1073,11 @@ fn draft_context_params(
+     let block_headroom = MAX_BLOCK_SIZE as u32;
+     params.n_ctx = target_n_ctx.saturating_add(block_headroom.saturating_mul(lanes as u32));
+     (params.n_batch, params.n_ubatch) = draft_batch_sizes(target_n_batch, target_n_ubatch);
++    if std::env::var_os("INKLING2_WIDE_PREFILL").is_some_and(|v| v == "1") {
++        // Keep the draft ingestion ring independent of the target's batch size.
++        params.n_ubatch = params.n_ubatch.min(512);
++        params.n_batch = params.n_batch.min(2048);
++    }
+     params.n_seq_max = lanes as u32;
+     // A quantized V cache turns on flash attention under `Auto`; the native
+     // context refuses to initialize when the backend cannot provide it.
+@@ -1169,6 +1180,9 @@ pub(crate) struct DFlashSessionLink {
+     capture_state: DFlashCaptureState,
+     pending: Option<PendingIngest>,
+     last_known_generation: Option<BackendLaneGeneration>,
++    // Requested start, length and rows outside the draft window.
++    local_prefix: Option<(usize, usize, usize)>,
++    local_unattended: bool,
+ }
+ 
+ impl DFlashSessionLink {
+@@ -1216,6 +1230,8 @@ impl DFlashSessionLink {
+             capture_state: DFlashCaptureState::Active,
+             pending: None,
+             last_known_generation,
++            local_prefix: None,
++            local_unattended: false,
+         })
+     }
+ 
+@@ -1242,6 +1258,8 @@ impl DFlashSessionLink {
+             defer_next_ingest: false,
+             capture_state: DFlashCaptureState::Active,
+             pending: None,
++            local_prefix: None,
++            local_unattended: false,
+             last_known_generation: None,
+         }
+     }
+@@ -1254,6 +1272,8 @@ impl DFlashSessionLink {
+             | TurnBoundaryKind::HealthReset
+             | TurnBoundaryKind::OffPrimaryReset => {
+                 self.pending = None;
++                self.local_prefix = None;
++                self.local_unattended = false;
+                 self.defer_next_ingest = false;
+             }
+             TurnBoundaryKind::Prefill
+@@ -1367,7 +1387,29 @@ impl DFlashSessionLink {
+             self.bump_generation();
+             return;
+         };
+-        let start = end - count;
++        let mut start = end - count;
++        let mut rows = rows;
++        if let Some((expected, offered, skip)) = self.local_prefix.take()
++            && phase == TargetPhase::Prefill
++            && remote.is_none()
++            && self.input_layer.is_none()
++            && !defer
++            && offered == span_count
++            && start == expected as u64
++            && skip > 0
++            && skip < span_count
++            && let DecodedRows::Trailing { first_row, count } = &mut rows
++        {
++            *first_row += skip;
++            *count -= skip;
++            start += skip as u64;
++            self.with_draft(|draft, seq_id| draft.clear(seq_id));
++            self.refresh_ane_generation();
++            self.context.restarted_at(start);
++            if std::env::var_os("GI_SUFFIX_TRACE").is_some() {
++                eprintln!("SUFFIX31,{expected},{offered},{skip},{start},{end}");
++            }
++        }
+         let truncate_from = match self.context.plan_ingest(start, end) {
+             IngestPlan::Ingest { truncate_from } => truncate_from,
+             IngestPlan::Skip => {
+@@ -1437,6 +1479,9 @@ impl DFlashSessionLink {
+             injected
+         });
+         self.refresh_ane_generation();
++        if phase == TargetPhase::Prefill && std::env::var_os("GI_SUFFIX_TRACE").is_some() {
++            eprintln!("PACK31,{start},{end},{}", started.elapsed().as_nanos());
++        }
+         if phase == TargetPhase::Decode {
+             self.record_ingest(started);
+         }
+@@ -1964,6 +2009,39 @@ impl StageSession {
+         self.dflash.as_ref().map(|link| link.stats)
+     }
+ 
++    /// A complete local draft has no split-session state. Mark its own link
++    /// before turning off the final tap, and restore capture before unmarking.
++    pub fn dflash_local_mark_unattended(&mut self, unattended: bool, skip_final: bool) {
++        let Some(link) = self.dflash.as_mut() else {
++            return;
++        };
++        if unattended {
++            link.local_unattended = true;
++        }
++        if skip_final && link.local_unattended {
++            link.with_draft(|draft, _| {
++                if draft.info.target_layer_ids == [5, 23, 41, 48] && draft.local_layers == [true; 4]
++                {
++                    // SAFETY: the runtime worker serializes this target context.
++                    unsafe {
++                        (draft.api.set_embeddings_layer_inp)(draft.target_ctx, 48, !unattended)
++                    };
++                }
++            });
++        }
++        if !unattended {
++            link.local_unattended = false;
++        }
++    }
++
++    /// Scope a local draft suffix to an exact target span. A split,
++    /// differently sized or repositioned batch ingests normally.
++    pub fn dflash_local_prefix(&mut self, plan: Option<(usize, usize, usize)>) {
++        if let Some(link) = self.dflash.as_mut() {
++            link.local_prefix = plan;
++        }
++    }
++
+     /// Feeds the target features of this session's rows in the last prefill
+     /// chunk to the draft. Their injection is not counted as draft time.
+     pub(crate) fn dflash_after_prefill(&mut self, rows: DecodedRows<'_>) {
+@@ -1980,14 +2058,32 @@ impl StageSession {
+     }
+ 
+     fn dflash_after_target(&mut self, rows: DecodedRows<'_>, phase: TargetPhase) {
++        // Only a drafting session needs the target position to bound the new rows.
++        let end = self
++            .dflash
++            .as_ref()
++            .and_then(|_| self.native_position().ok());
++        self.dflash_after_target_at(rows, phase, end);
++    }
++
++    fn dflash_after_target_at(
++        &mut self,
++        rows: DecodedRows<'_>,
++        phase: TargetPhase,
++        end: Option<u64>,
++    ) {
+         if self.dflash_unattended()
++            || (phase == TargetPhase::Prefill
++                && self
++                    .dflash
++                    .as_ref()
++                    .is_some_and(|link| link.local_unattended))
+             || (phase == TargetPhase::Decode
+                 && self
+                     .dflash
+                     .as_ref()
+                     .is_some_and(|link| link.capture_state.is_suspended()))
+         {
+-            let end = self.native_position().ok();
+             self.dflash_after_unattended(rows.span().1, end);
+             return;
+         }
+@@ -2007,11 +2103,6 @@ impl StageSession {
+         {
+             split.remote = Some((rows.clone(), consumed + span_count));
+         }
+-        if self.dflash.is_none() {
+-            return;
+-        }
+-        // The target's position after the decode bounds the rows it added.
+-        let end = self.native_position().ok();
+         let Some(link) = self.dflash.as_mut() else {
+             return;
+         };
+@@ -2876,6 +2967,40 @@ mod tests {
+         assert_eq!(link.context.take_clear_for_rewind(10), Some(10));
+     }
+ 
++    #[test]
++    fn first_local_prefill_skips_ingestion_without_split_state() {
++        for skip_final in [false, true] {
++            let mut session = drafting_session();
++            assert!(session.dflash_split.is_none());
++            session.dflash_mark_unattended(true);
++            assert!(!session.dflash_unattended());
++            session.dflash_local_mark_unattended(true, skip_final);
++            session
++                .dflash
++                .as_mut()
++                .unwrap()
++                .on_turn_boundary(TurnBoundaryKind::Prefill);
++            session.dflash_after_target_at(
++                DecodedRows::trailing(0, 4096),
++                TargetPhase::Prefill,
++                Some(4096),
++            );
++            let link = session.dflash.as_mut().unwrap();
++            // A detached draft cannot gather features. Ingesting these rows
++            // would lose context instead of restarting it at the next chunk.
++            assert!(link.context.health().is_clean());
++            assert_eq!(
++                link.context.plan_ingest(4096, 4100),
++                IngestPlan::Ingest {
++                    truncate_from: None
++                }
++            );
++            session.dflash_local_mark_unattended(false, skip_final);
++            assert!(!session.dflash.as_ref().unwrap().local_unattended);
++            assert!(session.dflash_split.is_none());
++        }
++    }
++
+     #[test]
+     fn verify_batch_restarts_only_unattended_lanes() {
+         let mut unattended = drafting_session();
+diff --git a/crates/skippy-runtime/src/dflash/draft_batch.rs b/crates/skippy-runtime/src/dflash/draft_batch.rs
+index a47186b7..6d975992 100644
+--- a/crates/skippy-runtime/src/dflash/draft_batch.rs
++++ b/crates/skippy-runtime/src/dflash/draft_batch.rs
+@@ -40,6 +40,32 @@ impl DraftBatch {
+         self.push_row(position, seq_id, output);
+     }
+ 
++    /// Append the layers in draft encoder order. Preserve every finite
++    /// value, even one outside the half-precision range. The magnitude
++    /// reduction lets the usual finite case copy a complete slice.
++    pub(crate) fn push_layer_features(
++        &mut self,
++        layers: &[&[f32]],
++        width: usize,
++        row: usize,
++        position: LlamaPos,
++        seq_id: LlamaSeqId,
++    ) {
++        for layer in layers {
++            let values = &layer[row * width..(row + 1) * width];
++            let peak = values
++                .iter()
++                .fold(0u32, |peak, value| peak.max(value.to_bits() & 0x7fff_ffff));
++            if peak < f32::INFINITY.to_bits() {
++                self.embeddings.extend_from_slice(values);
++            } else {
++                self.embeddings
++                    .extend(values.iter().copied().map(finite_feature));
++            }
++        }
++        self.push_row(position, seq_id, false);
++    }
++
+     /// Appends one target-feature row. `features` must be the full encoder
+     /// input width (every extracted target layer, concatenated).
+     pub(crate) fn push_features(
+@@ -164,6 +190,52 @@ fn finite_feature(value: f32) -> f32 {
+ mod tests {
+     use super::*;
+ 
++    #[test]
++    fn packed_layer_rows_preserve_bits_and_sanitize_non_finite_values() {
++        let finite = [
++            0.0,
++            -0.0,
++            1e6,
++            -1e6,
++            f32::from_bits(1),
++            f32::MAX,
++            f32::MIN,
++            42.0,
++        ];
++        let special = [
++            f32::INFINITY,
++            f32::NEG_INFINITY,
++            f32::NAN,
++            f32::from_bits(0xffc0_0001),
++            0.0,
++            -0.0,
++            f32::from_bits(0x7f80_0001),
++            -65505.0,
++        ];
++        let layers = [&finite[..], &special[..]];
++        let mut batch = DraftBatch::default();
++        for width in [1, 2, 4, 8] {
++            batch.clear();
++            let mut expected = Vec::new();
++            for row in 0..8 / width {
++                batch.push_layer_features(&layers, width, row, row as i32, 3);
++                expected.extend(target_feature_row(&layers, width, row).map(f32::to_bits));
++            }
++            assert_eq!(
++                batch
++                    .embeddings
++                    .iter()
++                    .copied()
++                    .map(f32::to_bits)
++                    .collect::<Vec<_>>(),
++                expected
++            );
++            assert_eq!(batch.row_positions.len(), 8 / width);
++            assert!(batch.seq_ids.iter().all(|&id| id == 3));
++            assert!(batch.outputs.iter().all(|&output| output == 0));
++        }
++    }
++
+     #[test]
+     fn feature_rows_concatenate_layers_in_extraction_order() {
+         let layer_a = [1.0, 2.0, 3.0, 4.0];
+diff --git a/crates/skippy-serving/src/frontend/generation/draft_runner.rs b/crates/skippy-serving/src/frontend/generation/draft_runner.rs
+index fc5c27b0..12bd346c 100644
+--- a/crates/skippy-serving/src/frontend/generation/draft_runner.rs
++++ b/crates/skippy-serving/src/frontend/generation/draft_runner.rs
+@@ -320,11 +320,18 @@ fn attach_planned_dflash_draft(
+         device: speculative.draft_device.clone(),
+     };
+     let mut runtime = lock_runtime(runtime);
+-    runtime
++    let info = runtime
+         .model
+         .attach_dflash_draft(path, &options, &target_config)
+-        .with_context(|| format!("attach DFlash draft model {}", path.display()))
+-        .map(Some)
++        .with_context(|| format!("attach DFlash draft model {}", path.display()))?;
++    if crate::frontend::iteration_scheduler::wide_prefill()
++        && options.device.as_deref() != Some("ANE")
++    {
++        runtime.local_draft_window =
++            skippy_model_artifact::gguf::scan_gguf_dflash_context_window(path)
++                .and_then(|window| usize::try_from(window).ok());
++    }
++    Ok(Some(info))
+ }
+ 
+ pub(in crate::frontend) fn draft_runtime_config(
+diff --git a/crates/skippy-serving/src/frontend/iteration_scheduler.rs b/crates/skippy-serving/src/frontend/iteration_scheduler.rs
+index c9902031..48b93f5f 100644
+--- a/crates/skippy-serving/src/frontend/iteration_scheduler.rs
++++ b/crates/skippy-serving/src/frontend/iteration_scheduler.rs
+@@ -76,7 +76,24 @@ use std::sync::{Arc, Condvar, Mutex};
+ use std::thread::{self, JoinHandle};
+ use std::time::{Duration, Instant};
+ 
+-const MAX_NATIVE_ITERATION_TOKENS: usize = 2048;
++const MAX_NATIVE_ITERATION_TOKENS: usize = 2_048;
++
++pub(crate) fn wide_prefill() -> bool {
++    std::env::var_os("INKLING2_WIDE_PREFILL").is_some_and(|v| v == "1")
++}
++
++pub(crate) fn native_iteration_ceiling() -> usize {
++    if wide_prefill() {
++        if std::env::var_os("GI_WIDE78").is_some_and(|v| v == "1") {
++            8_192
++        } else {
++            4_096
++        }
++    } else {
++        MAX_NATIVE_ITERATION_TOKENS
++    }
++}
++
+ const CANCELLATION_POLL_INTERVAL: Duration = Duration::from_millis(10);
+ const MIN_COMMAND_QUEUE_CAPACITY: usize = 8;
+ const MAX_SPECULATIVE_PASSES: usize = 4;
+@@ -3179,7 +3196,7 @@ fn build_scheduler_config(
+ ) -> SchedulerConfig {
+     let max_tokens_per_iteration = usize::try_from(n_batch.unwrap_or(2048))
+         .unwrap_or(MAX_NATIVE_ITERATION_TOKENS)
+-        .clamp(1, MAX_NATIVE_ITERATION_TOKENS);
++        .clamp(1, native_iteration_ceiling());
+     let max_tokens_per_iteration =
+         iteration_token_budget(exports_activation_frame, max_tokens_per_iteration, n_ubatch);
+     let prefill_chunk_tokens = usize::try_from(n_ubatch.unwrap_or(256))
+diff --git a/crates/skippy-serving/src/frontend/iteration_scheduler/direct_batch.rs b/crates/skippy-serving/src/frontend/iteration_scheduler/direct_batch.rs
+index 9ebb16ab..e16ab1d2 100644
+--- a/crates/skippy-serving/src/frontend/iteration_scheduler/direct_batch.rs
++++ b/crates/skippy-serving/src/frontend/iteration_scheduler/direct_batch.rs
+@@ -2,7 +2,6 @@
+ use super::DIRECT_ITERATION_COALESCE_WINDOW;
+ #[cfg(test)]
+ use super::DirectIteration;
+-use super::MAX_NATIVE_ITERATION_TOKENS;
+ #[cfg(test)]
+ use super::batch_policy::{BatchLimits, BatchPlatform, BatchTuning, default_policy, take_batch};
+ use skippy_inference_api::{InferenceError, InferenceResult};
+@@ -156,7 +155,7 @@ pub(super) fn validate_direct_iteration(
+             "scheduler iteration requires at least one token",
+         ));
+     }
+-    let token_limit = max_iteration_tokens.min(MAX_NATIVE_ITERATION_TOKENS);
++    let token_limit = max_iteration_tokens.min(super::native_iteration_ceiling());
+     if token_ids.len() > token_limit {
+         return Err(InferenceError::invalid_request(format!(
+             "scheduler iteration exceeds the {token_limit}-token configured iteration limit"
+diff --git a/crates/skippy-serving/src/frontend/iteration_scheduler/direct_execution.rs b/crates/skippy-serving/src/frontend/iteration_scheduler/direct_execution.rs
+index a013b5f9..c2a953f0 100644
+--- a/crates/skippy-serving/src/frontend/iteration_scheduler/direct_execution.rs
++++ b/crates/skippy-serving/src/frontend/iteration_scheduler/direct_execution.rs
+@@ -17,6 +17,55 @@ struct BatchTiming {
+     max_context_tokens: u64,
+ }
+ 
++fn with_draft_window<T>(
++    runtime: &mut RuntimeState,
++    runnable: &[Runnable],
++    execute: impl FnOnce(&mut RuntimeState) -> T,
++) -> T {
++    // For one local stream, a chunk entirely outside every future draft
++    // attention window need not be ingested by the draft. Restore normal
++    // ingestion on both success and error before processing the result.
++    let unattended = match (runnable, runtime.local_draft_window) {
++        ([(request, _)], Some(window)) if outside_draft_window(request, window) => {
++            Some(&request.session_id)
++        }
++        _ => None,
++    };
++    let skip_final =
++        unattended.is_some() && std::env::var_os("GI_TAIL45").is_some_and(|v| v == "1");
++    if let Some(session) = unattended {
++        runtime.local_draft_unattended(session, true, skip_final);
++    }
++    let partial = match (runnable, runtime.local_draft_window) {
++        ([(request, _)], Some(window))
++            if unattended.is_none()
++                && std::env::var_os("INKLING2_DRAFT_SUFFIX").is_some_and(|v| v == "1") =>
++        {
++            draft_suffix_offset(request, window).map(|offset| {
++                let session = &request.session_id;
++                runtime.local_draft_prefix(
++                    session,
++                    Some((
++                        request.step_meta.done_tokens,
++                        request.token_ids.len(),
++                        offset,
++                    )),
++                );
++                session
++            })
++        }
++        _ => None,
++    };
++    let result = execute(runtime);
++    if let Some(session) = partial {
++        runtime.local_draft_prefix(session, None);
++    }
++    if let Some(session) = unattended {
++        runtime.local_draft_unattended(session, false, skip_final);
++    }
++    result
++}
++
+ impl SchedulerWorker {
+     /// What one direct batch may hold.
+     pub(super) fn batch_limits(&self) -> BatchLimits {
+@@ -136,7 +185,9 @@ impl SchedulerWorker {
+             .map(|(request, _)| request.enqueued_at.elapsed().as_secs_f64() * 1_000.0)
+             .collect();
+         let step_started = Instant::now();
+-        let result = runtime.iteration_batch_scored(&requests, &selections);
++        let result = with_draft_window(&mut runtime, &runnable, |runtime| {
++            runtime.iteration_batch_scored(&requests, &selections)
++        });
+         let step_elapsed = step_started.elapsed();
+         let hold = hold_started.elapsed();
+         let eog_flags = match &result {
+@@ -362,6 +413,52 @@ pub(super) fn drop_inactive(queue: &mut VecDeque<DirectIteration>) {
+         .collect();
+ }
+ 
++fn outside_draft_window(request: &DirectIteration, window: usize) -> bool {
++    let count = request.token_ids.len();
++    let outside = |remaining: usize| remaining.saturating_sub(count) > window;
++    matches!(request.work, IterationWork::Prompt(_))
++        && window > 0
++        && !request.sample_last
++        && request.positions.is_empty()
++        && request.input.is_none()
++        && count >= 2_048
++        && request
++            .step_meta
++            .remaining_prompt_tokens
++            .is_some_and(outside)
++        && request
++            .step_meta
++            .next_checkpoint
++            .is_none_or(|until| outside(until.get()))
++}
++
++/// Remove complete draft microbatches only. A future checkpoint can be
++/// restored before the end of the prompt, so keep a full window plus its
++/// anchor before the earlier boundary. Target inference is unchanged.
++fn draft_suffix_offset(request: &DirectIteration, window: usize) -> Option<usize> {
++    let count = request.token_ids.len();
++    if !matches!(request.work, IterationWork::Prompt(_))
++        || window == 0
++        || request.sample_last
++        || !request.positions.is_empty()
++        || request.input.is_some()
++        || count < 2_048
++        || !count.is_multiple_of(512)
++    {
++        return None;
++    }
++    let left = request.step_meta.remaining_prompt_tokens?;
++    let until = request
++        .step_meta
++        .next_checkpoint
++        .map_or(left, |cp| cp.get().min(left));
++    if until < count {
++        return None;
++    }
++    let drop = until.saturating_sub(window).saturating_sub(1) / 512 * 512;
++    (drop > 0 && drop < count).then_some(drop)
++}
++
+ /// The longest session once the batch has run, which is what its deepest
+ /// attention addressed. Positions cannot say: a prefill chunk leaves them
+ /// empty and continues its session.
+diff --git a/crates/skippy-serving/src/frontend/iteration_scheduler/direct_execution/ordered_reply_tests.rs b/crates/skippy-serving/src/frontend/iteration_scheduler/direct_execution/ordered_reply_tests.rs
+index dce2bf16..9c0102c8 100644
+--- a/crates/skippy-serving/src/frontend/iteration_scheduler/direct_execution/ordered_reply_tests.rs
++++ b/crates/skippy-serving/src/frontend/iteration_scheduler/direct_execution/ordered_reply_tests.rs
+@@ -418,3 +418,56 @@ fn streaming_decode_completes_cleanly_when_caller_requests_stop() {
+         DirectDecodeEvent::Complete
+     ));
+ }
++
++#[test]
++fn draft_ingestion_requires_the_final_window_before_every_checkpoint() {
++    let mut request = direct_iteration("window", 2_048);
++    request.sample_last = false;
++    assert!(!outside_draft_window(&request, 2_048));
++    request.step_meta.remaining_prompt_tokens = Some(4_096);
++    assert!(!outside_draft_window(&request, 2_048));
++    request.step_meta.remaining_prompt_tokens = Some(4_097);
++    assert!(outside_draft_window(&request, 2_048));
++    request.step_meta.next_checkpoint = std::num::NonZeroUsize::new(4_096);
++    assert!(!outside_draft_window(&request, 2_048));
++    request.step_meta.next_checkpoint = std::num::NonZeroUsize::new(4_097);
++    assert!(outside_draft_window(&request, 2_048));
++    request.positions.push(0);
++    assert!(!outside_draft_window(&request, 2_048));
++    request.positions.clear();
++    request.sample_last = true;
++    assert!(!outside_draft_window(&request, 2_048));
++    request.sample_last = false;
++    request.work = IterationWork::Generation;
++    assert!(!outside_draft_window(&request, 2_048));
++}
++
++#[test]
++fn draft_suffix_preserves_window_and_checkpoint_anchor() {
++    let mut request = direct_iteration("window", 4_096);
++    request.sample_last = false;
++    assert_eq!(draft_suffix_offset(&request, 2_048), None);
++    request.step_meta.remaining_prompt_tokens = Some(5_113);
++    assert_eq!(draft_suffix_offset(&request, 2_048), Some(2_560));
++    request.step_meta.next_checkpoint = std::num::NonZeroUsize::new(4_096);
++    assert_eq!(draft_suffix_offset(&request, 2_048), Some(1_536));
++    request.step_meta.next_checkpoint = std::num::NonZeroUsize::new(4_097);
++    assert_eq!(draft_suffix_offset(&request, 2_048), Some(2_048));
++    request.step_meta.next_checkpoint = std::num::NonZeroUsize::new(4_095);
++    assert_eq!(draft_suffix_offset(&request, 2_048), None);
++    request.step_meta.next_checkpoint = None;
++    assert_eq!(draft_suffix_offset(&request, 0), None);
++    request.positions.push(0);
++    assert_eq!(draft_suffix_offset(&request, 2_048), None);
++    request.positions.clear();
++    request.sample_last = true;
++    assert_eq!(draft_suffix_offset(&request, 2_048), None);
++    request.sample_last = false;
++    request.step_meta.remaining_prompt_tokens = Some(6_145);
++    assert_eq!(draft_suffix_offset(&request, 2_048), None);
++    request.token_ids.truncate(2_560);
++    request.step_meta.remaining_prompt_tokens = Some(2_560);
++    assert_eq!(draft_suffix_offset(&request, 2_048), None);
++    request.step_meta.remaining_prompt_tokens = Some(2_561);
++    assert_eq!(draft_suffix_offset(&request, 2_048), Some(512));
++}
+diff --git a/crates/skippy-serving/src/frontend/local_generation/resident_prefill.rs b/crates/skippy-serving/src/frontend/local_generation/resident_prefill.rs
+index 21efb873..f1536391 100644
+--- a/crates/skippy-serving/src/frontend/local_generation/resident_prefill.rs
++++ b/crates/skippy-serving/src/frontend/local_generation/resident_prefill.rs
+@@ -1,9 +1,9 @@
+ use super::cache_deadline::PrefillDeadline;
+ use crate::frontend::generation::StageOpenAiBackend;
+-use crate::frontend::iteration_scheduler::DirectSession;
+ use crate::frontend::iteration_scheduler::iteration_work::{
+     CheckpointTarget, IterationWork, PromptStart, StepRequestMeta,
+ };
++use crate::frontend::iteration_scheduler::{DirectSession, native_iteration_ceiling, wide_prefill};
+ use skippy_inference_api::{CancellationToken, InferenceError, InferenceResult};
+ use skippy_protocol::{BatchConfig, PrefillChunk};
+ use skippy_runtime::SamplingConfig;
+@@ -33,8 +33,8 @@ impl PrefillChunking {
+     fn resolve(batch: &BatchConfig, n_ubatch: Option<u32>, step_tokens: usize) -> Self {
+         let microbatch = usize::try_from(n_ubatch.unwrap_or(256))
+             .unwrap_or(MAX_NATIVE_ITERATION_TOKENS)
+-            .clamp(1, MAX_NATIVE_ITERATION_TOKENS);
+-        let step = step_tokens.clamp(1, MAX_NATIVE_ITERATION_TOKENS);
++            .clamp(1, native_iteration_ceiling());
++        let step = step_tokens.clamp(1, native_iteration_ceiling());
+         let tokens = |count: usize| NonZeroUsize::new(count).unwrap_or(NonZeroUsize::MIN);
+         match batch.prefill_chunk.unwrap_or(PrefillChunk::Microbatch) {
+             PrefillChunk::Microbatch => Self::Fixed(tokens(microbatch.min(step))),
+@@ -189,6 +189,25 @@ impl StageOpenAiBackend {
+                 let generating = self.iteration_scheduler.generating_sessions();
+                 chunking.next(rest.len(), generating)
+             };
++            // Keep the same tail as a sequence of 512-token native steps.
++            let offer_len = if wide_prefill() && offer_len > 512 {
++                offer_len / 512 * 512
++            } else {
++                offer_len
++            };
++            // Avoid a small grid-aligned remainder. Move four complete
++            // microbatches to the final step, retaining the same checkpoint,
++            // partial suffix and final sample. A local 2,048-token draft can
++            // now skip ingestion of the preceding 6,144 tokens entirely.
++            let offer_len = if offer_len == 8_192
++                && (8_704..10_752).contains(&rest.len())
++                && wide_prefill()
++                && std::env::var_os("GI_BALANCE85").is_some_and(|v| v == "1")
++            {
++                6_144
++            } else {
++                offer_len
++            };
+             let (chunk, tail) = rest.split_at(offer_len);
+             let should_sample = sample_last && tail.is_empty();
+             let remaining_prompt_tokens = prompt
+diff --git a/crates/skippy-serving/src/kv_integration/config.rs b/crates/skippy-serving/src/kv_integration/config.rs
+index 5e040954..9dd4420d 100644
+--- a/crates/skippy-serving/src/kv_integration/config.rs
++++ b/crates/skippy-serving/src/kv_integration/config.rs
+@@ -1098,7 +1098,12 @@ fn shared_checkpoint_align(config: &StageConfig) -> NonZeroU64 {
+         CheckpointAlign::Microbatch => NonZeroU64::new(u64::from(
+             config
+                 .n_ubatch
+-                .unwrap_or(skippy_runtime::LLAMA_SERVER_DEFAULT_N_UBATCH),
++                .unwrap_or(skippy_runtime::LLAMA_SERVER_DEFAULT_N_UBATCH)
++                .min(if crate::frontend::iteration_scheduler::wide_prefill() {
++                    512
++                } else {
++                    u32::MAX
++                }),
+         ))
+         .unwrap_or(NonZeroU64::MIN),
+     }
+diff --git a/crates/skippy-serving/src/runtime_state.rs b/crates/skippy-serving/src/runtime_state.rs
+index 6d1b6a07..9a613ba7 100644
+--- a/crates/skippy-serving/src/runtime_state.rs
++++ b/crates/skippy-serving/src/runtime_state.rs
+@@ -84,6 +84,7 @@ pub struct RuntimeState {
+     /// "all execution lanes are busy" errors long before the runtime
+     /// has actually run out of capacity.
+     free_lane_indices: Vec<usize>,
++    pub(crate) local_draft_window: Option<usize>,
+     sessions: BTreeMap<String, RuntimeLaneSession>,
+     idle_sessions: Vec<RuntimeLaneSession>,
+     /// Upper bound on `idle_sessions.len()`, from `model_fit.cache_idle_slots`.
+@@ -367,6 +368,7 @@ impl RuntimeState {
+             context_capacity: ContextCapacity::modelless(ctx_size),
+             next_lane_index: 0,
+             free_lane_indices: Vec::new(),
++            local_draft_window: None,
+             sessions: BTreeMap::new(),
+             idle_sessions: Vec::new(),
+             max_idle_sessions: None,
+@@ -546,6 +548,7 @@ fn runtime_from_loaded_model(
+         context_capacity,
+         next_lane_index: 0,
+         free_lane_indices: Vec::new(),
++        local_draft_window: None,
+         sessions: BTreeMap::new(),
+         idle_sessions: Vec::new(),
+         max_idle_sessions: max_idle_sessions_from_stage_config(config),
+diff --git a/crates/skippy-serving/src/runtime_state/frame_operations.rs b/crates/skippy-serving/src/runtime_state/frame_operations.rs
+index 608c02ca..1a4d4f5c 100644
+--- a/crates/skippy-serving/src/runtime_state/frame_operations.rs
++++ b/crates/skippy-serving/src/runtime_state/frame_operations.rs
+@@ -674,6 +674,38 @@ impl RuntimeState {
+         }
+     }
+ 
++    pub(crate) fn local_draft_unattended(
++        &mut self,
++        session_id: &str,
++        unattended: bool,
++        skip_final: bool,
++    ) {
++        let session = if unattended {
++            self.session(session_id).ok()
++        } else {
++            self.sessions
++                .get_mut(session_id)
++                .map(|lane| &mut lane.session)
++        };
++        if let Some(session) = session {
++            session.dflash_local_mark_unattended(unattended, skip_final);
++        }
++    }
++
++    pub(crate) fn local_draft_prefix(
++        &mut self,
++        session_id: &str,
++        plan: Option<(usize, usize, usize)>,
++    ) {
++        if plan.is_none() {
++            if let Some(lane) = self.sessions.get_mut(session_id) {
++                lane.session.dflash_local_prefix(None);
++            }
++        } else if let Ok(session) = self.session(session_id) {
++            session.dflash_local_prefix(plan);
++        }
++    }
++
+     /// Marks the next message of a session as holding only prompt rows the
+     /// final stage's DFlash draft never attends, or clears the mark: no
+     /// feature rows go with its frame and the draft does not ingest them. A

@@ -1,0 +1,253 @@
+From 18fe4ea83814d9dfdc92f8b51906dc2adf4b0558 Mon Sep 17 00:00:00 2001
+From: Skippy CI <ci@skippy.local>
+Date: Wed, 30 Dec 2026 22:54:53 +1300
+Subject: [PATCH] fix(models): declare panel lifetimes and align INT8 scratch
+
+---
+ ggml/src/ggml-metal/ggml-metal-device.cpp |  6 +++++-
+ ggml/src/ggml-metal/ggml-metal-device.h   |  1 +
+ ggml/src/ggml-metal/ggml-metal-device.m   |  2 ++
+ ggml/src/ggml-metal/ggml-metal-ops.cpp    | 15 +++++++++------
+ ggml/src/ggml-metal/ggml-metal.cpp        |  2 +-
+ src/llama-graph.cpp                       | 14 ++++++++------
+ src/llama-graph.h                         |  7 ++++++-
+ src/models/inkling2-loop.cpp              | 22 ++++++++++++++--------
+ src/models/models.h                       |  2 +-
+ 9 files changed, 47 insertions(+), 24 deletions(-)
+
+diff --git a/ggml/src/ggml-metal/ggml-metal-device.cpp b/ggml/src/ggml-metal/ggml-metal-device.cpp
+index 0c8312369..313c71c2d 100644
+--- a/ggml/src/ggml-metal/ggml-metal-device.cpp
++++ b/ggml/src/ggml-metal/ggml-metal-device.cpp
+@@ -1046,13 +1046,17 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv_mma(ggml_
+     return res;
+ }
+ 
++bool ggml_metal_scaled_panel(const ggml_tensor * w, const ggml_tensor * t) {
++    return w->ne[2] == 128 && (t->ne[1] == 72*w->ne[0]/32 + 32);
++}
++
+ // Source five is an optional read-only mirror of the original matrix.
+ // Reject partial views and incompatible panels before choosing any reader.
+ bool ggml_metal_has_expert_panels(const ggml_tensor * op) {
+     const auto * w = op->src[0];
+     const auto * t = op->src[5];
+     return t && t->buffer && t->data && !t->view_src && t->op == GGML_OP_NONE &&
+-        t->type == GGML_TYPE_I8 && t->ne[0] == 576 && (t->ne[1] == 72*w->ne[0]/32 || t->ne[1] == 72*w->ne[0]/32 + 32) &&
++        t->type == GGML_TYPE_I8 && t->ne[0] == 576 && (t->ne[1] == 72*w->ne[0]/32 || ggml_metal_scaled_panel(w, t)) &&
+         t->ne[2] == w->ne[2] && t->ne[3] == 1 && ggml_is_contiguous(t) &&
+         w->type == GGML_TYPE_NVFP4 && (w->ne[0] == 2304 || w->ne[0] == 1152) &&
+         w->ne[1] == 2304 && w->ne[2] == 128 && w->ne[3] == 1 && !w->view_src &&
+diff --git a/ggml/src/ggml-metal/ggml-metal-device.h b/ggml/src/ggml-metal/ggml-metal-device.h
+index 3f2544ff6..d124de6fd 100644
+--- a/ggml/src/ggml-metal/ggml-metal-device.h
++++ b/ggml/src/ggml-metal/ggml-metal-device.h
+@@ -403,6 +403,7 @@ typedef struct ggml_metal_buffer * ggml_metal_buffer_t;
+ 
+ ggml_metal_buffer_t ggml_metal_buffer_init(ggml_metal_device_t dev, size_t size, bool shared);
+ struct ggml_metal_buffer_id ggml_metal_expert_matrix(ggml_metal_encoder_t enc, const struct ggml_tensor * mm, bool panels);
++bool ggml_metal_scaled_panel(const struct ggml_tensor * w, const struct ggml_tensor * t);
+ bool ggml_metal_has_expert_panels(const struct ggml_tensor * op);
+ bool ggml_metal_buffer_is_deferred(ggml_metal_buffer_t buf);
+ void ggml_metal_buffer_free_deferred(ggml_metal_buffer_t buf);
+diff --git a/ggml/src/ggml-metal/ggml-metal-device.m b/ggml/src/ggml-metal/ggml-metal-device.m
+index 082d76bad..b5e788e42 100644
+--- a/ggml/src/ggml-metal/ggml-metal-device.m
++++ b/ggml/src/ggml-metal/ggml-metal-device.m
+@@ -3548,6 +3548,8 @@ struct ggml_metal_buffer_id ggml_metal_expert_matrix(
+         return ggml_metal_buffer_get_id(buf, w);
+     }
+     if (!enc->fallback_weights) {
++        // The command buffer copies this block and retains its captured set
++        // until completion. The encoder only borrows it while encoding.
+         NSMutableSet * held = [NSMutableSet set];
+         [enc->owner addCompletedHandler:^(id<MTLCommandBuffer> cb) {
+             GGML_UNUSED(cb);
+diff --git a/ggml/src/ggml-metal/ggml-metal-ops.cpp b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+index 1672488eb..83176a830 100644
+--- a/ggml/src/ggml-metal/ggml-metal-ops.cpp
++++ b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+@@ -4175,15 +4175,18 @@ int ggml_metal_op_mul_mat_id(ggml_metal_op_t ctx, int idx) {
+         // A single tile list drives both products. Only select the 48-row grid
+         // when both attribute arrays and the down input fit in the unused half
+         // of the fused activation. The retained gate input guards against aliasing.
++        // The tile list before the IDs is only word aligned. Account for
++        // padding from the actual buffer offset in both admission and dispatch.
++        const size_t down_offset = GGML_PAD(bid_ids.offs + ggml_metal_op_mul_mat_id_extra_ids(op), 256);
+         const bool int8_grid =
+             register_tiles && packed && scale_in_store && ne21 >= 64 && ggml_metal_has_expert_panels(op) &&
+             (9 + 3*ggml_metal_op_mul_mat_id_max_tiles(op, 48))*sizeof(uint32_t) <= ggml_metal_op_mul_mat_id_extra_tpe(op) &&
+-            ggml_metal_has_expert_panels(down) && op->src[5]->ne[1] == 72 * 2304 / 32 + 32 &&
+-            down->src[5]->ne[1] == 72 * 1152 / 32 + 32 && down->src[6] == op->src[1] &&
++            ggml_metal_has_expert_panels(down) && down->src[6] == op->src[1] &&
++            ggml_metal_scaled_panel(op->src[0], op->src[5]) &&
++            ggml_metal_scaled_panel(down->src[0], down->src[5]) &&
+             !getenv("GGML_METAL_INKLING_V16_OFF") && !getenv("GGML_METAL_INKLING_MEDIUM_TILES_OFF") &&
+             !getenv("GGML_METAL_INKLING_PREFILL_GRID_OFF") &&
+-            GGML_PAD(ggml_metal_op_mul_mat_id_extra_ids(op), 256) + (1152 + sizeof(float)) * size_t(ne20 * ne21 + 64) +
+-                    ggml_metal_op_mul_mat_id_extra_tpe(op) <=
++            down_offset - bid_tpe.offs + (1152 + sizeof(float)) * size_t(ne20 * ne21 + 64) <=
+                 ggml_nbytes(dst) / 2;
+         const int64_t large_tiles =
+             std::min(ggml_metal_op_mul_mat_id_max_tiles(op, 64), int64_t(ne20) * ne21 / 33);
+@@ -4277,7 +4280,7 @@ int ggml_metal_op_mul_mat_id(ggml_metal_op_t ctx, int idx) {
+             const bool panels = medium && ggml_metal_has_expert_panels(op) && ggml_metal_has_expert_panels(down);
+             const bool int8_experts = int8_grid && medium;
+             auto down_input = bid_ids;
+-            down_input.offs += GGML_PAD(ggml_metal_op_mul_mat_id_extra_ids(op), 256);
++            down_input.offs = down_offset;
+             auto down_input_scales = down_input;
+             down_input_scales.offs += 1152 * (ne20 * ne21 + 64);
+             auto gate_input_scales = scratch;
+@@ -8127,7 +8130,7 @@ static int ggml_metal_encode_ctl_up(ggml_metal_op_t ctx, int idx, ggml_metal_buf
+ // Split the inner dimension only on explicit request. Combining eight
+ // partial sums in fixed order changes the rounding of the projection.
+ static bool ggml_metal_ctl_split_k(int64_t tokens) {
+-    const char * value = getenv("INKLING2_PREFILL_SPLIT_K");
++    const char * value = getenv("GGML_METAL_CTL_SPLIT_K");
+     return tokens >= 64 && tokens <= 512 && value && std::strcmp(value, "1") == 0;
+ }
+ 
+diff --git a/ggml/src/ggml-metal/ggml-metal.cpp b/ggml/src/ggml-metal/ggml-metal.cpp
+index 0c2c95f10..68c2899cb 100644
+--- a/ggml/src/ggml-metal/ggml-metal.cpp
++++ b/ggml/src/ggml-metal/ggml-metal.cpp
+@@ -1109,7 +1109,7 @@ static bool ggml_backend_metal_pack_expert_panels(ggml_backend_dev_t dev, const
+         }
+         if (w->type != GGML_TYPE_NVFP4 || (w->ne[0] != 2304 && w->ne[0] != 1152) || w->ne[1] != 2304 || w->ne[2] < 1 ||
+             w->ne[2] > 128 || w->ne[3] != 1 || t->ne[0] != 576 ||
+-            (t->ne[1] != 72 * w->ne[0] / 32 && !(w->ne[2] == 128 && t->ne[1] == 72 * w->ne[0] / 32 + 32)) ||
++            (t->ne[1] != 72 * w->ne[0] / 32 && !ggml_metal_scaled_panel(w, t)) ||
+             t->ne[2] != w->ne[2] || t->ne[3] != 1) {
+             return false;
+         }
+diff --git a/src/llama-graph.cpp b/src/llama-graph.cpp
+index 3c0f7c18d..c8700da0c 100644
+--- a/src/llama-graph.cpp
++++ b/src/llama-graph.cpp
+@@ -2467,7 +2467,7 @@ ggml_tensor * llm_graph_context::build_lora_mm(
+         cur_mm->ne[1] >= 32) {
+         auto it = expert_panels->find(w);
+         if (it != expert_panels->end())
+-            res->src[5] = it->second;
++            res->src[5] = it->second.tensor;
+     }
+     if (w->type == GGML_TYPE_NVFP4) {
+         ggml_prec_set_acc(res, GGML_PREC_BF16);
+@@ -2622,7 +2622,7 @@ ggml_tensor * llm_graph_context::build_lora_mm_id(
+     if (expert_panels && !slots && res->op == GGML_OP_MUL_MAT_ID && res->src[0] == w) {
+         auto it = expert_panels->find(w);
+         if (it != expert_panels->end()) {
+-            res->src[5] = it->second;
++            res->src[5] = it->second.tensor;
+         }
+     }
+ 
+@@ -3354,15 +3354,17 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
+     auto build_experts = [&](ggml_tensor * cur, ggml_tensor * ids, ggml_tensor * mm_ids, bool cached) {
+         ggml_tensor * up = nullptr;
+ 
+-        // The fused INT8 path gathers from this input before projecting down.
++        // A fused projection may need the original input until the down projection.
+         // Retain it across the fused region so graph allocation cannot reuse it.
+         ggml_tensor * kept_input = nullptr;
+         if (gate_up_exps) {
+             // merged gate_up path: one mul_mat_id, then split into gate and up views
+             ggml_tensor * gate_up = build_lora_mm_id(gate_up_exps, cur, ids, up_exps_s, mm_ids, cached); // [n_ff*2, n_expert_used, n_tokens]
+-            if (gate_up->op == GGML_OP_MUL_MAT_ID && gate_up->src[5] && gate_up->src[1]->ne[2] >= 64 &&
+-                gate_up->src[5]->ne[1] == 72 * gate_up->src[0]->ne[0] / 32 + 32) {
+-                kept_input = gate_up->src[1];
++            if (expert_panels && gate_up->op == GGML_OP_MUL_MAT_ID && gate_up->src[5] && gate_up->src[1]->ne[2] >= 64) {
++                const auto panel = expert_panels->find(gate_up->src[0]);
++                if (panel != expert_panels->end() && panel->second.retains_input) {
++                    kept_input = gate_up->src[1];
++                }
+             }
+             cb(gate_up, "ffn_moe_gate_up", il);
+ 
+diff --git a/src/llama-graph.h b/src/llama-graph.h
+index d8fd840df..f17308d2b 100644
+--- a/src/llama-graph.h
++++ b/src/llama-graph.h
+@@ -1313,8 +1313,13 @@ struct llm_graph_amax_src1 {
+     ggml_tensor * scale_s; // scale to undo on the matmul result, or nullptr
+ };
+ 
++struct llm_weight_panel {
++    ggml_tensor * tensor;
++    bool retains_input;
++};
++
+ struct llm_graph_context {
+-    const std::unordered_map<const ggml_tensor *, ggml_tensor *> * expert_panels = nullptr;
++    const std::unordered_map<const ggml_tensor *, llm_weight_panel> * expert_panels = nullptr;
+     const llama_model & model;
+ 
+     const llama_hparams & hparams;
+diff --git a/src/models/inkling2-loop.cpp b/src/models/inkling2-loop.cpp
+index 5c0e234ea..2dfdc383f 100644
+--- a/src/models/inkling2-loop.cpp
++++ b/src/models/inkling2-loop.cpp
+@@ -102,8 +102,16 @@ static size_t inkling2_panel_budget() {
+     return mib*1024*1024;
+ }
+ 
+-// Select the same complete pairs when reserving mappings and packing weights.
+-// Once allocated, skip any pair the target device cannot access.
++static auto inkling2_panel_packer(ggml_backend_dev_t dev) {
++    using pack_fn = bool (*)(ggml_backend_dev_t, const ggml_tensor **, ggml_tensor **, size_t);
++    if (!dev || getenv("INKLING2_CTRL_GF_DISABLE")) return pack_fn{};
++    auto pack = (pack_fn) ggml_backend_reg_get_proc_address(
++        ggml_backend_dev_backend_reg(dev), "ggml_backend_metal_pack_expert_panels");
++    return pack && pack(dev, nullptr, nullptr, 0) ? pack : nullptr;
++}
++
++// Reserve only complete pairs within the budget. Allocation and device
++// accessibility are checked again after loading, with lazy mapping on failure.
+ static std::vector<const ggml_tensor *> inkling2_panel_sources(
+         const llama_model_inkling2_loop & m, ggml_backend_dev_t dev) {
+     const size_t budget = m.panel_budget;
+@@ -137,7 +145,7 @@ static std::vector<const ggml_tensor *> inkling2_panel_sources(
+ 
+ void llama_model_inkling2_loop::post_arch_tensors(llama_model_loader & ml) {
+     panel_budget = inkling2_panel_budget();
+-    if (panel_budget && ml.use_mmap && !ml.no_alloc) {
++    if (panel_budget && ml.use_mmap && !ml.no_alloc && inkling2_panel_packer(dev_layer(0))) {
+         for (const auto * w : inkling2_panel_sources(*this, nullptr)) {
+             ml.deferred_mappings.insert(w);
+         }
+@@ -227,10 +235,8 @@ static void inkling2_prepare_panels(const llama_model_inkling2_loop & m, ggml_ba
+         return;
+     }
+ 
+-    using pack_fn = bool (*)(ggml_backend_dev_t, const ggml_tensor **, ggml_tensor **, size_t);
+-    auto pack = (pack_fn) ggml_backend_reg_get_proc_address(
+-        ggml_backend_dev_backend_reg(dev), "ggml_backend_metal_pack_expert_panels");
+-    if (!pack || !pack(dev, nullptr, nullptr, 0)) {
++    auto pack = inkling2_panel_packer(dev);
++    if (!pack) {
+         return;
+     }
+     const int64_t start = ggml_time_us();
+@@ -299,7 +305,7 @@ static void inkling2_prepare_panels(const llama_model_inkling2_loop & m, ggml_ba
+     m.panels_ctx = ctx;
+     m.panels_buf = buf;
+     for (size_t i = 0; i < src.size(); ++i) {
+-        m.panels.emplace(src[i], dst[i]);
++        m.panels.emplace(src[i], llm_weight_panel{dst[i], scaled && i < expert_count});
+     }
+     if (scaled) {
+         LLAMA_LOG_INFO(
+diff --git a/src/models/models.h b/src/models/models.h
+index 7f745755e..c7aa2ac38 100644
+--- a/src/models/models.h
++++ b/src/models/models.h
+@@ -2863,7 +2863,7 @@ struct llama_model_inkling2 : public llama_model_base {
+     mutable std::vector<ggml_tensor *> compact_rel;
+     mutable std::vector<ggml_tensor *> compact_router;
+     size_t panel_budget = 0;
+-    mutable std::unordered_map<const ggml_tensor *, ggml_tensor *> panels;
++    mutable std::unordered_map<const ggml_tensor *, llm_weight_panel> panels;
+     mutable ggml_context * panels_ctx = nullptr;
+     mutable ggml_backend_buffer_t panels_buf = nullptr;
+ 

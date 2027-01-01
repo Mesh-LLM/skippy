@@ -1,0 +1,169 @@
+From b568e44e43358ba58f2e52fe6c314a4cd11395ea Mon Sep 17 00:00:00 2001
+From: Skippy CI <ci@skippy.local>
+Date: Thu, 24 Dec 2026 17:33:40 +1300
+Subject: [PATCH] perf(metal): reuse Inkling convolution windows during prefill
+
+Keep the four input samples in registers while each lane advances
+through eight tokens. Only the first tile reads or replaces history.
+Use the same multiply-add order as the tiled static convolution and
+test incomplete tiles with and without residuals.
+---
+ ggml/src/ggml-metal/ggml-metal-ops.cpp | 11 ++++++---
+ ggml/src/ggml-metal/kernels/ssm.metal  | 34 +++++++++++++++++++-------
+ tests/test-skippy-prefill-metal.cpp    | 26 +++++++++++++-------
+ 3 files changed, 50 insertions(+), 21 deletions(-)
+
+diff --git a/ggml/src/ggml-metal/ggml-metal-ops.cpp b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+index e12af4e34..f1223fdb5 100644
+--- a/ggml/src/ggml-metal/ggml-metal-ops.cpp
++++ b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+@@ -2264,9 +2264,13 @@ int ggml_metal_op_ssm_conv_update(ggml_metal_op_t ctx, int idx) {
+         /*.nb_t2      =*/ taps ? taps->nb[2] : 0,
+     };
+ 
+-    if (taps && nc == 4 && n_slots == 1 && n_t >= 32 && ggml_get_op_params_i32(op, 0) == 0 &&
++    // Use register windows for the single-sequence prefill widths
++    // where the fused epilogue can read consecutive input rows.
++    const bool static_window = !taps && epi && n_t >= 32 && n_s == 1 && (nr == 1024 || nr == 2304) &&
++        ggml_metal_device_get_props(ctx->dev)->gpu_family == 10 && !getenv("GGML_METAL_INKLING_CONV_BLOCK_OFF");
++    if ((taps || static_window) && nc == 4 && n_slots == 1 && n_t >= 32 && ggml_get_op_params_i32(op, 0) == 0 &&
+             !getenv("GGML_METAL_PREFILL_OFF")) {
+-        const char * name = "kernel_ssm_conv_update_taps_4";
++        const char * name = taps ? "kernel_ssm_conv_update_taps_4" : "kernel_ssm_conv_update_static_4";
+         auto pipe = ggml_metal_library_get_pipeline(lib, name);
+         if (!pipe.pipeline) {
+             pipe = ggml_metal_library_compile_pipeline(lib, name, name, nullptr);
+@@ -2280,7 +2284,8 @@ int ggml_metal_op_ssm_conv_update(ggml_metal_op_t ctx, int idx) {
+             ggml_metal_encoder_set_buffer  (enc, bid_epi,                        4);
+             ggml_metal_encoder_set_buffer  (enc, bid_next,                       5);
+             ggml_metal_encoder_set_buffer  (enc, bid_res,                        6);
+-            ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(taps), 7);
++            // The static specialization ignores the taps argument.
++            ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(taps ? taps : x), 7);
+             ggml_metal_encoder_dispatch_threadgroups(enc, (nr + 127)/128, n_s, (n_t + 7)/8, 128, 1, 1);
+             return n_fuse;
+         }
+diff --git a/ggml/src/ggml-metal/kernels/ssm.metal b/ggml/src/ggml-metal/kernels/ssm.metal
+index d1c15a8ff..abf2f2106 100644
+--- a/ggml/src/ggml-metal/kernels/ssm.metal
++++ b/ggml/src/ggml-metal/kernels/ssm.metal
+@@ -160,7 +160,8 @@ kernel void kernel_ssm_conv_update_f32(
+ // A lane owns eight adjacent tokens of one channel. All tiles after the
+ // first read their three leading samples from x, so only tile zero touches
+ // the incoming history and can safely replace it in place.
+-kernel void kernel_ssm_conv_update_taps_4(
++template<bool Dynamic>
++kernel void kernel_ssm_conv_update_4(
+         constant ggml_metal_kargs_ssm_conv_update & args,
+         device const char * src0,
+         device const char * src1,
+@@ -185,18 +186,29 @@ kernel void kernel_ssm_conv_update_taps_4(
+     for (int j = 0; j < 3; ++j) {
+         win[j] = first == 0 ? s[j] : *(device const float *)(x + (first - 3 + j)*args.nb11);
+     }
+-    for (int t = first; t < end; ++t) {
++    FOR_UNROLL (int offset = 0; offset < 8; ++offset) {
++        const int t = first + offset;
++        if (t >= end) {
++            break;
++        }
+         win.w = *(device const float *)(x + t*args.nb11);
+-        device const float * tp = (device const float *)(taps + is*args.nb_t2 + t*args.nb_t1) + 4*(ir/args.n_per_head);
+-        float value = dot(win, w);
+-        // Match the unrolled graph: static dot, then separately rounded
+-        // products from newest to oldest, followed by the skip connection.
+-        {
++        float value;
++        if constexpr (Dynamic) {
++            device const float * tp = (device const float *)(taps + is*args.nb_t2 + t*args.nb_t1) + 4*(ir/args.n_per_head);
++            value = dot(win, w);
++            // Match the unrolled graph: static dot, then separately rounded
++            // products from newest to oldest, followed by the skip connection.
++            {
+ #pragma clang fp contract(off)
+ #pragma clang fp reassociate(off)
+-            for (int j = 3; j >= 0; --j) {
+-                value += win[j]*tp[j];
++                for (int j = 3; j >= 0; --j) {
++                    value += win[j]*tp[j];
++                }
+             }
++        } else {
++            // Match the order of the four multiply-adds in the tiled convolution.
++#pragma clang fp reassociate(off)
++            value = fma(win.w, w.w, fma(win.z, w.z, fma(win.y, w.y, win.x*w.x)));
+         }
+         const int64_t k = (int64_t(is)*args.n_t + t)*args.nr + ir;
+         if (args.epi) {
+@@ -216,6 +228,10 @@ kernel void kernel_ssm_conv_update_taps_4(
+     }
+ }
+ 
++typedef decltype(kernel_ssm_conv_update_4<true>) conv_update_4_t;
++template [[host_name("kernel_ssm_conv_update_taps_4")]]   kernel conv_update_4_t kernel_ssm_conv_update_4<true>;
++template [[host_name("kernel_ssm_conv_update_static_4")]] kernel conv_update_4_t kernel_ssm_conv_update_4<false>;
++
+ // Multi-token ssm_conv_update: stages the nc - 1 history columns into threadgroup SRAM before
+ // processing tokens in parallel across tpitg.y and writing the final nc - 1 columns back to `next`.
+ kernel void kernel_ssm_conv_update_f32_mt(
+diff --git a/tests/test-skippy-prefill-metal.cpp b/tests/test-skippy-prefill-metal.cpp
+index 1ba48b0cf..bebe8eb43 100644
+--- a/tests/test-skippy-prefill-metal.cpp
++++ b/tests/test-skippy-prefill-metal.cpp
+@@ -16,9 +16,9 @@ static void init(ggml_tensor * t, int seed, float divisor = 64.0f) {
+     ggml_backend_tensor_set(t, data.data(), 0, ggml_nbytes(t));
+ }
+ 
+-static bool check(ggml_backend_t backend, int tokens, bool residual, bool dynamic = false) {
+-    constexpr int seqs = 2, heads = 3;
+-    const int channels = dynamic ? 67*heads : 67;
++static bool check(ggml_backend_t backend, int tokens, bool residual, bool dynamic = false, int width = 67, int seqs = 2) {
++    constexpr int heads = 3;
++    const int channels = dynamic ? width*heads : width;
+     ggml_context_ptr ctx(ggml_init({ 64*ggml_tensor_overhead() + ggml_graph_overhead_custom(64, false), nullptr, true }));
+     if (!ctx) {
+         return false;
+@@ -55,19 +55,23 @@ static bool check(ggml_backend_t backend, int tokens, bool residual, bool dynami
+         // Dyadic inputs keep the reference's weight-plus-tap products exact.
+         init(taps, 47);
+     }
+-    init(x, 19);
+-    init(w, 23);
+-    init(r, 43);
++    // Single-sequence cases exercise the static window against the
++    // tiled reduction. Use non-dyadic inputs to distinguish FMA orders.
++    const bool window = seqs == 1 && !dynamic;
++    init(x, 19, window ? 91.9f : 64.0f);
++    init(w, 23, window ? 173.9f : 64.0f);
++    init(r, 43, window ? 41.4f : 64.0f);
+     init(a, 37);
+     init(b, 13);
+     std::vector<float> baseline;
+     for (bool off : { true, false }) {
++        const char * flag = window ? "GGML_METAL_INKLING_CONV_BLOCK_OFF" : "GGML_METAL_PREFILL_OFF";
+         if (off) {
+-            setenv("GGML_METAL_PREFILL_OFF", "1", 1);
++            setenv(flag, "1", 1);
+         } else {
+-            unsetenv("GGML_METAL_PREFILL_OFF");
++            unsetenv(flag);
+         }
+-        init(cache, 7);
++        init(cache, 7, window ? 87.1f : 64.0f);
+         if (ggml_backend_graph_compute(backend, graph) != GGML_STATUS_SUCCESS) {
+             return false;
+         }
+@@ -1129,6 +1133,10 @@ int main() {
+         }
+     }
+     if (!backend || !check_cache_store(backend.get(), false) || !check_cache_store(backend.get(), true) ||
++            !check(backend.get(), 32, false, false, 1024, 1) ||
++            !check(backend.get(), 33, true, false, 2304, 1) ||
++            !check(backend.get(), 127, false, false, 2304, 1) ||
++            !check(backend.get(), 257, true, false, 1024, 1) ||
+             !check_moe_conv(backend.get(), false) || !check_moe_conv(backend.get(), true) ||
+             !check_token_clips(backend.get(), false) || !check_token_clips(backend.get(), true) ||
+             !check_attention(backend.get()) || !check_attention(backend.get(), 512, 513) ||
+-- 
+2.54.0 (Apple Git-157)
+

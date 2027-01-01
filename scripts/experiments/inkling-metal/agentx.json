@@ -1,0 +1,66 @@
+{
+  "schema_version": "2.0",
+  "random_seed": 42,
+  "benchmark": {
+    "model": "inkling-2-mini",
+    "endpoint": {
+      "url": "http://127.0.0.1:19827/v1/chat/completions",
+      "type": "chat",
+      "streaming": true,
+      "timeout": 1800,
+      "use_server_token_count": true,
+      "session_header": "X-Session-ID",
+      "extra": {
+        "ignore_eos": true,
+        "temperature": 0
+      }
+    },
+    "tokenizer": {
+      "name": "thinkingmachines/Inkling-2-Mini",
+      "revision": "5703cc202c340ac1bfcaa761345d5fd4cfc1d21c"
+    },
+    "dataset": {
+      "type": "file",
+      "path": "./weka-one",
+      "format": "weka_trace",
+      "sampling": "sequential",
+      "entries": 1,
+      "max_context_length": 65536,
+      "ignore_trace_delays": true,
+      "use_think_time_only": false,
+      "cache_bust": {
+        "target": "first_turn_prefix",
+        "namespace": "inkling-c1-1493f-v1"
+      }
+    },
+    "phases": [
+      {
+        "name": "profiling",
+        "type": "concurrency",
+        "timing_mode": "agentic_replay",
+        "concurrency": 1,
+        "sessions": 1,
+        "trajectory_start_min_ratio": 0,
+        "trajectory_start_max_ratio": 0,
+        "burst_phase_starts": true
+      }
+    ],
+    "runtime": {
+      "record_processors": 1
+    },
+    "artifacts": {
+      "dir": "./agentx-results",
+      "summary": [
+        "json"
+      ],
+      "records": [
+        "jsonl"
+      ],
+      "trace": true,
+      "raw": true
+    },
+    "gpu_telemetry": {
+      "enabled": false
+    }
+  }
+}
