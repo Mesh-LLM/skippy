@@ -9,24 +9,36 @@
 mod cache_hierarchy_fuzz;
 #[path = "cache_residency/clock.rs"]
 mod clock;
+#[path = "cache_residency/concurrency_fuzz.rs"]
+mod concurrency_fuzz;
+#[path = "cache_residency/correctness_fuzz.rs"]
+mod correctness_fuzz;
 #[path = "cache_residency/counters.rs"]
 mod counters;
 #[path = "cache_residency/l2_tier.rs"]
 mod l2_tier;
+#[path = "cache_residency/l3_external_deletion_chaos.rs"]
+mod l3_external_deletion_chaos;
 #[path = "cache_residency/l3_tier.rs"]
 mod l3_tier;
 #[path = "cache_residency/metrics.rs"]
 mod metrics;
+#[path = "cache_residency/model_families_fuzz.rs"]
+mod model_families_fuzz;
 #[path = "cache_residency/mooncake_trace.rs"]
 mod mooncake_trace;
 #[path = "cache_residency/noisy_neighbor.rs"]
 mod noisy_neighbor;
+#[path = "cache_residency/perf_gaps_bench.rs"]
+mod perf_gaps_bench;
 #[path = "cache_residency/platform.rs"]
 mod platform;
 #[path = "cache_residency/residency_dispatch.rs"]
 mod residency_dispatch;
 #[path = "cache_residency/restore_v2.rs"]
 mod restore_v2;
+#[path = "cache_residency/security_fuzz.rs"]
+mod security_fuzz;
 #[path = "cache_residency/set_aliasing.rs"]
 mod set_aliasing;
 
@@ -34,11 +46,17 @@ use std::num::NonZeroUsize;
 
 use cache_hierarchy_fuzz::HierarchyFuzzScale;
 use clock::{MonotonicClock, SampleRing};
+use concurrency_fuzz::ConcurrencyFuzzScale;
+use correctness_fuzz::CorrectnessFuzzScale;
 use l2_tier::L2TierScale;
+use l3_external_deletion_chaos::ExternalDeletionChaosScale;
 use l3_tier::L3TierScale;
 use metrics::{DeltaSummary, ThresholdSpec};
+use model_families_fuzz::ModelFamilyFuzzScale;
+use perf_gaps_bench::PerfGapsScale;
 use platform::CacheTopology;
 use restore_v2::RestoreV2Scale;
+use security_fuzz::SecurityFuzzScale;
 
 #[test]
 fn ring_buffer_records_percentiles_and_enforces_thresholds() {
@@ -197,6 +215,75 @@ fn cache_hierarchy_fuzz_ci_smoke() {
     assert!(cache_hierarchy_fuzz::run_l2_tier_concurrent_fuzz(&scale).passed);
     assert!(cache_hierarchy_fuzz::run_l3_disk_auto_lifecycle_fuzz(&scale).passed);
     assert!(cache_hierarchy_fuzz::run_l1_l2_l3_hierarchy_fuzz(&scale).passed);
+}
+
+#[test]
+fn l3_external_deletion_chaos_ci_smoke() {
+    let report = l3_external_deletion_chaos::run_l3_external_deletion_chaos(
+        &ExternalDeletionChaosScale::ci_smoke(),
+    );
+    assert_eq!(report.arms.len(), 1);
+    assert!(report.passed);
+}
+
+#[test]
+fn security_fuzz_ci_smoke() {
+    let report = security_fuzz::run_security_fuzz(&SecurityFuzzScale::ci_smoke());
+    assert_eq!(report.arms.len(), 1);
+    assert!(report.passed);
+}
+
+#[test]
+fn correctness_fuzz_ci_smoke() {
+    let report = correctness_fuzz::run_correctness_fuzz(&CorrectnessFuzzScale::ci_smoke());
+    assert_eq!(report.arms.len(), 1);
+    assert!(report.passed);
+}
+
+#[test]
+fn concurrency_fuzz_ci_smoke() {
+    let report = concurrency_fuzz::run_concurrency_fuzz(&ConcurrencyFuzzScale::ci_smoke());
+    assert_eq!(report.arms.len(), 1);
+    assert!(report.passed);
+}
+
+#[test]
+fn model_families_fuzz_ci_smoke() {
+    let report = model_families_fuzz::run_model_families_fuzz(&ModelFamilyFuzzScale::ci_smoke());
+    assert_eq!(report.arms.len(), 1);
+    assert!(report.passed);
+}
+
+#[test]
+fn model_families_perf_ci_smoke() {
+    let report =
+        model_families_fuzz::run_model_families_perf_bench(&ModelFamilyFuzzScale::ci_smoke());
+    assert_eq!(report.arms.len(), 8);
+    assert!(report.passed);
+}
+
+#[test]
+fn inflight_fill_sibling_sweep_ci_smoke() {
+    let report = perf_gaps_bench::run_inflight_fill_sibling_sweep(&PerfGapsScale::ci_smoke());
+    assert_eq!(report.arms.len(), 6);
+    assert_eq!(report.deltas.len(), 4);
+    assert!(report.passed);
+}
+
+#[test]
+fn codec_throughput_and_crossover_ci_smoke() {
+    let report = perf_gaps_bench::run_codec_throughput_and_crossover(&PerfGapsScale::ci_smoke());
+    assert_eq!(report.arms.len(), 8);
+    assert_eq!(report.deltas.len(), 4);
+    assert!(report.passed);
+}
+
+#[test]
+fn l3_tight_budget_eviction_churn_ci_smoke() {
+    let report = perf_gaps_bench::run_l3_tight_budget_eviction_churn(&PerfGapsScale::ci_smoke());
+    assert_eq!(report.arms.len(), 2);
+    assert_eq!(report.deltas.len(), 1);
+    assert!(report.passed);
 }
 
 #[test]
@@ -386,5 +473,83 @@ fn bench_l1_l2_l3_hierarchy_fuzz() {
     let report =
         cache_hierarchy_fuzz::run_l1_l2_l3_hierarchy_fuzz(&HierarchyFuzzScale::full_hardware());
     assert_eq!(report.arms.len(), 1);
+    report.assert_thresholds();
+}
+
+#[test]
+#[ignore = "seeded L3 external deletion chaos/fuzz (Cases A-F); override via SKIPPY_BENCH_FUZZ_SEED / SKIPPY_BENCH_FUZZ_ITERS"]
+fn bench_l3_external_deletion_chaos_fuzz() {
+    let report = l3_external_deletion_chaos::run_l3_external_deletion_chaos(
+        &ExternalDeletionChaosScale::full_hardware(),
+    );
+    assert_eq!(report.arms.len(), 1);
+    report.assert_thresholds();
+}
+
+#[test]
+#[ignore = "seeded security fuzzer (traversal, OOM/overflow, symlink TOCTOU, collisions); override via SKIPPY_BENCH_FUZZ_SEED / SKIPPY_BENCH_FUZZ_ITERS"]
+fn bench_security_fuzz() {
+    let report = security_fuzz::run_security_fuzz(&SecurityFuzzScale::full_hardware());
+    assert_eq!(report.arms.len(), 1);
+    report.assert_thresholds();
+}
+
+#[test]
+#[ignore = "seeded correctness oracle fuzzer (StepPlan, codecs, L2/L3 coherence, disk_policy); override via SKIPPY_BENCH_FUZZ_SEED / SKIPPY_BENCH_FUZZ_ITERS"]
+fn bench_correctness_fuzz() {
+    let report = correctness_fuzz::run_correctness_fuzz(&CorrectnessFuzzScale::full_hardware());
+    assert_eq!(report.arms.len(), 1);
+    report.assert_thresholds();
+}
+
+#[test]
+#[ignore = "seeded multi-thread concurrency fuzzer (L3 invalidate/spill GC, CancellationToken, InflightFillTable); override via SKIPPY_BENCH_FUZZ_SEED / SKIPPY_BENCH_FUZZ_ITERS"]
+fn bench_concurrency_fuzz() {
+    let report = concurrency_fuzz::run_concurrency_fuzz(&ConcurrencyFuzzScale::full_hardware());
+    assert_eq!(report.arms.len(), 1);
+    report.assert_thresholds();
+}
+
+#[test]
+#[ignore = "seeded model-family behaviour & edge-case fuzzer; override via SKIPPY_BENCH_FUZZ_SEED / SKIPPY_BENCH_FUZZ_ITERS"]
+fn bench_model_families_fuzz() {
+    let report =
+        model_families_fuzz::run_model_families_fuzz(&ModelFamilyFuzzScale::full_hardware());
+    assert_eq!(report.arms.len(), 1);
+    report.assert_thresholds();
+}
+
+#[test]
+#[ignore = "full-scale model-family performance suite (8 families); run via `just cache-residency-bench`"]
+fn bench_model_families_perf() {
+    let report =
+        model_families_fuzz::run_model_families_perf_bench(&ModelFamilyFuzzScale::full_hardware());
+    assert_eq!(report.arms.len(), 8);
+    report.assert_thresholds();
+}
+
+#[test]
+#[ignore = "full hardware-scale 4/8/16-sibling coalescing & cancel sweep; run via `just cache-residency-bench`"]
+fn bench_inflight_fill_sibling_sweep() {
+    let report = perf_gaps_bench::run_inflight_fill_sibling_sweep(&PerfGapsScale::full_hardware());
+    assert_eq!(report.arms.len(), 6);
+    report.assert_thresholds();
+}
+
+#[test]
+#[ignore = "full hardware-scale TurboQuant vs CacheGen multi-MiB crossover benchmark; run via `just cache-residency-bench`"]
+fn bench_codec_throughput_and_crossover() {
+    let report =
+        perf_gaps_bench::run_codec_throughput_and_crossover(&PerfGapsScale::full_hardware());
+    assert_eq!(report.arms.len(), 8);
+    report.assert_thresholds();
+}
+
+#[test]
+#[ignore = "full hardware-scale L3 tight-budget eviction & GC churn benchmark; run via `just cache-residency-bench`"]
+fn bench_l3_tight_budget_eviction_churn() {
+    let report =
+        perf_gaps_bench::run_l3_tight_budget_eviction_churn(&PerfGapsScale::full_hardware());
+    assert_eq!(report.arms.len(), 2);
     report.assert_thresholds();
 }
