@@ -70,6 +70,10 @@ impl KvStageIntegration {
         kind: skippy_cache::ExactStatePayloadKind,
     ) -> bool {
         if !self.records_resident_prefixes() {
+            if self.stage_checkpoint_shape() == Some(skippy_runtime::CheckpointShape::Recurrent) {
+                return kind == skippy_cache::ExactStatePayloadKind::RecurrentOnly
+                    || kind == skippy_cache::ExactStatePayloadKind::FullState;
+            }
             return kind != skippy_cache::ExactStatePayloadKind::RecurrentOnly;
         }
         if !self.page_is_complete() {
@@ -93,13 +97,37 @@ impl KvStageIntegration {
             .and_then(skippy_runtime::CheckpointShape::of_resident)
     }
 
+    /// Checkpoint shape for both resident and non-resident `kv_recurrent`
+    /// stages so non-resident Hybrid/Dense stages still enforce component
+    /// completeness on export and restore.
+    fn stage_checkpoint_shape(&self) -> Option<skippy_runtime::CheckpointShape> {
+        let caps = self.loaded_memory_cache?;
+        if let Some(shape) = skippy_runtime::CheckpointShape::of_resident(caps) {
+            return Some(shape);
+        }
+        if !caps.kv_recurrent {
+            return None;
+        }
+        if self.dense_without_recurrent {
+            return Some(skippy_runtime::CheckpointShape::Attention);
+        }
+        match self.loaded_state_kind {
+            Some(ModelStateKind::Dense) => Some(skippy_runtime::CheckpointShape::Attention),
+            Some(ModelStateKind::Hybrid) => {
+                Some(skippy_runtime::CheckpointShape::AttentionAndRecurrent)
+            }
+            Some(ModelStateKind::Recurrent) => Some(skippy_runtime::CheckpointShape::Recurrent),
+            Some(ModelStateKind::Diffusion) | None => None,
+        }
+    }
+
     pub(super) fn native_components_are_complete(
         &self,
         kv_bytes: u64,
         recurrent_bytes: u64,
         has_descriptor: bool,
     ) -> bool {
-        self.resident_checkpoint_shape()
+        self.stage_checkpoint_shape()
             .is_none_or(|shape| shape.is_covered_by(kv_bytes, recurrent_bytes, has_descriptor))
     }
 

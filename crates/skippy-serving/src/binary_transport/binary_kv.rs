@@ -26,8 +26,8 @@ use super::stage_execution::{
     binary_message_base, binary_message_request_id, elapsed_ms, stage_mask,
 };
 pub(in crate::binary_transport) use restore_preparation::{
-    PreparedBinaryPrefill, PreparedPrefixControl, prepare_binary_prefill,
-    prepare_prefix_cache_control,
+    BINARY_STAGE_TIMEOUT, PreparedBinaryPrefill, PreparedPrefixControl, prepare_binary_prefill,
+    run_prefix_cache_control,
 };
 
 #[derive(Default)]
@@ -149,17 +149,27 @@ pub(in crate::binary_transport) fn maybe_prefix_cache_control(
     token_ids: &[i32],
 ) -> BinaryPrefixCacheControlResult {
     let mut result = BinaryPrefixCacheControlResult::default();
-    let Some(mut prepared) = prepared else {
+    let Some(PreparedPrefixControl { kv, exact }) = prepared else {
         return result;
     };
-    let kv = &prepared.kv;
+    let kv = &kv;
     if !kv.should_lookup() || token_ids.is_empty() {
         return result;
     }
+    let Ok(pos_start) = u64::try_from(message.pos_start) else {
+        result.stats.kv_lookup_misses += 1;
+        let mut attrs = binary_message_kv_attrs(config, kv, session_id, message, token_ids.len());
+        attrs.insert(
+            "skippy.kv.decision".to_string(),
+            json!("negative_token_start_rejected"),
+        );
+        telemetry.emit("stage.binary_kv_lookup_decision", attrs);
+        return result;
+    };
     let token_start = if message.kind == WireMessageKind::TryRestorePrefillDecode {
         0
     } else {
-        message.pos_start.max(0) as u64
+        pos_start
     };
     let base = binary_message_base(config, session_id, message);
     let identity = kv.prefill_identity(config, &base, token_start, token_ids);
@@ -223,13 +233,19 @@ pub(in crate::binary_transport) fn maybe_prefix_cache_control(
         WireMessageKind::RestorePrefill
         | WireMessageKind::TryRestorePrefill
         | WireMessageKind::TryRestorePrefillDecode => {
-            let restore = prepared
-                .exact
-                .as_mut()
+            let restore = exact
                 .context("missing prepared binary exact-state lookup")
                 .and_then(|exact| restore_binary_prefix(kv, runtime, session_id, exact, token_ids));
             match restore {
-                Ok(Some(restored)) if restored.token_count >= token_ids.len() => {
+                Ok((Some(restored), recovered_error))
+                    if restored.token_count >= token_ids.len() =>
+                {
+                    record_recovered_exact_error(
+                        &mut result.stats,
+                        &mut attrs,
+                        RecoveredExactErrorOutcome::RecoveredHit,
+                        recovered_error,
+                    );
                     result.hit = true;
                     result.stats.kv_lookup_hits += 1;
                     result.stats.kv_imported_tokens += restored.token_count as i64;
@@ -247,7 +263,16 @@ pub(in crate::binary_transport) fn maybe_prefix_cache_control(
                         json!(restored.token_count),
                     );
                 }
-                Ok(Some(restored)) => {
+                Ok((Some(restored), recovered_error)) => {
+                    // Drop the partially restored session so Hybrid/Recurrent stages do not
+                    // leave dirty state in the lane on a rejected short prefix restore.
+                    let _ = runtime.drop_session_timed(session_id);
+                    record_recovered_exact_error(
+                        &mut result.stats,
+                        &mut attrs,
+                        RecoveredExactErrorOutcome::UnrecoveredMiss,
+                        recovered_error,
+                    );
                     result.stats.kv_lookup_misses += 1;
                     let decision = match message.kind {
                         WireMessageKind::TryRestorePrefill => "try_restore_short",
@@ -260,7 +285,13 @@ pub(in crate::binary_transport) fn maybe_prefix_cache_control(
                         json!(restored.token_count),
                     );
                 }
-                Ok(None) => {
+                Ok((None, recovered_error)) => {
+                    record_recovered_exact_error(
+                        &mut result.stats,
+                        &mut attrs,
+                        RecoveredExactErrorOutcome::UnrecoveredMiss,
+                        recovered_error,
+                    );
                     result.stats.kv_lookup_misses += 1;
                     let decision = match message.kind {
                         WireMessageKind::TryRestorePrefill => "try_restore_miss",
@@ -294,32 +325,64 @@ pub(in crate::binary_transport) fn maybe_prefix_cache_control(
     result
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RecoveredExactErrorOutcome {
+    RecoveredHit,
+    UnrecoveredMiss,
+}
+
+fn record_recovered_exact_error(
+    stats: &mut StageReplyStats,
+    attrs: &mut BTreeMap<String, Value>,
+    outcome: RecoveredExactErrorOutcome,
+    recovered_error: Option<anyhow::Error>,
+) {
+    if let Some(error) = recovered_error {
+        attrs.insert(
+            "skippy.kv.recovered_error_class".to_string(),
+            json!(crate::kv_integration::telemetry_error_class(&error)),
+        );
+        match outcome {
+            RecoveredExactErrorOutcome::RecoveredHit => {
+                // Keep wire kv_lookup_errors at 0 on a clean recovered hit so
+                // upstream split/control chain checks do not tear down valid
+                // restored sessions across stages.
+                tracing::warn!(
+                    error = %error,
+                    "binary prefix restore recovered from exact-state import error via RAM fallback"
+                );
+            }
+            RecoveredExactErrorOutcome::UnrecoveredMiss => {
+                stats.kv_lookup_errors += 1;
+            }
+        }
+    }
+}
+
 fn restore_binary_prefix(
     kv: &KvStageIntegration,
     runtime: &mut crate::frontend::iteration_scheduler::GlobalRuntimeMutation<'_>,
     session_id: &str,
-    prepared: &mut crate::kv_integration::PreparedExactStateRestore,
+    mut prepared: crate::kv_integration::PreparedExactStateRestore,
     token_ids: &[i32],
-) -> Result<Option<BinaryRestoredPrefix>> {
-    match kv.restore_prepared_exact_state(runtime, session_id, prepared, None)? {
-        Some(restored) => Ok(Some(BinaryRestoredPrefix::exact(
-            restored.page_id,
-            restored.token_count,
-            restored.entries,
-        ))),
-        None => kv
-            .restore_resident_prefix(runtime, session_id, prepared.identities(), token_ids)
-            .map(|restored| {
-                restored.map(|restored| {
-                    BinaryRestoredPrefix::resident(
-                        restored.page_id,
-                        restored.token_count,
-                        restored.seq_id,
-                        restored.entries,
-                    )
-                })
-            }),
-    }
+) -> Result<(Option<BinaryRestoredPrefix>, Option<anyhow::Error>)> {
+    let outcome = kv
+        .restore_prepared_exact_or_fallback(runtime, session_id, &mut prepared, token_ids, None)
+        .map_err(crate::kv_integration::PreparedRestoreFallbackError::into_anyhow)?;
+    let hit = outcome.hit.map(|hit| match hit {
+        crate::kv_integration::PrefixRestoreHit::Exact(restored) => {
+            BinaryRestoredPrefix::exact(restored.page_id, restored.token_count, restored.entries)
+        }
+        crate::kv_integration::PrefixRestoreHit::Resident(restored) => {
+            BinaryRestoredPrefix::resident(
+                restored.page_id,
+                restored.token_count,
+                restored.seq_id,
+                restored.entries,
+            )
+        }
+    });
+    Ok((hit, outcome.recovered_exact_error))
 }
 pub(in crate::binary_transport) fn emit_binary_proactive_eviction(
     telemetry: &Telemetry,
@@ -342,10 +405,16 @@ pub(in crate::binary_transport) fn maybe_lookup_binary_prefill(
     token_ids: &[i32],
 ) -> BinaryKvLookupResult {
     let mut result = BinaryKvLookupResult::default();
-    let Some(mut prepared) = prepared else {
+    let Some(PreparedBinaryPrefill {
+        kv,
+        identities,
+        activation,
+        exact,
+    }) = prepared
+    else {
         return result;
     };
-    let kv = &prepared.kv;
+    let kv = &kv;
     if !message.kind.is_prefill()
         || message.kind.requires_predicted_reply()
         || !kv.should_lookup()
@@ -354,8 +423,16 @@ pub(in crate::binary_transport) fn maybe_lookup_binary_prefill(
     {
         return result;
     }
-    let token_start = message.pos_start.max(0) as u64;
-    let identities = &prepared.identities;
+    let Ok(token_start) = u64::try_from(message.pos_start) else {
+        result.stats.kv_lookup_misses += 1;
+        let mut attrs = binary_message_kv_attrs(config, kv, session_id, message, token_ids.len());
+        attrs.insert(
+            "skippy.kv.decision".to_string(),
+            json!("negative_token_start_rejected"),
+        );
+        telemetry.emit("stage.binary_kv_lookup_decision", attrs);
+        return result;
+    };
     let mut attrs = binary_message_kv_attrs(config, kv, session_id, message, token_ids.len());
     attrs.insert(
         "skippy.kv.lookup_candidates".to_string(),
@@ -376,114 +453,26 @@ pub(in crate::binary_transport) fn maybe_lookup_binary_prefill(
         return result;
     }
     if config.downstream.is_some() {
-        let Some(activation) = prepared.activation else {
-            result.stats.kv_lookup_misses += 1;
-            attrs.insert(
-                "skippy.kv.lookup_ms".to_string(),
-                json!(elapsed_ms(started)),
-            );
-            attrs.insert(
-                "skippy.kv.decision".to_string(),
-                json!("activation_resident_miss"),
-            );
-            telemetry.emit("stage.binary_kv_lookup_decision", attrs);
-            return result;
-        };
-        let prefix_restore =
-            restore_binary_prefix(kv, runtime, session_id, &mut prepared.exact, token_ids);
-        match prefix_restore {
-            Ok(Some(restored)) if restored.token_count >= token_ids.len() => {
-                result.restored_tokens = restored.token_count;
-                result.activation = Some(activation.frame);
-                result.stats.kv_lookup_hits += 1;
-                result.stats.kv_imported_tokens += restored.token_count as i64;
-                result.stats.kv_imported_pages += 1;
-                result.stats.kv_hit_stage_mask |= stage_mask(config.stage_index);
-                attrs.insert(
-                    "skippy.kv.lookup_ms".to_string(),
-                    json!(elapsed_ms(started)),
-                );
-                attrs.insert(
-                    "skippy.kv.decision".to_string(),
-                    json!("activation_resident_hit"),
-                );
-                restored.insert_hit_attrs(&mut attrs);
-                attrs.insert(
-                    "skippy.activation_cache.hit_page_id".to_string(),
-                    json!(activation.page_id),
-                );
-                attrs.insert(
-                    "skippy.kv.restored_tokens".to_string(),
-                    json!(restored.token_count),
-                );
-                attrs.insert(
-                    "skippy.activation_cache.payload_bytes".to_string(),
-                    json!(activation.payload_bytes),
-                );
-                attrs.insert(
-                    "skippy.activation_cache.entries".to_string(),
-                    json!(activation.entries),
-                );
-                telemetry.emit("stage.binary_kv_lookup_decision", attrs);
-                return result;
-            }
-            Ok(Some(restored)) => {
-                result.stats.kv_lookup_misses += 1;
-                attrs.insert(
-                    "skippy.kv.lookup_ms".to_string(),
-                    json!(elapsed_ms(started)),
-                );
-                attrs.insert(
-                    "skippy.kv.decision".to_string(),
-                    json!("activation_hit_prefix_short"),
-                );
-                attrs.insert(
-                    "skippy.kv.restored_tokens".to_string(),
-                    json!(restored.token_count),
-                );
-                telemetry.emit("stage.binary_kv_lookup_decision", attrs);
-                return result;
-            }
-            Ok(None) => {
-                result.stats.kv_lookup_misses += 1;
-                attrs.insert(
-                    "skippy.kv.lookup_ms".to_string(),
-                    json!(elapsed_ms(started)),
-                );
-                attrs.insert(
-                    "skippy.kv.decision".to_string(),
-                    json!("activation_hit_kv_miss"),
-                );
-                attrs.insert(
-                    "skippy.activation_cache.hit_page_id".to_string(),
-                    json!(activation.page_id),
-                );
-                telemetry.emit("stage.binary_kv_lookup_decision", attrs);
-                return result;
-            }
-            Err(error) => {
-                result.stats.kv_lookup_errors += 1;
-                attrs.insert(
-                    "skippy.kv.lookup_ms".to_string(),
-                    json!(elapsed_ms(started)),
-                );
-                attrs.insert(
-                    "skippy.kv.decision".to_string(),
-                    json!("activation_hit_kv_error"),
-                );
-                attrs.insert(
-                    "skippy.kv.error_class".to_string(),
-                    json!(crate::kv_integration::telemetry_error_class(&error)),
-                );
-                telemetry.emit("stage.binary_kv_lookup_decision", attrs);
-                return result;
-            }
-        }
+        return lookup_binary_prefill_with_downstream(
+            config, kv, runtime, telemetry, session_id, token_ids, activation, exact, started,
+            attrs, result,
+        );
     }
-    let prefix_restore =
-        restore_binary_prefix(kv, runtime, session_id, &mut prepared.exact, token_ids);
+    let prefix_restore = match exact {
+        Some(exact) => restore_binary_prefix(kv, runtime, session_id, exact, token_ids),
+        None if identities.is_empty() => Ok((None, None)),
+        None => Err(anyhow::anyhow!(
+            "missing prepared binary exact-state lookup"
+        )),
+    };
     match prefix_restore {
-        Ok(Some(restored)) => {
+        Ok((Some(restored), recovered_error)) => {
+            record_recovered_exact_error(
+                &mut result.stats,
+                &mut attrs,
+                RecoveredExactErrorOutcome::RecoveredHit,
+                recovered_error,
+            );
             result.restored_tokens = restored.token_count;
             result.stats.kv_lookup_hits += 1;
             result.stats.kv_imported_tokens += restored.token_count as i64;
@@ -506,7 +495,14 @@ pub(in crate::binary_transport) fn maybe_lookup_binary_prefill(
             telemetry.emit("stage.binary_kv_lookup_decision", attrs);
             return result;
         }
-        Ok(None) => {}
+        Ok((None, recovered_error)) => {
+            record_recovered_exact_error(
+                &mut result.stats,
+                &mut attrs,
+                RecoveredExactErrorOutcome::UnrecoveredMiss,
+                recovered_error,
+            );
+        }
         Err(error) => {
             result.stats.kv_lookup_errors += 1;
             attrs.insert(
@@ -528,6 +524,141 @@ pub(in crate::binary_transport) fn maybe_lookup_binary_prefill(
         json!(elapsed_ms(started)),
     );
     attrs.insert("skippy.kv.decision".to_string(), json!("resident_miss"));
+    telemetry.emit("stage.binary_kv_lookup_decision", attrs);
+    result
+}
+
+#[allow(clippy::too_many_arguments)]
+fn lookup_binary_prefill_with_downstream(
+    config: &StageConfig,
+    kv: &KvStageIntegration,
+    runtime: &mut crate::frontend::iteration_scheduler::GlobalRuntimeMutation<'_>,
+    telemetry: &Telemetry,
+    session_id: &str,
+    token_ids: &[i32],
+    activation: Option<crate::kv_integration::ResidentActivationRestore>,
+    exact: Option<crate::kv_integration::PreparedExactStateRestore>,
+    started: Instant,
+    mut attrs: BTreeMap<String, Value>,
+    mut result: BinaryKvLookupResult,
+) -> BinaryKvLookupResult {
+    let Some(activation) = activation else {
+        result.stats.kv_lookup_misses += 1;
+        attrs.insert(
+            "skippy.kv.lookup_ms".to_string(),
+            json!(elapsed_ms(started)),
+        );
+        attrs.insert(
+            "skippy.kv.decision".to_string(),
+            json!("activation_resident_miss"),
+        );
+        telemetry.emit("stage.binary_kv_lookup_decision", attrs);
+        return result;
+    };
+    let prefix_restore = exact
+        .context("missing prepared binary exact-state lookup")
+        .and_then(|exact| restore_binary_prefix(kv, runtime, session_id, exact, token_ids));
+    match prefix_restore {
+        Ok((Some(restored), recovered_error)) if restored.token_count >= token_ids.len() => {
+            record_recovered_exact_error(
+                &mut result.stats,
+                &mut attrs,
+                RecoveredExactErrorOutcome::RecoveredHit,
+                recovered_error,
+            );
+            result.restored_tokens = restored.token_count;
+            result.activation = Some(activation.frame);
+            result.stats.kv_lookup_hits += 1;
+            result.stats.kv_imported_tokens += restored.token_count as i64;
+            result.stats.kv_imported_pages += 1;
+            result.stats.kv_hit_stage_mask |= stage_mask(config.stage_index);
+            attrs.insert(
+                "skippy.kv.lookup_ms".to_string(),
+                json!(elapsed_ms(started)),
+            );
+            attrs.insert(
+                "skippy.kv.decision".to_string(),
+                json!("activation_resident_hit"),
+            );
+            restored.insert_hit_attrs(&mut attrs);
+            attrs.insert(
+                "skippy.activation_cache.hit_page_id".to_string(),
+                json!(activation.page_id),
+            );
+            attrs.insert(
+                "skippy.kv.restored_tokens".to_string(),
+                json!(restored.token_count),
+            );
+            attrs.insert(
+                "skippy.activation_cache.payload_bytes".to_string(),
+                json!(activation.payload_bytes),
+            );
+            attrs.insert(
+                "skippy.activation_cache.entries".to_string(),
+                json!(activation.entries),
+            );
+        }
+        Ok((Some(restored), recovered_error)) => {
+            // Drop the partially restored session before falling back to pos-0
+            // PrefillEmbd so Hybrid/Recurrent state is not corrupted.
+            let _ = runtime.drop_session_timed(session_id);
+            record_recovered_exact_error(
+                &mut result.stats,
+                &mut attrs,
+                RecoveredExactErrorOutcome::UnrecoveredMiss,
+                recovered_error,
+            );
+            result.stats.kv_lookup_misses += 1;
+            attrs.insert(
+                "skippy.kv.lookup_ms".to_string(),
+                json!(elapsed_ms(started)),
+            );
+            attrs.insert(
+                "skippy.kv.decision".to_string(),
+                json!("activation_hit_prefix_short"),
+            );
+            attrs.insert(
+                "skippy.kv.restored_tokens".to_string(),
+                json!(restored.token_count),
+            );
+        }
+        Ok((None, recovered_error)) => {
+            record_recovered_exact_error(
+                &mut result.stats,
+                &mut attrs,
+                RecoveredExactErrorOutcome::UnrecoveredMiss,
+                recovered_error,
+            );
+            result.stats.kv_lookup_misses += 1;
+            attrs.insert(
+                "skippy.kv.lookup_ms".to_string(),
+                json!(elapsed_ms(started)),
+            );
+            attrs.insert(
+                "skippy.kv.decision".to_string(),
+                json!("activation_hit_kv_miss"),
+            );
+            attrs.insert(
+                "skippy.activation_cache.hit_page_id".to_string(),
+                json!(activation.page_id),
+            );
+        }
+        Err(error) => {
+            result.stats.kv_lookup_errors += 1;
+            attrs.insert(
+                "skippy.kv.lookup_ms".to_string(),
+                json!(elapsed_ms(started)),
+            );
+            attrs.insert(
+                "skippy.kv.decision".to_string(),
+                json!("activation_hit_kv_error"),
+            );
+            attrs.insert(
+                "skippy.kv.error_class".to_string(),
+                json!(crate::kv_integration::telemetry_error_class(&error)),
+            );
+        }
+    }
     telemetry.emit("stage.binary_kv_lookup_decision", attrs);
     result
 }
@@ -564,7 +695,15 @@ pub(in crate::binary_transport) fn maybe_record_binary_prefill(
     {
         return result;
     }
-    let token_start = message.pos_start.max(0) as u64;
+    let Ok(token_start) = u64::try_from(message.pos_start) else {
+        let mut attrs = binary_message_kv_attrs(config, kv, session_id, message, token_ids.len());
+        attrs.insert(
+            "skippy.kv.decision".to_string(),
+            json!("negative_token_start_rejected"),
+        );
+        telemetry.emit("stage.binary_kv_record_decision", attrs);
+        return result;
+    };
     let base = binary_message_base(config, session_id, message);
     let identities = kv.record_identities(config, &base, token_start, token_ids);
     let mut attrs = binary_message_kv_attrs(config, kv, session_id, message, token_ids.len());
@@ -1089,8 +1228,19 @@ mod tests {
         let tokens = (0..512).collect::<Vec<_>>();
         message.token_count = 512;
         let lookup = |runtime: &mut crate::runtime_state::RuntimeState| {
-            let prepared =
-                super::prepare_binary_prefill(&config, Some(&kv), "session", &message, &tokens, 0);
+            let cancellation = skippy_inference_api::CancellationToken::new();
+            let prepared = super::prepare_binary_prefill(
+                &config,
+                Some(&kv),
+                "session",
+                &message,
+                &tokens,
+                0,
+                runtime.restores_prefixes_alone(),
+                std::time::Instant::now() + super::BINARY_STAGE_TIMEOUT,
+                &cancellation,
+            )
+            .expect("prepare binary prefill");
             let mut global =
                 crate::frontend::iteration_scheduler::GlobalRuntimeMutation::for_test(runtime);
             super::maybe_lookup_binary_prefill(
@@ -1124,6 +1274,89 @@ mod tests {
             (0, 0, 0),
             "a stage that issues receipts computes what stage 0 computes"
         );
+    }
+
+    #[test]
+    fn cancelled_binary_restore_preparation_propagates_error_explicitly() {
+        let mut config = prefix_cache_test_config();
+        config.downstream = None;
+        let kv = std::sync::Arc::new(
+            KvStageIntegration::from_test_state(&config, skippy_runtime::ModelStateKind::Dense)
+                .unwrap()
+                .expect("resident prefix cache enabled"),
+        );
+        let mut message = prefill_message();
+        let tokens = (0..512).collect::<Vec<_>>();
+        message.token_count = 512;
+        let cancelled = skippy_inference_api::CancellationToken::new();
+        cancelled.cancel();
+
+        let prefill_err = super::prepare_binary_prefill(
+            &config,
+            Some(&kv),
+            "session",
+            &message,
+            &tokens,
+            0,
+            true,
+            std::time::Instant::now() + super::BINARY_STAGE_TIMEOUT,
+            &cancelled,
+        )
+        .err()
+        .expect("cancelled binary prefill preparation must propagate error");
+        assert!(
+            prefill_err.to_string().to_lowercase().contains("cancel"),
+            "unexpected error: {prefill_err:#}"
+        );
+
+        let mut control_message = message.clone();
+        control_message.kind = WireMessageKind::TryRestorePrefill;
+        let control_err = super::restore_preparation::prepare_prefix_cache_control(
+            &config,
+            Some(&kv),
+            "session",
+            &control_message,
+            &tokens,
+            std::time::Instant::now() + super::BINARY_STAGE_TIMEOUT,
+            &cancelled,
+        )
+        .err()
+        .expect("cancelled binary prefix control preparation must propagate error");
+        assert!(
+            control_err.to_string().to_lowercase().contains("cancel"),
+            "unexpected error: {control_err:#}"
+        );
+    }
+
+    #[test]
+    fn recovered_exact_error_preserves_clean_wire_stats_on_hit_and_counts_on_miss() {
+        let mut hit_stats = super::StageReplyStats {
+            kv_lookup_hits: 1,
+            ..super::StageReplyStats::default()
+        };
+        let mut hit_attrs = std::collections::BTreeMap::new();
+        super::record_recovered_exact_error(
+            &mut hit_stats,
+            &mut hit_attrs,
+            super::RecoveredExactErrorOutcome::RecoveredHit,
+            Some(anyhow::anyhow!("exact import rolled back")),
+        );
+        assert_eq!(hit_stats.kv_lookup_errors, 0);
+        assert!(hit_attrs.contains_key("skippy.kv.recovered_error_class"));
+
+        let mut miss_stats = super::StageReplyStats {
+            kv_lookup_misses: 1,
+            ..super::StageReplyStats::default()
+        };
+        let mut miss_attrs = std::collections::BTreeMap::new();
+        super::record_recovered_exact_error(
+            &mut miss_stats,
+            &mut miss_attrs,
+            super::RecoveredExactErrorOutcome::UnrecoveredMiss,
+            Some(anyhow::anyhow!("exact import rolled back")),
+        );
+        assert_eq!(miss_stats.kv_lookup_errors, 1);
+        assert!(miss_attrs.contains_key("skippy.kv.recovered_error_class"));
     }
 }
 

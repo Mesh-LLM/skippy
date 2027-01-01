@@ -138,7 +138,12 @@ fn a_rejected_rewarm_preserves_the_capture_for_the_same_page() {
         acquire(&kv, CaptureAdmission::BestEffort).expect("admitted"),
     );
     rewarm.namespace = capture.namespace.clone();
-    rewarm.l3_fill_claim = Some("fill".into());
+    let skippy_cache::FillAcquireOutcome::Claimed(fill_leader) =
+        kv.inflight_fills.acquire_or_subscribe("fill")
+    else {
+        panic!("expected fill claim leadership");
+    };
+    rewarm.l3_fill_claim = Some(fill_leader);
     kv.exact_state_record_worker_healthy
         .store(false, Ordering::Release);
     assert_eq!(

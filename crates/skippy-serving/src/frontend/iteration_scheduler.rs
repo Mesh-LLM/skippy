@@ -1,5 +1,5 @@
 mod batch_policy;
-pub(super) mod cache_runtime;
+pub(crate) mod cache_runtime;
 mod cache_wave;
 mod command_queue;
 mod command_waits;
@@ -72,7 +72,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
 use std::sync::mpsc as std_mpsc;
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -302,6 +302,7 @@ struct IterationSchedulerShared {
     off_primary_batcher: Arc<OffPrimaryWaveBatcher>,
     owner_count: AtomicUsize,
     worker: Mutex<Option<JoinHandle<()>>>,
+    worker_thread_id: Arc<OnceLock<thread::ThreadId>>,
     local_execution: crate::local_execution::LocalExecutionClock,
     /// Set by the backend once its KV integration exists; the worker takes it
     /// at its first stop, so the flush runs once per worker.
@@ -556,6 +557,7 @@ fn ensure_direct_iteration_active(
 struct RuntimeOperationMetrics {
     compute: Duration,
     session_counts: Option<(usize, usize)>,
+    restores_prefixes_alone: Option<bool>,
 }
 
 impl RuntimeOperationMetrics {
@@ -564,6 +566,7 @@ impl RuntimeOperationMetrics {
         Self {
             compute,
             session_counts: None,
+            restores_prefixes_alone: None,
         }
     }
 }
@@ -618,6 +621,14 @@ impl CacheRuntimeContext {
             cancellation: cancellation.cloned(),
             state: Arc::new(AtomicU8::new(CACHE_OPERATION_ACTIVE)),
         }
+    }
+
+    pub(crate) fn deadline(&self) -> Instant {
+        self.deadline
+    }
+
+    pub(crate) fn cancellation(&self) -> Option<&skippy_inference_api::CancellationToken> {
+        self.cancellation.as_ref()
     }
 
     pub(crate) fn ensure_active(&self) -> InferenceResult<()> {
@@ -685,7 +696,7 @@ where
             // The compute meter covers lock-held work only: from guard
             // acquisition to the end of the runtime operation, so
             // scheduler-thread lock contention does not count as model time.
-            let (outcome, metered, session_counts) = {
+            let (outcome, metered, session_counts, restores_prefixes_alone) = {
                 let mut runtime = lock_runtime(runtime);
                 let runtime_lock_wait_ms = lock_started.elapsed().as_secs_f64() * 1_000.0;
                 let hold_started = Instant::now();
@@ -702,16 +713,124 @@ where
                     runtime.active_session_count(),
                     runtime.nonempty_active_session_count(),
                 );
-                (result, hold_started.elapsed(), Some(counts))
+                let restores_alone = runtime.restores_prefixes_alone();
+                (
+                    result,
+                    hold_started.elapsed(),
+                    Some(counts),
+                    Some(restores_alone),
+                )
             };
             let _ = reply.send(outcome);
             RuntimeOperationMetrics {
                 compute: metered,
                 session_counts,
+                restores_prefixes_alone,
             }
         }),
     };
     (operation, result)
+}
+
+struct CacheReplyState<T> {
+    value: Option<InferenceResult<T>>,
+    senders: usize,
+}
+
+struct CacheReplyInner<T> {
+    state: Mutex<CacheReplyState<T>>,
+    cv: Condvar,
+}
+
+pub(crate) struct CacheReplySender<T> {
+    inner: Arc<CacheReplyInner<T>>,
+}
+
+impl<T> Clone for CacheReplySender<T> {
+    fn clone(&self) -> Self {
+        let mut state = self
+            .inner
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.senders = state.senders.saturating_add(1);
+        drop(state);
+        Self {
+            inner: Arc::clone(&self.inner),
+        }
+    }
+}
+
+impl<T> CacheReplySender<T> {
+    pub(crate) fn send(self, value: InferenceResult<T>) {
+        let mut state = self
+            .inner
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if state.value.is_none() {
+            state.value = Some(value);
+            self.inner.cv.notify_all();
+        }
+    }
+}
+
+impl<T> Drop for CacheReplySender<T> {
+    fn drop(&mut self) {
+        let mut state = self
+            .inner
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.senders = state.senders.saturating_sub(1);
+        if state.senders == 0 && state.value.is_none() {
+            self.inner.cv.notify_all();
+        }
+    }
+}
+
+pub(crate) struct CacheReplyReceiver<T> {
+    inner: Arc<CacheReplyInner<T>>,
+}
+
+impl<T> CacheReplyReceiver<T> {
+    #[cfg(test)]
+    pub(super) fn recv(self) -> Result<InferenceResult<T>, ()> {
+        let mut state = self
+            .inner
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        loop {
+            if let Some(value) = state.value.take() {
+                return Ok(value);
+            }
+            if state.senders == 0 {
+                return Err(());
+            }
+            state = self
+                .inner
+                .cv
+                .wait(state)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+    }
+}
+
+pub(crate) fn cache_reply_channel<T>() -> (CacheReplySender<T>, CacheReplyReceiver<T>) {
+    let inner = Arc::new(CacheReplyInner {
+        state: Mutex::new(CacheReplyState {
+            value: None,
+            senders: 1,
+        }),
+        cv: Condvar::new(),
+    });
+    (
+        CacheReplySender {
+            inner: Arc::clone(&inner),
+        },
+        CacheReplyReceiver { inner },
+    )
 }
 
 fn cache_runtime_operation<T>(
@@ -724,13 +843,13 @@ fn cache_runtime_operation<T>(
     + 'static,
 ) -> (
     RuntimeOperation,
-    std_mpsc::Receiver<InferenceResult<SchedulerRuntimeOutcome<T>>>,
+    CacheReplyReceiver<SchedulerRuntimeOutcome<T>>,
     CacheRuntimeContext,
 )
 where
     T: Send + 'static,
 {
-    let (reply, result) = std_mpsc::sync_channel(1);
+    let (reply, result) = cache_reply_channel();
     let fail_reply = reply.clone();
     let enqueued_at = Instant::now();
     let control = CacheRuntimeContext::new(operation_id, deadline, cancellation);
@@ -741,7 +860,7 @@ where
         label,
         control: Some(control.clone()),
         fail: Some(Box::new(move |error| {
-            let _ = fail_reply.send(Err(error));
+            fail_reply.send(Err(error));
         })),
         run: Box::new(move |runtime: &Arc<Mutex<RuntimeState>>| {
             let _origin = origin.as_ref().map(trace_context::Frame::enter);
@@ -750,6 +869,7 @@ where
             // Compute meter: lock-held work only, as in `runtime_operation`.
             let mut metered = Duration::ZERO;
             let mut session_counts = None;
+            let mut restores_prefixes_alone = None;
             let outcome = worker_control
                 .ensure_active()
                 .map(|()| lock_runtime(runtime));
@@ -759,6 +879,7 @@ where
                         runtime.active_session_count(),
                         runtime.nonempty_active_session_count(),
                     ));
+                    restores_prefixes_alone = Some(runtime.restores_prefixes_alone());
                     return Err(error);
                 }
                 let runtime_lock_wait_ms = lock_started.elapsed().as_secs_f64() * 1_000.0;
@@ -778,12 +899,14 @@ where
                     runtime.active_session_count(),
                     runtime.nonempty_active_session_count(),
                 ));
+                restores_prefixes_alone = Some(runtime.restores_prefixes_alone());
                 result
             });
-            let _ = reply.send(outcome);
+            reply.send(outcome);
             RuntimeOperationMetrics {
                 compute: metered,
                 session_counts,
+                restores_prefixes_alone,
             }
         }),
     };
@@ -808,6 +931,7 @@ enum SchedulerCommand {
     Draft(DraftOperation),
     Verify(VerificationOperation),
     OffPrimaryPeerExited,
+    Wake,
     ExecuteLaneRuntime(String, RuntimeOperation),
     Submit(ScheduledRequest),
     ExecuteIteration(Box<DirectIteration>),
@@ -818,6 +942,7 @@ enum SchedulerCommand {
         u64,
         CacheSchedulingPolicy,
         CacheAffinityRefresh,
+        Option<cache_runtime::PendingPreparedRestore>,
     ),
     Cancel(String),
     Shutdown,
@@ -838,7 +963,7 @@ impl SchedulerCommand {
                 CommandBarrierScope::SessionExclusive(iteration.session_id.as_str())
             }
             Self::Verify(op) => CommandBarrierScope::SessionExclusive(op.session_id()),
-            Self::Draft(_) | Self::OffPrimaryPeerExited | Self::Submit(_) => {
+            Self::Draft(_) | Self::OffPrimaryPeerExited | Self::Wake | Self::Submit(_) => {
                 CommandBarrierScope::ReadOnly
             }
         }
@@ -929,6 +1054,7 @@ mod deferred_commands {
                 }
                 SchedulerCommand::Cancel(_)
                 | SchedulerCommand::OffPrimaryPeerExited
+                | SchedulerCommand::Wake
                 | SchedulerCommand::Shutdown => {}
             }
         }
@@ -1265,6 +1391,10 @@ impl IterationScheduler {
         self.shared.adaptive_block_mode
     }
 
+    pub(crate) fn restores_prefixes_alone(&self) -> bool {
+        self.shared.direct_sessions.restores_prefixes_alone()
+    }
+
     pub(crate) fn new(
         runtime: Arc<Mutex<RuntimeState>>,
         config: &StageConfig,
@@ -1273,12 +1403,20 @@ impl IterationScheduler {
         planned_pipeline_decode_groups: Option<usize>,
         telemetry: Telemetry,
     ) -> InferenceResult<Self> {
-        let (lane_count, kv_pool_tokens, compute_meter) = {
+        let (
+            lane_count,
+            kv_pool_tokens,
+            compute_meter,
+            restores_prefixes_alone,
+            receipts_enabled_flag,
+        ) = {
             let runtime = lock_runtime(&runtime);
             (
                 runtime.lane_count() as usize,
                 runtime.kv_pool_tokens() as usize,
                 runtime.compute_meter(),
+                runtime.restores_prefixes_alone(),
+                runtime.receipts_enabled_flag(),
             )
         };
         let (safe_mode, shared_verify, shared_draft, adaptive_block_mode) =
@@ -1355,6 +1493,8 @@ impl IterationScheduler {
             .min(max_direct_iteration_tokens)
             .min(config.ctx_size as usize);
         let direct_sessions = Arc::new(DirectSessions::default());
+        direct_sessions.set_restores_prefixes_alone(restores_prefixes_alone);
+        direct_sessions.attach_runtime_receipts_flag(receipts_enabled_flag);
         let off_primary_batcher = Arc::new(OffPrimaryWaveBatcher::default());
         direct_sessions.attach_off_primary_batcher(Arc::downgrade(&off_primary_batcher));
         let worker_direct_sessions = Arc::clone(&direct_sessions);
@@ -1377,9 +1517,12 @@ impl IterationScheduler {
             "stage.scheduler",
             SpanLevel::Summary,
         );
+        let worker_thread_id = Arc::new(OnceLock::new());
+        let worker_tid_for_thread = Arc::clone(&worker_thread_id);
         let worker = thread::Builder::new()
             .name("skippy-iteration-scheduler".to_string())
             .spawn(move || {
+                let _ = worker_tid_for_thread.set(thread::current().id());
                 // Iterations and runtime work on this thread nest under the
                 // scheduler's span for its whole life.
                 let _scheduler = scheduler_span.enter();
@@ -1431,6 +1574,7 @@ impl IterationScheduler {
             .map_err(|error| {
                 InferenceError::backend(format!("spawn iteration scheduler worker: {error}"))
             })?;
+        let _ = worker_thread_id.set(worker.thread().id());
         Ok(Self {
             shared: Arc::new(IterationSchedulerShared {
                 commands,
@@ -1443,6 +1587,7 @@ impl IterationScheduler {
                 off_primary_batcher,
                 owner_count: AtomicUsize::new(1),
                 worker: Mutex::new(Some(worker)),
+                worker_thread_id,
                 local_execution,
                 shutdown_flush,
                 shutdown_deadline,
@@ -2179,25 +2324,59 @@ impl<T> PendingRuntime<T> {
     }
 }
 
-pub(crate) fn wait_for_cache_result<T>(
-    result: std_mpsc::Receiver<InferenceResult<T>>,
+pub(crate) fn wait_for_cache_result<T: Send + 'static>(
+    result: CacheReplyReceiver<T>,
     control: &CacheRuntimeContext,
     disconnected: &'static str,
 ) -> InferenceResult<T> {
-    loop {
-        control.ensure_active()?;
-        let remaining = control
-            .deadline
-            .saturating_duration_since(Instant::now())
-            .min(CANCELLATION_POLL_INTERVAL);
-        match result.recv_timeout(remaining) {
-            Ok(outcome) => return outcome,
-            Err(std_mpsc::RecvTimeoutError::Timeout) => continue,
-            Err(std_mpsc::RecvTimeoutError::Disconnected) => {
-                control.ensure_active()?;
-                return Err(InferenceError::backend(disconnected));
+    control.ensure_active()?;
+    let _cancel_guard = match control.cancellation.as_ref() {
+        Some(token) => {
+            let inner = Arc::clone(&result.inner);
+            match token.register_sync_wakeup(move || {
+                let _guard = inner
+                    .state
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                inner.cv.notify_all();
+            }) {
+                Some(guard) => Some(guard),
+                None => {
+                    control.ensure_active()?;
+                    return Err(InferenceError::cancelled(format!(
+                        "cache runtime operation {} was cancelled",
+                        control.operation_id
+                    )));
+                }
             }
         }
+        None => None,
+    };
+    let mut state = result
+        .inner
+        .state
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    loop {
+        if let Some(outcome) = state.value.take() {
+            return outcome;
+        }
+        if state.senders == 0 {
+            drop(state);
+            control.ensure_active()?;
+            return Err(InferenceError::backend(disconnected));
+        }
+        control.ensure_active()?;
+        let remaining = control.deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            control.ensure_active()?;
+        }
+        let (next, _) = result
+            .inner
+            .cv
+            .wait_timeout(state, remaining)
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state = next;
     }
 }
 
@@ -2397,7 +2576,7 @@ impl SchedulerWorker {
             }
             self.drain_deferred_commands();
             for _ in 0..self.max_commands_per_turn {
-                match self.commands.try_recv() {
+                match self.try_recv_command() {
                     Ok(SchedulerCommand::Shutdown) | Err(std_mpsc::TryRecvError::Disconnected) => {
                         self.shutdown_and_fail_all();
                         return;
@@ -2472,12 +2651,21 @@ impl SchedulerWorker {
             if !yield_to_direct && (!self.drafts.is_empty() || !self.verifications.is_empty()) {
                 continue;
             }
-            {
+            let ran_work_turn = {
                 let clock = self.local_execution.clone();
                 let _turn = clock.turn();
                 #[cfg(feature = "fault-injection")]
                 crate::local_execution::injected_stall(&self.stage_id);
-                self.run_work_turn();
+                self.run_work_turn()
+            };
+            if !ran_work_turn && !self.cache_runtime_queue.is_empty() {
+                if !self.wait_for_scheduler_command(
+                    "stage.scheduler_cache_defer",
+                    DIRECT_ITERATION_COALESCE_WINDOW,
+                ) {
+                    return;
+                }
+                continue;
             }
             speculative_passes = 0;
             if !self.run_prefix_capture_after_work() {
@@ -2511,6 +2699,7 @@ impl SchedulerWorker {
             }
             SchedulerCommand::Verify(operation) => self.verifications.push_back(operation),
             SchedulerCommand::OffPrimaryPeerExited => {}
+            SchedulerCommand::Wake => self.cache_runtime_queue.prune_inactive(),
             SchedulerCommand::Draft(operation) => self.drafts.push_back(operation),
             SchedulerCommand::Submit(request) => self.submit(request),
             SchedulerCommand::ExecuteIteration(request) => {
@@ -2539,6 +2728,7 @@ impl SchedulerWorker {
                 priority,
                 payload,
                 refresh_affinity,
+                staged,
             ) => {
                 self.cache_runtime_queue.enqueue_lazy(
                     operation,
@@ -2546,6 +2736,7 @@ impl SchedulerWorker {
                     priority,
                     payload,
                     refresh_affinity,
+                    staged,
                 );
             }
             SchedulerCommand::Cancel(id) => self.cancel(&id),
@@ -2563,9 +2754,94 @@ impl SchedulerWorker {
         passes > 0 && has_runnable_work_turn
     }
 
-    fn run_cache_runtime_operation(&mut self) {
-        let Some((queued, telemetry)) = self.cache_runtime_queue.pop_next() else {
-            return;
+    pub(super) fn pop_admitted_cache_runtime_operation(
+        &mut self,
+    ) -> Option<(
+        cache_runtime::CacheAwareRuntimeOperation,
+        CacheRuntimeTelemetry,
+    )> {
+        const STAGED_IMPORT_STARVATION_CAP: Duration = Duration::from_millis(500);
+
+        self.cache_runtime_queue.prune_inactive();
+        if self.cache_runtime_queue.is_empty() || self.should_defer_cache_runtime() {
+            return None;
+        }
+        // Refresh affinities and sort at most once per pop decision.
+        self.cache_runtime_queue.prepare_for_pop();
+        if self.step_planner.is_none()
+            || !self.cache_runtime_queue.has_staged_imports()
+            || self
+                .cache_runtime_queue
+                .top_operation_is_non_staged_prepared()
+        {
+            return self.cache_runtime_queue.pop_next_prepared();
+        }
+        let limits = self.batch_limits();
+        let (selection, off_primary_cycling) = {
+            let mut runtime = lock_runtime(&self.runtime);
+            self.direct_sessions
+                .set_restores_prefixes_alone(runtime.restores_prefixes_alone());
+            let engine = self.capture_engine_facts(&runtime);
+            let off_primary_cycling = engine.off_primary_cycling;
+            let selection = self
+                .step_planner
+                .as_mut()
+                .expect("checked step_planner.is_some()")
+                .select_staged_import_order(
+                    &mut runtime,
+                    &self.direct_iterations,
+                    limits,
+                    engine,
+                    |offers| {
+                        self.cache_runtime_queue
+                            .ordered_device_import_offers_into_prepared(offers)
+                    },
+                );
+            (selection, off_primary_cycling)
+        };
+        let held = match selection {
+            step_planner::StagedImportSelection::Admitted(order) => {
+                return self.cache_runtime_queue.pop_by_order_prepared(order);
+            }
+            step_planner::StagedImportSelection::AllHeld(held) => held,
+            step_planner::StagedImportSelection::Unavailable => {
+                return self.cache_runtime_queue.pop_next_prepared();
+            }
+            step_planner::StagedImportSelection::Empty => {
+                return self
+                    .cache_runtime_queue
+                    .pop_next_non_staged_prepared()
+                    .or_else(|| self.cache_runtime_queue.pop_next_prepared());
+            }
+        };
+        if let Some(non_staged) = self.cache_runtime_queue.pop_next_non_staged_prepared() {
+            return Some(non_staged);
+        }
+        if self.direct_iterations.is_empty() && self.requests.is_empty() {
+            // Idle deadlock guard: nothing else is running to free parked KV cells,
+            // so drain the oldest staged import held on KvHeadroom so the operation
+            // can evict parked lanes or fall back cleanly. BusContention and other
+            // non-headroom holds still wait for active transfers or the starvation cap.
+            if !off_primary_cycling
+                && let Some(oldest_order) =
+                    self.cache_runtime_queue.oldest_headroom_staged_order(&held)
+            {
+                return self.cache_runtime_queue.pop_by_order_prepared(oldest_order);
+            }
+        }
+        if let Some((oldest_order, waited)) = self
+            .cache_runtime_queue
+            .oldest_non_headroom_staged_wait(&held, Instant::now())
+            && waited >= STAGED_IMPORT_STARVATION_CAP
+        {
+            return self.cache_runtime_queue.pop_by_order_prepared(oldest_order);
+        }
+        None
+    }
+
+    fn run_cache_runtime_operation(&mut self) -> bool {
+        let Some((queued, telemetry)) = self.pop_admitted_cache_runtime_operation() else {
+            return false;
         };
         while !self.drafts.is_empty() {
             self.run_draft_batch();
@@ -2574,6 +2850,7 @@ impl SchedulerWorker {
             self.run_verification_batch();
         }
         self.run_runtime_operation(queued.operation, Some(telemetry));
+        true
     }
 
     fn run_runtime_operation(
@@ -2600,6 +2877,9 @@ impl SchedulerWorker {
         };
         drop(entered);
         self.record_compute(metrics.compute);
+        if let Some(alone) = metrics.restores_prefixes_alone {
+            self.direct_sessions.set_restores_prefixes_alone(alone);
+        }
         if let Some((active, nonempty)) = metrics.session_counts {
             self.active_runtime_sessions = active;
             self.cache_wave_sessions = nonempty;
@@ -3014,6 +3294,8 @@ impl SchedulerWorker {
             SpanLevel::Debug,
         );
         let runtime = lock_runtime(&self.runtime);
+        self.direct_sessions
+            .set_restores_prefixes_alone(runtime.restores_prefixes_alone());
         span.end();
         runtime
     }
@@ -3082,7 +3364,7 @@ impl SchedulerWorker {
 
     fn fail_all(&mut self, error: InferenceError) {
         if self.stopping {
-            while let Ok(command) = self.commands.try_recv() {
+            while let Ok(command) = self.try_recv_command() {
                 DeferredCommandQueue::fail_command(
                     command,
                     &error,
@@ -3091,6 +3373,7 @@ impl SchedulerWorker {
                 );
             }
         }
+        self.direct_sessions.notify_command_room();
         self.deferred_commands
             .fail_all(&error, &mut self.verifications, &mut self.drafts);
         self.fail_verifications(&error);
@@ -3122,6 +3405,8 @@ impl SchedulerWorker {
     fn drop_runtime_sessions<'a>(&mut self, ids: impl IntoIterator<Item = &'a str>) {
         let active_runtime_sessions = {
             let mut runtime = lock_runtime(&self.runtime);
+            self.direct_sessions
+                .set_restores_prefixes_alone(runtime.restores_prefixes_alone());
             for id in ids {
                 let _turn = self.local_execution.turn();
                 let _ = runtime.drop_session_timed(id);

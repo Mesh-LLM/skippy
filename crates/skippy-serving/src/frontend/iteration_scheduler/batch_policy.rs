@@ -67,6 +67,38 @@ impl BatchPlatform {
             .map_or(Self::Cpu, |device| Self::from_device_name(&device.name))
     }
 
+    /// Memory/bus topology inferred from the runtime's reported compute devices.
+    ///
+    /// Discrete GPUs (`BackendDeviceType::Gpu`) are checked before
+    /// `IntegratedGpu` so dual-GPU hosts classify as `DiscretePcie`; integrated
+    /// GPUs (Apple Silicon Metal, GB10/Jetson, APUs) classify as
+    /// `UnifiedMemory`; hosts with no GPU run `CpuOnly`.
+    pub(super) fn detect_bus_topology() -> skippy_scheduler::step_plan::BusTopology {
+        use skippy_scheduler::step_plan::BusTopology;
+
+        if !skippy_runtime::native_runtime_loaded() {
+            return BusTopology::UnifiedMemory;
+        }
+        let Ok(devices) = skippy_runtime::backend_devices_untraced() else {
+            return BusTopology::UnifiedMemory;
+        };
+        if devices
+            .iter()
+            .any(|device| device.device_type == BackendDeviceType::Gpu)
+        {
+            BusTopology::DiscretePcie
+        } else if devices
+            .iter()
+            .any(|device| device.device_type == BackendDeviceType::IntegratedGpu)
+        {
+            BusTopology::UnifiedMemory
+        } else if !devices.is_empty() {
+            BusTopology::CpuOnly
+        } else {
+            BusTopology::UnifiedMemory
+        }
+    }
+
     pub(super) const fn as_str(self) -> &'static str {
         match self {
             Self::Metal => "metal",

@@ -171,6 +171,7 @@ fn handle_binary_connection_messages(
         iteration_scheduler,
         kv,
         telemetry,
+        cancellation: inbound_reader.cancellation(),
         output_activation_width,
         max_inflight,
         max_deferred_prefill_replies,
@@ -201,6 +202,8 @@ fn handle_binary_connection_messages(
         else {
             return Ok(());
         };
+        crate::binary_transport::wire::validate_inbound_stage_message(&message)
+            .context("validate inbound stage wire message")?;
         let recv_end_unix_nanos = now_unix_nanos() as u64;
         let recv_read_ms = elapsed_ms(recv_started);
         let message_start_unix_nanos = now_unix_nanos() as u64;
@@ -261,6 +264,7 @@ struct BinaryMessageContext<'a> {
     iteration_scheduler: &'a IterationScheduler,
     kv: Option<&'a Arc<KvStageIntegration>>,
     telemetry: &'a Telemetry,
+    cancellation: &'a skippy_inference_api::CancellationToken,
     output_activation_width: i32,
     max_inflight: usize,
     max_deferred_prefill_replies: usize,
@@ -445,6 +449,7 @@ fn dispatch_binary_control(
             context.iteration_scheduler,
             context.kv,
             context.telemetry,
+            context.cancellation,
             io.upstream,
             io.downstream.as_mut(),
             context.downstream_wire_condition,

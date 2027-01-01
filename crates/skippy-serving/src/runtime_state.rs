@@ -112,6 +112,9 @@ pub struct RuntimeState {
     receipt_turns: receipt_turns::ReceiptTurns,
     /// Verifiable inference receipts, when the operator turned them on.
     receipts: Option<Arc<crate::receipts::StageReceipts>>,
+    /// Lock-free mirror of `receipts.is_some()` so schedulers never observe a stale
+    /// `restores_prefixes_alone` flag across receipt transitions.
+    receipts_enabled: Arc<std::sync::atomic::AtomicBool>,
     prefix_captures: VecDeque<resident_prefix::PrefixCaptureJob>,
     /// The next capture's place in the order captures were offered.
     prefix_capture_order: u64,
@@ -379,6 +382,7 @@ impl RuntimeState {
             completing_parked_session_ends: false,
             receipt_turns: receipt_turns::ReceiptTurns::default(),
             receipts: None,
+            receipts_enabled: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             prefix_captures: VecDeque::new(),
             prefix_capture_order: 0,
             prefix_capture_epoch: 0,
@@ -559,6 +563,7 @@ fn runtime_from_loaded_model(
         completing_parked_session_ends: false,
         receipt_turns: receipt_turns::ReceiptTurns::default(),
         receipts: None,
+        receipts_enabled: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         prefix_captures: VecDeque::new(),
         prefix_capture_order: 0,
         prefix_capture_epoch: 0,

@@ -1,7 +1,9 @@
+use crate::binary_transport::wire::read_validated_stage_message_for_codec_policy_with_frame_budget;
 use anyhow::{Context, Result};
+use skippy_inference_api::{CancelWakeGuard, CancellationToken};
 use skippy_protocol::{
     MAX_STAGE_FRAME_BYTES, StageActivationCodec, StageActivationCodecPolicy,
-    binary::{StageWireMessage, read_stage_message_for_codec_policy_with_frame_budget},
+    binary::StageWireMessage,
 };
 use std::io;
 use std::net::{Shutdown, TcpStream};
@@ -135,6 +137,8 @@ pub(super) struct InboundMessageReader {
     worker_control: Arc<ConnectionWorkerControl>,
     holding_message: AtomicBool,
     finished: Arc<AtomicBool>,
+    cancellation: CancellationToken,
+    _shutdown_link: Option<CancelWakeGuard>,
 }
 
 impl Drop for InboundMessageReader {
@@ -145,6 +149,7 @@ impl Drop for InboundMessageReader {
         // executor, which is not coming back, and neither the receiver drop
         // nor the socket shutdown would wake it.
         self.stopped.store(true, Ordering::Release);
+        self.cancellation.cancel();
         drop(self.receiver.take());
         // Unblock a pending `read_stage_message` — including one stalled
         // part-way through a frame — by shutting down the exact handle the
@@ -180,14 +185,33 @@ pub(super) fn spawn_message_reader(
     let reader_stopped = stopped.clone();
     let finished = Arc::new(AtomicBool::new(false));
     let reader_finished = finished.clone();
+    let cancellation = CancellationToken::new();
+    let linked = cancellation.clone();
+    let shutdown_link = match worker_control.cancellation().register_sync_wakeup(move || {
+        linked.cancel();
+    }) {
+        Some(guard) => Some(guard),
+        None => {
+            cancellation.cancel();
+            None
+        }
+    };
+    let reader_cancellation = cancellation.clone();
     let thread = thread::spawn(move || {
-        struct FinishOnExit(Arc<AtomicBool>);
+        struct FinishOnExit {
+            finished: Arc<AtomicBool>,
+            cancellation: CancellationToken,
+        }
         impl Drop for FinishOnExit {
             fn drop(&mut self) {
-                self.0.store(true, Ordering::Release);
+                self.finished.store(true, Ordering::Release);
+                self.cancellation.cancel();
             }
         }
-        let _finished = FinishOnExit(reader_finished);
+        let _finished = FinishOnExit {
+            finished: reader_finished,
+            cancellation: reader_cancellation,
+        };
         loop {
             // Back off while the parsed backlog is over the byte ceiling; the
             // executor decrements as it takes messages off the queue.
@@ -230,7 +254,7 @@ pub(super) fn spawn_message_reader(
             // The declared frame lengths are checked against the documented
             // frame budget before the reader commits a same-size buffer;
             // the queue ceilings below still bound the backlog.
-            match read_stage_message_for_codec_policy_with_frame_budget(
+            match read_validated_stage_message_for_codec_policy_with_frame_budget(
                 &mut source,
                 activation_width,
                 activation_codec,
@@ -264,12 +288,18 @@ pub(super) fn spawn_message_reader(
         worker_control: handle_control,
         holding_message: AtomicBool::new(false),
         finished,
+        cancellation,
+        _shutdown_link: shutdown_link,
     })
 }
 
 impl InboundMessageReader {
     pub(super) fn is_finished(&self) -> bool {
         self.finished.load(Ordering::Acquire)
+    }
+
+    pub(super) fn cancellation(&self) -> &CancellationToken {
+        &self.cancellation
     }
 
     /// EOF classification: a clean EOF before any traffic is a normal

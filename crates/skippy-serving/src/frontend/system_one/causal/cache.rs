@@ -19,25 +19,82 @@ impl DecisionSequence<'_> {
         }
         let base = self.backend.local_kv_message_base(&self.session, self.ids);
         let identities = kv.lookup_identities(&self.backend.config, &base, 0, tokens);
-        let mut prepared = kv.prepare_exact_state_restore(&identities, true);
+        let prefill_deadline = self.backend.prefill_deadline(tokens.len()).overall();
+        let staging_control = crate::frontend::iteration_scheduler::CacheRuntimeContext::new(
+            self.ids.request_id_string(),
+            prefill_deadline,
+            Some(self.cancellation),
+        );
+        staging_control.ensure_active()?;
+        let prepared = kv.prepare_exact_state_restore_for_request(
+            &identities,
+            true,
+            skippy_scheduler::step_plan::RestorePolicy::SplitBoundary,
+            &staging_control,
+        )?;
+        staging_control.ensure_active()?;
         let cache = kv.clone();
         let session = self.session.clone();
-        let token_ids = tokens.to_vec();
-        let restored = self.backend.iteration_scheduler.execute_global_mutation(
-            "decision-prefix-restore",
-            move |runtime| {
-                if let Some(hit) = cache
-                    .restore_prepared_exact_state(runtime, &session, &mut prepared, None)
-                    .map_err(openai_backend_error)?
-                {
-                    return Ok(hit.token_count);
-                }
-                cache
-                    .restore_resident_prefix(runtime, &session, prepared.identities(), &token_ids)
-                    .map(|hit| hit.map_or(0, |hit| hit.token_count))
-                    .map_err(openai_backend_error)
-            },
-        )?;
+        let token_ids: Arc<[i32]> = Arc::from(tokens);
+        let cold_prefill_cost = self
+            .backend
+            .generation_service_estimator
+            .estimated_prefill_ms(tokens.len());
+        let staged_tokens = prepared.staged_tokens();
+        let scheduling = kv.scheduling_policy();
+        let refresh_kv = Arc::clone(kv);
+        let refresh_config = self.backend.config.clone();
+        let refresh_identities = identities;
+        let outcome = self
+            .backend
+            .iteration_scheduler
+            .execute_cache_aware_runtime_timed(
+                "decision-prefix-restore",
+                crate::frontend::iteration_scheduler::cache_runtime::CacheAwareRuntimeRequest {
+                    operation_id: self.ids.request_id_string(),
+                    deadline: prefill_deadline,
+                    cancellation: Some(self.cancellation),
+                    prompt_tokens: Arc::clone(&token_ids),
+                    priority: self.ids.request_tier().priority(),
+                    scheduling,
+                    refresh_affinity: Box::new(move || {
+                        refresh_kv.peek_cache_affinity_with_staged(
+                            &refresh_config,
+                            &refresh_identities,
+                            staged_tokens,
+                        )
+                    }),
+                    prepared: Some(prepared),
+                },
+                move |runtime, _control, prepared| {
+                    let mut prepared = prepared.ok_or_else(|| {
+                        InferenceError::backend("missing prepared decision restore")
+                    })?;
+                    cache
+                        .restore_prepared_exact_or_fallback(
+                            runtime,
+                            &session,
+                            &mut prepared,
+                            &token_ids,
+                            cold_prefill_cost,
+                        )
+                        .map(|outcome| {
+                            (
+                                outcome.hit.map_or(0, |hit| hit.token_count()),
+                                outcome.recovered_exact_error,
+                            )
+                        })
+                        .map_err(|error| openai_backend_error(error.into_anyhow()))
+                },
+            )?;
+        let (restored, recovered_exact_error) = outcome.value;
+        if let Some(error) = recovered_exact_error {
+            tracing::warn!(
+                session = %self.session,
+                error = %error,
+                "decision prefix restore recovered from exact-state import error via RAM fallback"
+            );
+        }
         if restored > tokens.len() {
             return Err(InferenceError::backend(
                 "decision cache restored past requested prefix",
