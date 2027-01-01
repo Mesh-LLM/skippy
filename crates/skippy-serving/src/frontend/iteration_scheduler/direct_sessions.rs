@@ -137,6 +137,7 @@ pub(crate) struct DirectSessions {
     off_primary_telemetry: CacheAligned<TelemetrySlot>,
     off_primary_batcher: OnceLock<Weak<OffPrimaryWaveBatcher>>,
     restores_prefixes_alone: AtomicBool,
+    runtime_receipts_enabled: OnceLock<Arc<AtomicBool>>,
 }
 
 impl Default for DirectSessions {
@@ -148,6 +149,7 @@ impl Default for DirectSessions {
             off_primary_telemetry: CacheAligned::default(),
             off_primary_batcher: OnceLock::new(),
             restores_prefixes_alone: AtomicBool::new(true),
+            runtime_receipts_enabled: OnceLock::new(),
         }
     }
 }
@@ -401,8 +403,16 @@ impl DirectSessions {
             .and_then(|eta| eta.earliest_remaining.or(eta.ewma_service_time))
     }
 
+    pub(super) fn attach_runtime_receipts_flag(&self, flag: Arc<AtomicBool>) {
+        let _ = self.runtime_receipts_enabled.set(flag);
+    }
+
     pub(crate) fn restores_prefixes_alone(&self) -> bool {
         self.restores_prefixes_alone.load(Ordering::Acquire)
+            && !self
+                .runtime_receipts_enabled
+                .get()
+                .is_some_and(|flag| flag.load(Ordering::Acquire))
     }
 
     pub(crate) fn set_restores_prefixes_alone(&self, alone: bool) {
@@ -978,6 +988,52 @@ mod tests {
         assert!(!sessions.restores_prefixes_alone());
         sessions.set_restores_prefixes_alone(true);
         assert!(sessions.restores_prefixes_alone());
+    }
+
+    #[test]
+    fn scheduler_restores_prefixes_alone_tracks_receipt_transitions_without_staged_imports() {
+        use crate::frontend::iteration_scheduler::IterationScheduler;
+        use crate::runtime_state::RuntimeState;
+        use crate::telemetry::{Telemetry, TelemetryLevel};
+        use skippy_protocol::StageConfig;
+        use std::sync::Mutex;
+
+        let config = StageConfig::default();
+        let runtime = Arc::new(Mutex::new(RuntimeState::new_modelless_for_test(1)));
+        let telemetry = Telemetry::new(None, 1, config.clone(), TelemetryLevel::Off);
+        let scheduler =
+            IterationScheduler::new(Arc::clone(&runtime), &config, 8, true, None, telemetry)
+                .unwrap();
+        assert!(scheduler.restores_prefixes_alone());
+
+        // Transitioning receipts on via execute_runtime (no staged imports) updates immediately.
+        scheduler
+            .execute_runtime("enable-receipts", |runtime| {
+                runtime.set_receipts(Arc::new(crate::receipts::StageReceipts::for_test(1)));
+                Ok(())
+            })
+            .unwrap();
+        assert!(!scheduler.restores_prefixes_alone());
+
+        // Direct external set_receipts on a fresh scheduler also updates immediately without
+        // waiting for a staged-import step planner pass.
+        let runtime_direct = Arc::new(Mutex::new(RuntimeState::new_modelless_for_test(1)));
+        let telemetry_direct = Telemetry::new(None, 1, config.clone(), TelemetryLevel::Off);
+        let scheduler_direct = IterationScheduler::new(
+            Arc::clone(&runtime_direct),
+            &config,
+            8,
+            true,
+            None,
+            telemetry_direct,
+        )
+        .unwrap();
+        assert!(scheduler_direct.restores_prefixes_alone());
+        runtime_direct
+            .lock()
+            .unwrap()
+            .set_receipts(Arc::new(crate::receipts::StageReceipts::for_test(1)));
+        assert!(!scheduler_direct.restores_prefixes_alone());
     }
 
     #[test]

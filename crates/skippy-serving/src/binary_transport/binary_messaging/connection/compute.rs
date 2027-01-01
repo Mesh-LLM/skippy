@@ -133,6 +133,7 @@ fn prepare_binary_frame(
         output_activation_width,
         ..
     } = *context;
+    let pos_start = usize::try_from(message.pos_start).context("negative wire pos_start")?;
     let token_ids = token_sideband_or_fill(&message)?;
     // Session alignment must run on the scheduler before any lookup or
     // compute touches the runtime, but it does not deserve its own
@@ -148,7 +149,7 @@ fn prepare_binary_frame(
         accumulate_shared_prefill_tokens(
             &cache.split_prefill_tokens,
             session_key,
-            message.pos_start.max(0) as usize,
+            pos_start,
             &token_ids,
         );
     }

@@ -6,12 +6,10 @@ use std::{
     time::Duration,
 };
 
-use skippy_protocol::{
-    MAX_STAGE_FRAME_BYTES, StageConfig,
-    binary::{StageWireMessage, read_stage_message_for_codec_policy_with_frame_budget},
-};
+use skippy_protocol::{MAX_STAGE_FRAME_BYTES, StageConfig, binary::StageWireMessage};
 
 use super::{ConnectionWorkerControl, first_message_prefix};
+use crate::binary_transport::wire::read_validated_stage_message_for_codec_policy_with_frame_budget;
 
 pub(super) fn read_first_message(
     control: &ConnectionWorkerControl,
@@ -24,7 +22,7 @@ pub(super) fn read_first_message(
         return Ok(None);
     };
     upstream.set_read_timeout((!prefix.is_empty()).then_some(deadline))?;
-    let result = match read_stage_message_for_codec_policy_with_frame_budget(
+    let result = match read_validated_stage_message_for_codec_policy_with_frame_budget(
         io::Cursor::new(prefix).chain(&mut *upstream),
         input_activation_width,
         config.activation_codec,

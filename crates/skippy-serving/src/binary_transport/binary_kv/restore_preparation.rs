@@ -80,6 +80,7 @@ pub(in crate::binary_transport) fn prepare_prefix_cache_control(
     deadline: Instant,
     cancellation: &CancellationToken,
 ) -> Result<Option<PreparedPrefixControl>> {
+    let pos_start = u64::try_from(message.pos_start).context("negative wire pos_start")?;
     let Some(kv) = kv else {
         return Ok(None);
     };
@@ -92,7 +93,7 @@ pub(in crate::binary_transport) fn prepare_prefix_cache_control(
     let exact = if restoring
         && kv.should_lookup()
         && !tokens.is_empty()
-        && (message.pos_start <= 0 || message.kind == WireMessageKind::TryRestorePrefillDecode)
+        && (pos_start == 0 || message.kind == WireMessageKind::TryRestorePrefillDecode)
     {
         let base = binary_message_base(config, session_id, message);
         let identity = kv.prefill_identity(config, &base, 0, tokens);
@@ -131,6 +132,7 @@ pub(in crate::binary_transport) fn prepare_binary_prefill(
     deadline: Instant,
     cancellation: &CancellationToken,
 ) -> Result<Option<PreparedBinaryPrefill>> {
+    let start = u64::try_from(message.pos_start).context("negative wire pos_start")?;
     let Some(kv) = kv else {
         return Ok(None);
     };
@@ -139,8 +141,7 @@ pub(in crate::binary_transport) fn prepare_binary_prefill(
         && !message.kind.requires_predicted_reply()
         && kv.should_lookup()
         && !tokens.is_empty()
-        && message.pos_start <= 0;
-    let start = u64::try_from(message.pos_start).unwrap_or(0);
+        && start == 0;
     let base = binary_message_base(config, session_id, message);
     let identities = if can_lookup {
         kv.lookup_identities(config, &base, start, tokens)

@@ -754,6 +754,43 @@ mod native_reservation_tests {
         assert_eq!(longest.token_count, 100, "no refused delta was published");
         let _ = std::fs::remove_dir_all(root);
     }
+
+    #[test]
+    fn mla_k_only_descriptor_ignores_v_type_for_archive_qualification() {
+        let mut desc = kv_page(8);
+        desc.v_row_bytes = 0;
+        desc.v_type = 999;
+        desc.flags &= !skippy_runtime::KV_PAGE_FLAG_V_TRANSPOSED;
+
+        for (k_type, cachegen_ok, turboquant_ok) in [
+            (skippy_runtime::GGML_TYPE_F32, true, true),
+            (skippy_runtime::GGML_TYPE_F16, true, true),
+            (skippy_runtime::GGML_TYPE_Q8_0, false, false),
+        ] {
+            desc.k_type = k_type;
+            assert_eq!(
+                archive_descriptor_is_qualified(skippy_cache::KvArchiveCodec::CacheGen, &desc),
+                cachegen_ok,
+                "CacheGen qualification for MLA K-only k_type={k_type}"
+            );
+            assert_eq!(
+                archive_descriptor_is_qualified(skippy_cache::KvArchiveCodec::TurboQuant, &desc),
+                turboquant_ok,
+                "TurboQuant qualification for MLA K-only k_type={k_type}"
+            );
+        }
+
+        desc.k_type = skippy_runtime::GGML_TYPE_F32;
+        desc.flags |= skippy_runtime::KV_PAGE_FLAG_V_TRANSPOSED;
+        assert!(!archive_descriptor_is_qualified(
+            skippy_cache::KvArchiveCodec::CacheGen,
+            &desc,
+        ));
+        assert!(!archive_descriptor_is_qualified(
+            skippy_cache::KvArchiveCodec::TurboQuant,
+            &desc,
+        ));
+    }
 }
 
 #[cfg(test)]
@@ -768,9 +805,12 @@ fn archive_descriptor_is_qualified(
     desc: &skippy_runtime::RuntimeKvPageDesc,
 ) -> bool {
     use skippy_cache::KvArchiveCodec::{CacheGen, TurboQuant};
-    use skippy_runtime::{GGML_TYPE_F16, GGML_TYPE_F32};
+    use skippy_runtime::{GGML_TYPE_F16, GGML_TYPE_F32, KV_PAGE_FLAG_V_TRANSPOSED};
     if desc.component_count != 0 {
         return false;
+    }
+    if desc.v_row_bytes == 0 && desc.flags & KV_PAGE_FLAG_V_TRANSPOSED == 0 {
+        return matches!(desc.k_type, GGML_TYPE_F32 | GGML_TYPE_F16);
     }
     let types = (desc.k_type, desc.v_type);
     match codec {
