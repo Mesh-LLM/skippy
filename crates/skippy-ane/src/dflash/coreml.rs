@@ -1,6 +1,7 @@
 //! Rust bindings for the stateful Core ML draft model.
 
 use std::cell::RefCell;
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::ptr::NonNull;
 #[cfg(any(test, feature = "test-support"))]
@@ -514,22 +515,14 @@ impl CoreMlModels {
             }
 
             let b1_kv_names: Vec<[StateName; 2]> = (0..kv_heads.len())
-                .map(|layer_idx| {
-                    [
-                        StateName::new(format!("k{layer_idx}")),
-                        StateName::new(format!("v{layer_idx}")),
-                    ]
-                })
+                .map(|layer_idx| kv_state_name_pair(layer_idx, 1).map(StateName::new))
                 .collect();
             let batched_kv_names: Vec<(usize, Vec<[StateName; 2]>)> = distinct_batches
                 .iter()
                 .map(|&batch_lanes| {
                     let per_layer = (0..kv_heads.len())
                         .map(|layer_idx| {
-                            [
-                                StateName::new(format!("k{layer_idx}_b{batch_lanes}")),
-                                StateName::new(format!("v{layer_idx}_b{batch_lanes}")),
-                            ]
+                            kv_state_name_pair(layer_idx, batch_lanes).map(StateName::new)
                         })
                         .collect();
                     (batch_lanes, per_layer)
@@ -1246,6 +1239,13 @@ fn validate_3d_state_array(
     Ok(())
 }
 
+fn finish_state_handler_result(label: &str, result: Option<Result<()>>) -> Result<()> {
+    match result {
+        Some(res) => res,
+        None => bail!("ANE draft state {label} handler was not invoked"),
+    }
+}
+
 fn read_state_slots_fp16(
     state: &MLState,
     name: &StateName,
@@ -1259,7 +1259,7 @@ fn read_state_slots_fp16(
     if dst.len() != expected_count {
         bail!("ANE draft state {label} read destination length mismatch");
     }
-    let result: RefCell<Result<()>> = RefCell::new(Ok(()));
+    let result: RefCell<Option<Result<()>>> = RefCell::new(None);
     let dst_cell = RefCell::new(dst);
     let state_block = StackBlock::new(|array_ptr: NonNull<MLMultiArray>| {
         let array = unsafe { array_ptr.as_ref() };
@@ -1303,10 +1303,10 @@ fn read_state_slots_fp16(
             }
             Ok(())
         })();
-        *result.borrow_mut() = res;
+        *result.borrow_mut() = Some(res);
     });
     unsafe { state.getMultiArrayForStateNamed_handler(&name.ns, &state_block) };
-    result.into_inner()
+    finish_state_handler_result(label, result.into_inner())
 }
 
 fn read_batched_state_slots_fp16(
@@ -1319,7 +1319,7 @@ fn read_batched_state_slots_fp16(
     dst: &mut [u16],
 ) -> Result<()> {
     let label = name.label.as_str();
-    let result: RefCell<Result<()>> = RefCell::new(Ok(()));
+    let result: RefCell<Option<Result<()>>> = RefCell::new(None);
     let dst_cell = RefCell::new(dst);
     let state_block = StackBlock::new(|array_ptr: NonNull<MLMultiArray>| {
         let array = unsafe { array_ptr.as_ref() };
@@ -1374,10 +1374,10 @@ fn read_batched_state_slots_fp16(
             }
             Ok(())
         })();
-        *result.borrow_mut() = res;
+        *result.borrow_mut() = Some(res);
     });
     unsafe { state.getMultiArrayForStateNamed_handler(&name.ns, &state_block) };
-    result.into_inner()
+    finish_state_handler_result(label, result.into_inner())
 }
 
 fn write_state_slots_fp16(
@@ -1393,7 +1393,7 @@ fn write_state_slots_fp16(
     if src.len() != expected_count {
         bail!("ANE draft state {label} write source length mismatch");
     }
-    let result: RefCell<Result<()>> = RefCell::new(Ok(()));
+    let result: RefCell<Option<Result<()>>> = RefCell::new(None);
     let state_block = StackBlock::new(|array_ptr: NonNull<MLMultiArray>| {
         let array = unsafe { array_ptr.as_ref() };
         let res = (|| -> Result<()> {
@@ -1440,10 +1440,10 @@ fn write_state_slots_fp16(
             }
             Ok(())
         })();
-        *result.borrow_mut() = res;
+        *result.borrow_mut() = Some(res);
     });
     unsafe { state.getMultiArrayForStateNamed_handler(&name.ns, &state_block) };
-    result.into_inner()
+    finish_state_handler_result(label, result.into_inner())
 }
 
 fn write_batched_state_slots_fp16(
@@ -1456,7 +1456,7 @@ fn write_batched_state_slots_fp16(
     src: &[u16],
 ) -> Result<()> {
     let label = name.label.as_str();
-    let result: RefCell<Result<()>> = RefCell::new(Ok(()));
+    let result: RefCell<Option<Result<()>>> = RefCell::new(None);
     let state_block = StackBlock::new(|array_ptr: NonNull<MLMultiArray>| {
         let array = unsafe { array_ptr.as_ref() };
         let res = (|| -> Result<()> {
@@ -1514,10 +1514,10 @@ fn write_batched_state_slots_fp16(
             }
             Ok(())
         })();
-        *result.borrow_mut() = res;
+        *result.borrow_mut() = Some(res);
     });
     unsafe { state.getMultiArrayForStateNamed_handler(&name.ns, &state_block) };
-    result.into_inner()
+    finish_state_handler_result(label, result.into_inner())
 }
 
 fn max_3d_offset(shape: &[usize; 3], strides: &[usize; 3]) -> Option<usize> {
@@ -1806,6 +1806,38 @@ fn allocate_ingest_scratch(
     })
 }
 
+fn kv_state_name_pair(layer_idx: usize, batch_lanes: usize) -> [String; 2] {
+    if batch_lanes == 1 {
+        [format!("k{layer_idx}"), format!("v{layer_idx}")]
+    } else {
+        [
+            format!("k{layer_idx}_b{batch_lanes}"),
+            format!("v{layer_idx}_b{batch_lanes}"),
+        ]
+    }
+}
+
+fn expected_kv_state_names(layers: usize, batch_lanes: usize) -> Vec<String> {
+    (0..layers)
+        .flat_map(|layer_idx| kv_state_name_pair(layer_idx, batch_lanes))
+        .collect()
+}
+
+fn validate_expected_state_names(expected: &[String], actual: &BTreeSet<String>) -> Result<()> {
+    let missing: Vec<&str> = expected
+        .iter()
+        .map(String::as_str)
+        .filter(|name| !actual.contains(*name))
+        .collect();
+    if !missing.is_empty() {
+        bail!(
+            "ANE draft model lacks expected KV state(s): {}",
+            missing.join(", ")
+        );
+    }
+    Ok(())
+}
+
 fn validate_shape(
     model: &MLModel,
     context: usize,
@@ -1871,6 +1903,10 @@ fn validate_shape(
     {
         bail!("ANE draft {out_name} output shape does not match the session");
     }
+    let states = unsafe { description.stateDescriptionsByName() };
+    let actual_state_names: BTreeSet<String> = states.keys().map(|name| name.to_string()).collect();
+    let expected_state_names = expected_kv_state_names(profile.layers(), batch_lanes);
+    validate_expected_state_names(&expected_state_names, &actual_state_names)?;
     Ok(())
 }
 
@@ -2097,5 +2133,58 @@ mod tests {
             &[6],
             &mut [0u16; 6],
         ));
+    }
+
+    #[test]
+    fn finish_state_handler_result_fails_closed_when_uninvoked() {
+        let uninvoked = finish_state_handler_result("k0_b4", None)
+            .expect_err("uninvoked state handler must fail closed");
+        let msg = uninvoked.to_string();
+        assert!(msg.contains("k0_b4"), "missing state label: {msg}");
+        assert!(
+            msg.contains("not invoked"),
+            "missing uninvoked reason: {msg}"
+        );
+
+        let propagated = finish_state_handler_result("v1", Some(Err(anyhow!("bad strides"))))
+            .expect_err("inner handler error must propagate");
+        assert!(
+            propagated.to_string().contains("bad strides"),
+            "unexpected error: {propagated}"
+        );
+
+        assert!(finish_state_handler_result("k0", Some(Ok(()))).is_ok());
+    }
+
+    #[test]
+    fn validate_expected_state_names_checks_b1_and_batched_kv_states() {
+        let b1_expected = expected_kv_state_names(2, 1);
+        assert_eq!(b1_expected, vec!["k0", "v0", "k1", "v1"]);
+        let b1_actual: BTreeSet<String> = b1_expected.iter().cloned().collect();
+        assert!(validate_expected_state_names(&b1_expected, &b1_actual).is_ok());
+
+        let mut b1_missing = b1_actual.clone();
+        b1_missing.remove("v1");
+        let b1_err = validate_expected_state_names(&b1_expected, &b1_missing)
+            .expect_err("missing B=1 KV state must fail");
+        assert!(
+            b1_err.to_string().contains("v1"),
+            "error must name missing state: {b1_err}"
+        );
+
+        let b4_expected = expected_kv_state_names(2, 4);
+        assert_eq!(b4_expected, vec!["k0_b4", "v0_b4", "k1_b4", "v1_b4"]);
+        let b4_actual: BTreeSet<String> = b4_expected.iter().cloned().collect();
+        assert!(validate_expected_state_names(&b4_expected, &b4_actual).is_ok());
+
+        let b4_err = validate_expected_state_names(&b4_expected, &b1_actual)
+            .expect_err("B=1 states must not satisfy B=4 model");
+        let b4_msg = b4_err.to_string();
+        for name in &b4_expected {
+            assert!(
+                b4_msg.contains(name),
+                "error must name missing state {name}: {b4_msg}"
+            );
+        }
     }
 }
