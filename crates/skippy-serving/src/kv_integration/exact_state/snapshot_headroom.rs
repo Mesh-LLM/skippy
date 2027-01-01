@@ -37,6 +37,23 @@ impl Drop for SnapshotReservation {
     }
 }
 
+/// Staged fills and exports compete for the same host headroom. Allow for
+/// assembly plus a transient copy during splitting or rewarming. A queued
+/// fill can live across many decode turns, so require a live memory sample.
+pub(super) fn reserve_staging(bytes: u64) -> Option<SnapshotReservation> {
+    reserve_staging_with(&RESERVED_BYTES, bytes, current_host_memory())
+}
+
+fn reserve_staging_with(
+    counter: &'static Mutex<u64>,
+    bytes: u64,
+    host: Option<HostMemory>,
+) -> Option<SnapshotReservation> {
+    let host = host?;
+    bytes.checked_mul(SNAPSHOT_TRANSIENT_COPIES)?;
+    reserve_snapshot(counter, bytes, None, || Some(host)).ok()
+}
+
 fn reserve_snapshot(
     counter: &'static Mutex<u64>,
     snapshot_bytes: u64,
@@ -323,6 +340,18 @@ mod tests {
     fn headroom_reserves_two_snapshot_copies_and_a_sixteenth_of_host_ram() {
         assert_eq!(required_headroom_bytes(10 * GIB, 64 * GIB), 24 * GIB);
         assert_eq!(required_headroom_bytes(0, 64 * GIB), 4 * GIB);
+    }
+
+    #[test]
+    fn staging_and_snapshots_share_headroom_until_the_owner_drops() {
+        static COUNTER: Mutex<u64> = Mutex::new(0);
+        let lease = reserve_staging_with(&COUNTER, 10 * GIB, host(64, 24)).unwrap();
+        assert!(reserve_staging_with(&COUNTER, 1, host(64, 24)).is_none());
+        assert!(reserve_snapshot(&COUNTER, 1, None, || host(64, 24)).is_err());
+        drop(lease);
+        assert!(reserve_staging_with(&COUNTER, 10 * GIB, host(64, 24)).is_some());
+        assert!(reserve_staging_with(&COUNTER, u64::MAX, host(64, 24)).is_none());
+        assert!(reserve_staging_with(&COUNTER, 1, None).is_none());
     }
 
     #[test]

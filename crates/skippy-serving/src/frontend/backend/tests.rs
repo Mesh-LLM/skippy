@@ -397,6 +397,28 @@ pub(super) fn hooks_test_backend(
     }
 }
 
+#[test]
+fn text_with_a_nul_character_is_the_clients_error() {
+    let backend = hooks_test_backend(None);
+    let error = backend.tokenize("a\0b").unwrap_err();
+    assert_eq!(
+        error.status(),
+        axum::http::StatusCode::BAD_REQUEST,
+        "{error}"
+    );
+
+    for (input, param) in [(json!("a\0b"), "input"), (json!(["a\0b"]), "input[0]")] {
+        let request = serde_json::from_value(json!({"model": "m", "input": input})).unwrap();
+        let error = backend.prepare_embedding_inputs(request).unwrap_err();
+        assert_eq!(
+            error.status(),
+            axum::http::StatusCode::BAD_REQUEST,
+            "{error}"
+        );
+        assert_eq!(error.body().error.param.as_deref(), Some(param));
+    }
+}
+
 /// Construct a stage-zero embedded topology for non-chat admission tests.
 fn embedded_non_chat_test_mode(config: skippy_protocol::StageConfig) -> InferenceBackendMode {
     let upstream_return_target =
@@ -413,6 +435,28 @@ fn embedded_non_chat_test_mode(config: skippy_protocol::StageConfig) -> Inferenc
         prediction_returns: None,
         upstream_return_target,
     }
+}
+
+#[test]
+/// A capacity reservation shrinks only as the session it names is filled.
+fn text_requests_reserve_capacity_for_the_session_they_fill() {
+    let ids =
+        InferenceGenerationIds::new_with_trust(InferenceCacheHints::default(), None, false, None);
+    let mut config = hooks_test_backend(None).config.clone();
+    assert_eq!(
+        embedded_non_chat_test_mode(config.clone()).runtime_session_key(&ids),
+        ids.session_label
+    );
+    config.downstream = Some(skippy_protocol::PeerConfig {
+        persistent_lane_marker: false,
+        stage_id: "stage-1".to_string(),
+        stage_index: 1,
+        endpoint: "127.0.0.1:0".to_string(),
+    });
+    assert_eq!(
+        embedded_non_chat_test_mode(config).runtime_session_key(&ids),
+        ids.session_id_string()
+    );
 }
 
 #[test]

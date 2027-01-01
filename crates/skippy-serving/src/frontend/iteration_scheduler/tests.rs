@@ -1074,6 +1074,75 @@ fn scheduler_with_full_queue() -> (IterationScheduler, std_mpsc::Receiver<Schedu
 }
 
 #[test]
+fn withdrawn_cache_request_releases_only_unstarted_staging() {
+    use crate::kv_integration::restore_fixture;
+
+    let root = tempfile::tempdir().unwrap();
+    let (kv, identity) = restore_fixture::fixture(root.path());
+    restore_fixture::spill(&kv, &identity);
+    let (scheduler, receiver) = scheduler_with_full_queue();
+    drop(receiver.recv().unwrap());
+    for importing in [false, true] {
+        let cancellation = skippy_inference_api::CancellationToken::new();
+        let request_cancel = cancellation.clone();
+        let prepared = kv.prepare_local_restore(std::slice::from_ref(&identity));
+        let request_scheduler = scheduler.clone();
+        let (started, ready) = std_mpsc::channel();
+        let (finish, release) = std_mpsc::channel();
+        let request = thread::spawn(move || {
+            request_scheduler.execute_cache_aware_runtime_timed(
+                "staged-cache",
+                cache_runtime::CacheAwareRuntimeRequest {
+                    operation_id: "staged-cache".into(),
+                    deadline: Instant::now() + Duration::from_secs(30),
+                    cancellation: Some(&request_cancel),
+                    prompt_tokens: Arc::from([1]),
+                    priority: 0,
+                    scheduling: CacheSchedulingPolicy::Cooperative,
+                    refresh_affinity: Box::new(skippy_scheduler::CacheAffinity::default),
+                    prepared: Some(prepared),
+                },
+                move |_, _, prepared| {
+                    started.send(()).unwrap();
+                    release.recv().unwrap();
+                    drop(prepared);
+                    Ok(())
+                },
+            )
+        });
+        let SchedulerCommand::ExecuteCacheAwareRuntime(operation, ..) =
+            receiver.recv_timeout(Duration::from_secs(5)).unwrap()
+        else {
+            panic!("expected a staged restore");
+        };
+        assert_eq!(kv.inflight_fills.lock().unwrap().len(), 1);
+        let worker = if importing {
+            let worker = thread::spawn(move || {
+                let runtime = Arc::new(Mutex::new(RuntimeState::new_modelless_for_test(1)));
+                (operation.run)(&runtime);
+            });
+            ready.recv_timeout(Duration::from_secs(5)).unwrap();
+            Some(worker)
+        } else {
+            None
+        };
+        cancellation.cancel();
+        assert!(request.join().unwrap().is_err());
+        assert_eq!(
+            kv.inflight_fills.lock().unwrap().len(),
+            usize::from(importing)
+        );
+        if let Some(worker) = worker {
+            finish.send(()).unwrap();
+            worker.join().unwrap();
+        }
+        assert!(kv.inflight_fills.lock().unwrap().is_empty());
+    }
+    drop(kv);
+    root.close().unwrap();
+}
+
+#[test]
 fn bounded_command_queue_fails_closed_with_overload() {
     let (scheduler, receiver) = scheduler_with_full_queue();
 

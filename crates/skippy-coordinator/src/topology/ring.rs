@@ -16,7 +16,7 @@ const EXACT_RING_MAX_NODES: usize = 6;
 /// Symmetric pairwise round-trip times between nodes, in milliseconds.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct PairwiseRtt {
-    rtt_ms: HashMap<(String, String), u32>,
+    rtt_ms: HashMap<String, HashMap<String, u32>>,
 }
 
 impl PairwiseRtt {
@@ -31,8 +31,9 @@ impl PairwiseRtt {
         if a == b {
             return;
         }
-        let key = Self::key(a, b);
-        let entry = self.rtt_ms.entry(key).or_insert(rtt_ms);
+        let (a, b) = Self::key(a, b);
+        let peers = self.rtt_ms.entry(a.to_owned()).or_default();
+        let entry = peers.entry(b.to_owned()).or_insert(rtt_ms);
         *entry = (*entry).max(rtt_ms);
     }
 
@@ -40,7 +41,8 @@ impl PairwiseRtt {
         if a == b {
             return Some(0);
         }
-        self.rtt_ms.get(&Self::key(a, b)).copied()
+        let (a, b) = Self::key(a, b);
+        self.rtt_ms.get(a)?.get(b).copied()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -69,12 +71,8 @@ impl PairwiseRtt {
         Some(total)
     }
 
-    fn key(a: &str, b: &str) -> (String, String) {
-        if a <= b {
-            (a.to_string(), b.to_string())
-        } else {
-            (b.to_string(), a.to_string())
-        }
+    fn key<'a>(a: &'a str, b: &'a str) -> (&'a str, &'a str) {
+        if a <= b { (a, b) } else { (b, a) }
     }
 }
 
@@ -160,20 +158,21 @@ fn heuristic_ring<'a>(rtt: &PairwiseRtt, head: &'a str, rest: &[&'a str]) -> Vec
             .expect("remaining is not empty");
         order.push(remaining.remove(index));
     }
-    let cost = |order: &[&str]| rtt.ring_rtt_ms(order).unwrap_or(u32::MAX);
-    let mut best = cost(&order);
+    // The matrix is complete and symmetric. Reversing a segment only
+    // changes its two boundary edges, including the return to stage zero.
+    let edge = |a, b| u64::from(rtt.get(a, b).expect("complete RTT matrix"));
     loop {
         let mut improved = false;
         // Position 0 stays pinned; reverse every segment i..=j inside the tail.
         for i in 1..order.len().saturating_sub(1) {
             for j in i + 1..order.len() {
-                order[i..=j].reverse();
-                let candidate = cost(&order);
-                if candidate < best {
-                    best = candidate;
-                    improved = true;
-                } else {
+                let before = order[i - 1];
+                let after = order[(j + 1) % order.len()];
+                let old = edge(before, order[i]) + edge(order[j], after);
+                let new = edge(before, order[j]) + edge(order[i], after);
+                if new < old {
                     order[i..=j].reverse();
+                    improved = true;
                 }
             }
         }

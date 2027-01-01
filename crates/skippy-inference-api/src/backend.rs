@@ -148,6 +148,7 @@ pub struct InferenceRequestContext {
     request_id: Option<RequestId>,
     exchange_id: Arc<OnceLock<String>>,
     stream_usage_observation: bool,
+    stream_delta_usage: bool,
     trusted_agent_session: bool,
     execution_scope: Option<crate::InferenceExecutionScope>,
     execution_lease: Option<Arc<dyn crate::InferenceExecutionLease>>,
@@ -184,6 +185,21 @@ impl InferenceRequestContext {
     /// Return whether an HTTP adapter requested internal stream usage.
     pub fn observes_stream_usage(&self) -> bool {
         self.stream_usage_observation
+    }
+
+    /// Ask the backend to state usage on the content events of a chat stream
+    /// ([`crate::STREAM_DELTA_USAGE_HEADER`]).
+    #[must_use]
+    pub fn with_stream_delta_usage(mut self, stream_delta_usage: bool) -> Self {
+        self.stream_delta_usage = stream_delta_usage;
+        self
+    }
+
+    /// Return whether content events should state usage: the completion tokens
+    /// behind all the text sent up to and including the event.
+    #[must_use]
+    pub fn wants_stream_delta_usage(&self) -> bool {
+        self.stream_delta_usage
     }
 
     pub(crate) fn with_trusted_agent_session(mut self) -> Self {
@@ -302,6 +318,7 @@ impl Default for InferenceRequestContext {
             request_id: None,
             exchange_id: Arc::new(OnceLock::new()),
             stream_usage_observation: false,
+            stream_delta_usage: false,
             trusted_agent_session: false,
             execution_scope: None,
             execution_lease: None,
@@ -365,6 +382,16 @@ pub trait InferenceBackend: Send + Sync + 'static {
         request: GenerationRequest,
         context: InferenceRequestContext,
     ) -> InferenceResult<GenerationEventStream>;
+
+    /// Check a validated `/v1/completions` request once, before the frontend
+    /// fans batched prompts or `n > 1` out into separate generations, so a
+    /// shape the backend cannot serve fails before any generation starts.
+    /// The default accepts every request. Transparent wrappers should
+    /// delegate to the backend they wrap; one that does not falls back to
+    /// this default, so backends must still reject such shapes when called.
+    fn validate_completion(&self, _request: &CompletionRequest) -> InferenceResult<()> {
+        Ok(())
+    }
 
     async fn completion(&self, _request: CompletionRequest) -> InferenceResult<CompletionResponse> {
         Err(InferenceError::unsupported(

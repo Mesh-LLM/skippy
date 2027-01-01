@@ -635,6 +635,39 @@ pub fn segment_digest(bytes: &[u8]) -> String {
     blake3::hash(bytes).to_hex().to_string()
 }
 
+/// A durable read proved that a host mirror can no longer be trusted.
+/// Other failures, including unavailable storage and bounded-read refusals,
+/// leave an independently validated host copy usable.
+#[derive(Debug)]
+pub enum L3RestoreInvalidation {
+    MissingManifest(anyhow::Error),
+    Corrupt(anyhow::Error),
+}
+
+impl L3RestoreInvalidation {
+    pub(crate) fn corrupt(error: anyhow::Error) -> anyhow::Error {
+        Self::Corrupt(error).into()
+    }
+
+    fn detail(&self) -> &anyhow::Error {
+        match self {
+            Self::MissingManifest(error) | Self::Corrupt(error) => error,
+        }
+    }
+}
+
+impl std::fmt::Display for L3RestoreInvalidation {
+    fn fmt(&self, output: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Display::fmt(self.detail(), output)
+    }
+}
+
+impl std::error::Error for L3RestoreInvalidation {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        self.detail().source()
+    }
+}
+
 /// Another process has the exclusive lock for this cache directory.
 #[derive(Debug)]
 pub struct CacheRootInUse(PathBuf);
@@ -1230,7 +1263,9 @@ impl HandoffSegmentStore {
         let bytes = fs::read(&path).with_context(|| format!("failed to read segment {digest}"))?;
         if segment_digest(&bytes) != digest {
             self.quarantine(&path)?;
-            bail!("segment {digest} failed digest verification on read and was quarantined");
+            return Err(L3RestoreInvalidation::corrupt(anyhow::anyhow!(
+                "segment {digest} failed digest verification on read and was quarantined"
+            )));
         }
         Ok(bytes)
     }
@@ -1563,21 +1598,22 @@ impl HandoffSegmentStore {
         let mut expected_offset = 0u64;
         for segment in &manifest.segments {
             if segment.offset != expected_offset {
-                bail!(
+                return Err(L3RestoreInvalidation::corrupt(anyhow::anyhow!(
                     "segment {} offset {} does not match assembled length {expected_offset}",
                     segment.index,
                     segment.offset,
-                );
+                )));
             }
             expected_offset = expected_offset
                 .checked_add(segment.bytes)
-                .context("assembled payload size overflows")?;
+                .context("assembled payload size overflows")
+                .map_err(L3RestoreInvalidation::corrupt)?;
         }
         if expected_offset != manifest.total_bytes {
-            bail!(
+            return Err(L3RestoreInvalidation::corrupt(anyhow::anyhow!(
                 "assembled {expected_offset} bytes but manifest records {}",
                 manifest.total_bytes
-            );
+            )));
         }
         let mut packed_requests = Vec::new();
         for (segment, location) in manifest.segments.iter().zip(&locations) {
@@ -1600,18 +1636,22 @@ impl HandoffSegmentStore {
         }
         self.append_packed(&packed_requests, &mut payload, payload_hasher.as_mut())?;
         if payload.len() != total {
-            bail!(
+            return Err(L3RestoreInvalidation::corrupt(anyhow::anyhow!(
                 "assembled {} bytes but manifest records {total}",
                 payload.len()
-            );
+            )));
         }
         match payload_hasher {
             Some(hasher) => {
                 if hasher.finalize().to_hex().as_str() != manifest.payload_digest {
-                    bail!("assembled payload failed manifest digest verification");
+                    return Err(L3RestoreInvalidation::corrupt(anyhow::anyhow!(
+                        "assembled payload failed manifest digest verification"
+                    )));
                 }
             }
-            None => manifest.validate_chain()?,
+            None => manifest
+                .validate_chain()
+                .map_err(L3RestoreInvalidation::corrupt)?,
         }
         Ok(payload)
     }
@@ -2453,9 +2493,11 @@ fn validate_manifest_compatibility(manifest: &HandoffManifest) -> Result<()> {
         );
     }
     if per_segment_identity_version(manifest.version) {
-        require_per_segment_identities(manifest)?;
+        require_per_segment_identities(manifest).map_err(L3RestoreInvalidation::corrupt)?;
     }
-    manifest.validate_chain()?;
+    manifest
+        .validate_chain()
+        .map_err(L3RestoreInvalidation::corrupt)?;
     reject_unsupported_codec(manifest)?;
     reject_unsupported_segment_codecs(manifest)
 }
@@ -2471,11 +2513,11 @@ fn decode_manifest(payload_digest: &str, bytes: &[u8]) -> Result<HandoffManifest
             // may not decode — reject, never default to raw or to the payload
             // codec.
             if manifest.codec.is_none() {
-                bail!(
+                return Err(L3RestoreInvalidation::corrupt(anyhow::anyhow!(
                     "manifest {payload_digest} at version {MANIFEST_VERSION} is missing its required codec identity"
-                );
+                )));
             }
-            require_per_segment_identities(&manifest)?;
+            require_per_segment_identities(&manifest).map_err(L3RestoreInvalidation::corrupt)?;
         }
         LEGACY_PER_SEGMENT_IDENTITY_MANIFEST_VERSION => {
             // The per-segment format without chains is read-only. It carries
@@ -2483,11 +2525,11 @@ fn decode_manifest(payload_digest: &str, bytes: &[u8]) -> Result<HandoffManifest
             // stripped payload codec or segment identity is rejected the same
             // way rather than reinterpreted.
             if manifest.codec.is_none() {
-                bail!(
+                return Err(L3RestoreInvalidation::corrupt(anyhow::anyhow!(
                     "manifest {payload_digest} at version {LEGACY_PER_SEGMENT_IDENTITY_MANIFEST_VERSION} is missing its required codec identity"
-                );
+                )));
             }
-            require_per_segment_identities(&manifest)?;
+            require_per_segment_identities(&manifest).map_err(L3RestoreInvalidation::corrupt)?;
         }
         LEGACY_PAYLOAD_CODEC_MANIFEST_VERSION => {
             // Payload-level codec format: codec identity is carried once at the payload
@@ -2496,9 +2538,9 @@ fn decode_manifest(payload_digest: &str, bytes: &[u8]) -> Result<HandoffManifest
             // current), and no per-segment identity exists to normalize —
             // the payload gate below covers what the segments decode as.
             if manifest.codec.is_none() {
-                bail!(
+                return Err(L3RestoreInvalidation::corrupt(anyhow::anyhow!(
                     "manifest {payload_digest} at version {LEGACY_PAYLOAD_CODEC_MANIFEST_VERSION} is missing its required codec identity"
-                );
+                )));
             }
         }
         LEGACY_MANIFEST_VERSION => {
@@ -2521,7 +2563,9 @@ fn decode_manifest(payload_digest: &str, bytes: &[u8]) -> Result<HandoffManifest
     }
     // Only the current version may carry a chain; a chain on a legacy
     // version is a record this format never wrote.
-    manifest.validate_chain()?;
+    manifest
+        .validate_chain()
+        .map_err(L3RestoreInvalidation::corrupt)?;
     // Central capability gate: no load entry point returns a manifest whose
     // codecs this build cannot decode. Startup reconciliation quarantines it,
     // manifest_for_prefix prunes the link and falls back to a shorter prefix,
@@ -2529,10 +2573,10 @@ fn decode_manifest(payload_digest: &str, bytes: &[u8]) -> Result<HandoffManifest
     reject_unsupported_codec(&manifest)?;
     reject_unsupported_segment_codecs(&manifest)?;
     if manifest.payload_digest != payload_digest {
-        bail!(
+        return Err(L3RestoreInvalidation::corrupt(anyhow::anyhow!(
             "manifest key {payload_digest} disagrees with payload digest {}",
             manifest.payload_digest
-        );
+        )));
     }
     Ok(manifest)
 }

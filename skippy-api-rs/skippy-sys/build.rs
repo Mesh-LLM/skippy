@@ -87,6 +87,10 @@ fn main() {
         .flag_if_supported("-Wextra")
         .flag_if_supported("-Wpedantic")
         .flag_if_supported("-Werror")
+        // GCC reports the generated rust::Vec<T> constructor, which hands its own
+        // storage to Rust to initialise through a pointer to const. The report is
+        // a false positive in cxx's output: https://github.com/dtolnay/cxx/issues/1769
+        .flag_if_supported("-Wno-error=maybe-uninitialized")
         .compile("skippy_sys_bridge");
 }
 

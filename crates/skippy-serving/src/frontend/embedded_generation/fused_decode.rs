@@ -7,7 +7,6 @@ pub(super) struct FusedFirstDecodeContext<'a, 'request, F> {
     pub(super) native_mtp: &'a mut NativeMtpVerifier,
     pub(super) current: &'a mut i32,
     pub(super) decoded_tokens: &'a mut usize,
-    pub(super) exact_replay_tokens: &'a mut Vec<i32>,
     pub(super) context_tokens: &'a mut Vec<i32>,
     pub(super) decode_stage0_compute_ms: &'a mut f64,
     pub(super) decode_runtime_lock_wait_ms: &'a mut f64,
@@ -36,7 +35,6 @@ where
         native_mtp,
         current,
         decoded_tokens,
-        exact_replay_tokens,
         context_tokens,
         decode_stage0_compute_ms,
         decode_runtime_lock_wait_ms,
@@ -75,7 +73,6 @@ where
                 break;
             }
             *current = token;
-            exact_replay_tokens.push(*current);
             context_tokens.push(*current);
             let native_mtp_decision = native_mtp.observe_target_token(
                 *current,

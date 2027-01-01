@@ -9,6 +9,19 @@ mod native;
 mod pipeline;
 mod serial;
 
+/// KV cells kept free for the next answer tokens of each lane. They are checked
+/// every half of it, so the other half covers verify windows in flight.
+const ANSWER_ROOM_TOKENS: usize = crate::frontend::DECODE_BATCH_HEADROOM_TOKENS;
+
+/// Cells to keep free before a lane decodes on. The other lanes write to the
+/// same pool until its next check.
+fn answer_room(remaining_tokens: usize, lane_count: u32) -> u64 {
+    let other_lanes = u64::from(lane_count.saturating_sub(1));
+    other_lanes
+        .saturating_mul(ANSWER_ROOM_TOKENS as u64)
+        .saturating_add(remaining_tokens.min(ANSWER_ROOM_TOKENS) as u64)
+}
+
 pub(super) struct EmbeddedDecodeInput<'a, 'request> {
     pub(super) request: &'a EmbeddedStageZeroGeneration<'request>,
     pub(super) downstream: &'a mut TcpStream,
@@ -51,7 +64,6 @@ pub(super) fn run_embedded_decode(
             .expect("checked non-empty prompt"),
         context: request.prompt_token_ids.to_vec(),
         decoded: 0,
-        exact_replay: Vec::new(),
     };
     let mut message = ReusableDecodeMessage::new(ReusableDecodeMessageArgs {
         request_id: request.ids.request_id,
@@ -88,7 +100,6 @@ pub(super) fn run_embedded_decode(
             native_mtp: &mut native_mtp,
             current: &mut tokens.current,
             decoded_tokens: &mut tokens.decoded,
-            exact_replay_tokens: &mut tokens.exact_replay,
             context_tokens: &mut tokens.context,
             decode_stage0_compute_ms: &mut metrics.stage0_compute_ms,
             decode_runtime_lock_wait_ms: &mut metrics.runtime_lock_wait_ms,
@@ -146,6 +157,7 @@ pub(super) fn run_embedded_decode(
         native,
         draft,
         pipeline,
+        next_room_check: 0,
     };
     decode.run(fused_reached_stop, lifecycle_cancelled, on_token)?;
     decode.finish(cache_stats, decode_timer)
@@ -165,13 +177,15 @@ struct DecodeLoop<'a, 'request> {
     // Drop outstanding verification and its writer before releasing the draft lock.
     pipeline: VerifyPipeline,
     draft: DraftDecode<'a>,
+    /// Decoded tokens at which the answer's room is checked again.
+    next_room_check: usize,
 }
 
 struct DecodeTokens {
     current: i32,
     decoded: usize,
+    /// The prompt, then every committed token.
     context: Vec<i32>,
-    exact_replay: Vec<i32>,
 }
 
 #[derive(Default)]
@@ -428,6 +442,7 @@ impl DecodeLoop<'_, '_> {
                 *lifecycle_cancelled = true;
                 break;
             }
+            self.keep_answer_room()?;
             let token_timer = PhaseTimer::start();
             let remaining = (self.request.max_tokens as usize).saturating_sub(self.tokens.decoded);
             let split_dflash_drafts = self.native.next_split_dflash_drafts(remaining);
@@ -475,6 +490,21 @@ impl DecodeLoop<'_, '_> {
             }
         }
         Ok(())
+    }
+
+    /// Evict cached prefixes before a long answer runs out of cells. Stage 0
+    /// evicts nowhere else once the prompt is prefilled.
+    fn keep_answer_room(&mut self) -> InferenceResult<()> {
+        if self.tokens.decoded < self.next_room_check {
+            return Ok(());
+        }
+        self.next_room_check = self.tokens.decoded + ANSWER_ROOM_TOKENS / 2;
+        let remaining = (self.request.max_tokens as usize).saturating_sub(self.tokens.decoded);
+        self.backend.evict_embedded_stage0_resident_prefix(
+            self.session_key,
+            self.request.ids,
+            answer_room(remaining, self.request.config.lane_count),
+        )
     }
 
     fn finish(
@@ -541,5 +571,18 @@ impl DecodeLoop<'_, '_> {
             },
         );
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ANSWER_ROOM_TOKENS, answer_room};
+
+    #[test]
+    fn an_answer_keeps_room_for_the_lanes_that_share_its_pool() {
+        let room = ANSWER_ROOM_TOKENS as u64;
+        assert_eq!(answer_room(4_096, 1), room);
+        assert_eq!(answer_room(100, 1), 100);
+        assert_eq!(answer_room(100, 4), 3 * room + 100);
     }
 }

@@ -113,35 +113,20 @@ pub fn resolve_local_package_files(
         .pointer("/shared/metadata/path")
         .and_then(|v| v.as_str())
         .context("manifest missing /shared/metadata/path")?;
-    let metadata_path = safe_manifest_file_path(metadata_path)?;
-    anyhow::ensure!(
-        package_dir.join(&metadata_path).is_file(),
-        "missing shared metadata: {}",
-        metadata_path.display()
-    );
+    ensure_package_file(package_dir, "shared metadata", metadata_path)?;
     if include_embeddings
         && let Some(path) = manifest
             .pointer("/shared/embeddings/path")
             .and_then(|v| v.as_str())
     {
-        let path = safe_manifest_file_path(path)?;
-        anyhow::ensure!(
-            package_dir.join(&path).is_file(),
-            "missing shared embeddings: {}",
-            path.display()
-        );
+        ensure_package_file(package_dir, "shared embeddings", path)?;
     }
     if include_output
         && let Some(path) = manifest
             .pointer("/shared/output/path")
             .and_then(|v| v.as_str())
     {
-        let path = safe_manifest_file_path(path)?;
-        anyhow::ensure!(
-            package_dir.join(&path).is_file(),
-            "missing shared output: {}",
-            path.display()
-        );
+        ensure_package_file(package_dir, "shared output", path)?;
     }
     // Verify needed layer files exist
     if let Some(layers) = manifest.get("layers").and_then(|l| l.as_array()) {
@@ -154,12 +139,7 @@ pub fn resolve_local_package_files(
                 && idx < layer_end
                 && let Some(path) = layer.get("path").and_then(|a| a.as_str())
             {
-                let path = safe_manifest_file_path(path)?;
-                anyhow::ensure!(
-                    package_dir.join(&path).is_file(),
-                    "missing layer file: {}",
-                    path.display()
-                );
+                ensure_package_file(package_dir, "layer file", path)?;
             }
         }
     }
@@ -253,12 +233,21 @@ pub fn verify_resolved_hf_package_files(
     Ok(local_ref)
 }
 
-fn missing_cached_package_artifact(error: &anyhow::Error) -> bool {
-    let message = error.to_string();
-    message.starts_with("missing shared metadata:")
-        || message.starts_with("missing shared embeddings:")
-        || message.starts_with("missing shared output:")
-        || message.starts_with("missing layer file:")
+/// A file the manifest declares is absent from the package directory. A cached
+/// snapshot in this state is incomplete rather than invalid: it can be fetched.
+#[derive(Debug, thiserror::Error)]
+#[error("missing {kind}: {}", .path.display())]
+struct MissingPackageFile {
+    kind: &'static str,
+    path: PathBuf,
+}
+
+fn ensure_package_file(package_dir: &Path, kind: &'static str, path: &str) -> Result<()> {
+    let path = safe_manifest_file_path(path)?;
+    if package_dir.join(&path).is_file() {
+        return Ok(());
+    }
+    Err(MissingPackageFile { kind, path }.into())
 }
 
 pub fn verify_cached_hf_package_files(
@@ -278,7 +267,7 @@ pub fn verify_cached_hf_package_files(
         integrity_cache,
     ) {
         Ok(local_ref) => Ok(Some(local_ref)),
-        Err(error) if missing_cached_package_artifact(&error) => {
+        Err(error) if error.is::<MissingPackageFile>() => {
             tracing::debug!(
                 package_dir = %package_dir.display(),
                 error = %error,
@@ -296,6 +285,13 @@ pub fn manifest_artifact_bytes(artifact: &serde_json::Value) -> Option<u64> {
         .and_then(|value| value.as_u64())
 }
 
+pub fn manifest_artifact_sha256(artifact: &serde_json::Value) -> Option<String> {
+    artifact
+        .get("sha256")
+        .and_then(|value| value.as_str())
+        .map(str::to_string)
+}
+
 fn verify_package_v2_metadata(package_dir: &Path, manifest_bytes: &[u8]) -> Result<()> {
     let manifest: PackageManifestV2 =
         serde_json::from_slice(manifest_bytes).context("parse package-v2 manifest")?;
@@ -303,6 +299,7 @@ fn verify_package_v2_metadata(package_dir: &Path, manifest_bytes: &[u8]) -> Resu
         .validate_root()
         .context("validate package-v2 manifest")?;
     let artifact = super::metadata::metadata_artifact(&manifest)?;
+    ensure_package_file(package_dir, "shared metadata", &artifact.path)?;
     verify_package_v2_artifact(package_dir, artifact)?;
     skippy_model::package_carrier::resolve_package_carrier_from_dir(manifest, package_dir)
         .context("resolve package-v2 metadata carrier")?;

@@ -6,33 +6,11 @@
 //! a generation lane busy almost indefinitely. Requests are bounded here, and
 //! each check only searches the text a new token could have completed.
 
-use skippy_inference_api::{InferenceError, InferenceResult, StopSequence};
-
-/// Most stop sequences one request may set.
-pub(super) const MAX_STOP_SEQUENCES: usize = 64;
-/// Longest stop sequence a request may set, in bytes.
-pub(super) const MAX_STOP_SEQUENCE_BYTES: usize = 1024;
+use skippy_inference_api::{InferenceResult, StopSequence};
 
 /// Rejects a request whose stop sequences exceed the count or length limits.
 pub(super) fn validate_stop_sequences(stop: Option<&StopSequence>) -> InferenceResult<()> {
-    let Some(stop) = stop else {
-        return Ok(());
-    };
-    let values = stop.values();
-    if values.len() > MAX_STOP_SEQUENCES {
-        return Err(InferenceError::invalid_request(format!(
-            "stop supports at most {MAX_STOP_SEQUENCES} sequences"
-        )));
-    }
-    if values
-        .iter()
-        .any(|value| value.len() > MAX_STOP_SEQUENCE_BYTES)
-    {
-        return Err(InferenceError::invalid_request(format!(
-            "each stop sequence must be at most {MAX_STOP_SEQUENCE_BYTES} bytes"
-        )));
-    }
-    Ok(())
+    stop.map_or(Ok(()), StopSequence::validate_limits)
 }
 
 /// Returns whether a stop sequence ends inside `text[searched_len..]`.
@@ -58,12 +36,30 @@ pub(super) fn stop_in_new_text(
         .any(|stop| !stop.is_empty() && window.contains(stop))
 }
 
+/// Returns where the end of `text` may be the start of a stop sequence:
+/// everything from there on is one's beginning. Without such an end it is
+/// `text.len()`.
+///
+/// `sent_len` is the result for a shorter `text`. The text before it starts no
+/// stop sequence, and more text cannot change that, so the result only grows
+/// and each byte is ruled out once.
+pub(super) fn possible_stop_start(text: &str, sent_len: usize, stop_values: &[&str]) -> usize {
+    (sent_len..text.len())
+        .find(|&start| {
+            text.get(start..)
+                .is_some_and(|end| stop_values.iter().any(|stop| stop.starts_with(end)))
+        })
+        .unwrap_or(text.len())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn rejects_too_many_or_too_long_stop_sequences() {
+        const MAX_STOP_SEQUENCES: usize = StopSequence::MAX_SEQUENCES;
+        const MAX_STOP_SEQUENCE_BYTES: usize = StopSequence::MAX_SEQUENCE_BYTES;
         let at_limit = StopSequence::Many(vec!["x".to_string(); MAX_STOP_SEQUENCES]);
         validate_stop_sequences(Some(&at_limit)).unwrap();
         let too_many = StopSequence::Many(vec!["x".to_string(); MAX_STOP_SEQUENCES + 1]);
@@ -91,6 +87,24 @@ mod tests {
         // next check only looks at the tail a new token could complete.
         let text = format!("STOP{}", "a".repeat(100));
         assert!(!stop_in_new_text(&text, text.len() - 1, &["STOP"], 4));
+    }
+
+    #[test]
+    fn only_the_start_of_a_stop_can_wait() {
+        let stops = ["", "STOP", "été"];
+        for (text, sent_len, start) in [
+            ("", 0, 0),
+            ("hello", 0, 5),
+            ("hello S", 5, 6),
+            ("hello STO", 6, 6),
+            ("SSTO", 0, 1),
+            ("STO STAY", 0, 8),
+            ("un é", 0, 3),
+            ("un è", 3, 5),
+        ] {
+            assert_eq!(possible_stop_start(text, sent_len, &stops), start, "{text}");
+        }
+        assert_eq!(possible_stop_start("hello", 2, &[]), 5);
     }
 
     #[test]

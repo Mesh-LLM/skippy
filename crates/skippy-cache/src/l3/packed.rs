@@ -15,7 +15,7 @@ use std::{
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
-use super::{segment_digest, tempfile_in, write_atomically};
+use super::{L3RestoreInvalidation, segment_digest, tempfile_in, write_atomically};
 use crate::fsinfo;
 
 pub(super) const PACK_DIR: &str = "packs";
@@ -390,7 +390,9 @@ impl PackedSegmentStore {
                     .read_to_end(output)
                     .context("failed to read packed payload range")?;
                 if read != run_bytes {
-                    bail!("packed payload range ended after {read} of {run_bytes} bytes");
+                    return Err(L3RestoreInvalidation::corrupt(anyhow::anyhow!(
+                        "packed payload range ended after {read} of {run_bytes} bytes"
+                    )));
                 }
 
                 for request in &requests[first..last] {
@@ -407,10 +409,10 @@ impl PackedSegmentStore {
                         .get(start..end)
                         .context("segment output range exceeds payload")?;
                     if segment_digest(bytes) != request.digest {
-                        bail!(
+                        return Err(L3RestoreInvalidation::corrupt(anyhow::anyhow!(
                             "packed segment {} failed digest verification",
                             request.digest
-                        );
+                        )));
                     }
                 }
                 if let Some(hasher) = payload_hasher.as_deref_mut() {

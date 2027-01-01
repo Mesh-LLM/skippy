@@ -18,6 +18,14 @@ Shared Skippy model preparation. `SingleStageOptions` and a resolved `StageSourc
 
 `stage_load` builds admitted stage configs from neutral options, verified resident tensor names and activation frontiers. An embedding application maps its control requests and peer endpoints into these types; no coordinator identity, lease or iroh type crosses this boundary. `materialization` resolves local package-v2 closures, verifies required artifacts and preserves metadata-first ordering. `materialization::file_matches_sha256` remembers, per process, each file it hashed to an expected digest; a later check skips the read while the file's strong fingerprint (size, mtime, change time, device, inode) is unchanged and was settled for two seconds when recorded. `package::acquisition::remote::PackageAcquisition` owns network acquisition; callers supply progress observers.
 
+For memory-constrained splits, `realize_stage_admissions_with_limits` and `realize_direct_gguf_stage_admissions_with_limits` take model tensor budgets in stage order. Subtract KV, runtime headroom, recurrent state and any draft reserve first. Admission verifies the distinct tensor bytes in each realized graph before returning descriptors. The budget stays local and does not change the wire format.
+
+The first stage holds the input token table. A tied output head or a NextN block without its own table also needs a copy on the final stage. `package::split_dflash_borrowed_tensor_bytes` includes the table only if the draft adds it to that stage. Use `package::input_lookup_bytes` to estimate decode work for a row lookup while retaining the full table in the memory budget. It returns zero when the table size is unknown.
+
+For placement that can use one stage, pass `input.with_embedding(package::token_embedding(&identity))` to the coordinator. A tied table stays on the output device when both endpoints share a stage. An embedding borrowed only by NextN stays on the input device. Use the same request to recheck a moved cut. A bare layer vector cannot distinguish shared tensors from two equally sized tensors.
+
+For layer offload, `package::split_tail_bytes` separates the final trunk block's NextN weights and output projection in global device order. Subtract their sum from the final trunk cost before assigning those entries to devices. Direct GGUF models use their own shards. Package inventories must match both the original manifest and its metadata digest. Incomplete or stale package layouts return `None`.
+
 The opt-in `direct_graph_admission` test accepts `SKIPPY_TEST_GGUF_PATH` and exercises real native two-stage planning, certification, tensor binding and activation frontiers. Run the complete API test suite with `--include-ignored` only when a prepared static native runtime and the pinned model fixture are available. This planning gate is separate from end-to-end split serving.
 
 `serving::ModelLoadRequest` owns native model loading, graph-bound activation

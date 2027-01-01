@@ -393,7 +393,7 @@ pub(super) fn handle_prefix_cache_control(
             Ok(maybe_prefix_cache_control(
                 &scheduler_config,
                 runtime,
-                prepared.as_ref(),
+                prepared,
                 &scheduler_telemetry,
                 &scheduler_session_key,
                 &scheduler_message,

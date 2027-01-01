@@ -539,6 +539,18 @@ impl KvStageIntegration {
         runtime: &mut crate::frontend::iteration_scheduler::GlobalRuntimeMutation<'_>,
         session_id: &str,
     ) -> Result<ResidentPrefixEviction> {
+        self.evict_resident_prefix_for_decode_frame(runtime, session_id, 0)
+    }
+
+    /// The same headroom ahead of a frame that decodes `frame_tokens` at once.
+    /// A pool no larger than a decode batch has no watermark to hold, so only
+    /// the frame's own cells can tell that a full pool must release a prefix.
+    pub(crate) fn evict_resident_prefix_for_decode_frame(
+        &self,
+        runtime: &mut crate::frontend::iteration_scheduler::GlobalRuntimeMutation<'_>,
+        session_id: &str,
+        frame_tokens: u64,
+    ) -> Result<ResidentPrefixEviction> {
         let decode_batch_tokens = runtime.active_session_batch_size(session_id)? as u64;
         if runtime.kv_pool_tokens() == 0 {
             return self.evict_resident_prefix_for_tokens(runtime, session_id, decode_batch_tokens);
@@ -546,7 +558,7 @@ impl KvStageIntegration {
         let decision = self.admit_resident_capacity(
             runtime,
             session_id,
-            0,
+            frame_tokens,
             decode_batch_tokens,
             decode_batch_tokens,
             None,
@@ -554,6 +566,27 @@ impl KvStageIntegration {
         if !decision.admitted {
             return self.evict_resident_prefix_for_tokens(runtime, session_id, decode_batch_tokens);
         }
+        Ok(ResidentPrefixEviction {
+            target_tokens: decision.required_eviction_tokens,
+            evicted_entries: decision.evicted_entries,
+            evicted_tokens: decision.evicted_tokens,
+        })
+    }
+
+    /// Evict only what the pool lacks for the next `upcoming_tokens` of an
+    /// embedded stage 0. A pool that stays short is left to native decode: the
+    /// demand counts cells promised to other requests, which may finish first.
+    pub(crate) fn evict_resident_prefix_for_stage0(
+        &self,
+        runtime: &mut crate::frontend::iteration_scheduler::GlobalRuntimeMutation<'_>,
+        session_id: &str,
+        upcoming_tokens: u64,
+    ) -> Result<ResidentPrefixEviction> {
+        if runtime.kv_pool_tokens() == 0 {
+            return self.evict_resident_prefix_for_tokens(runtime, session_id, upcoming_tokens);
+        }
+        let decision =
+            self.admit_resident_capacity(runtime, session_id, upcoming_tokens, 0, 0, None)?;
         Ok(ResidentPrefixEviction {
             target_tokens: decision.required_eviction_tokens,
             evicted_entries: decision.evicted_entries,

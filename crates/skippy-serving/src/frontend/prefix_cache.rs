@@ -234,11 +234,12 @@ impl StageOpenAiBackend {
         }
     }
 
+    /// Make room in the KV pool for the next `upcoming_tokens` of a session.
     pub(super) fn evict_embedded_stage0_resident_prefix(
         &self,
         session_id: &str,
         ids: &InferenceGenerationIds,
-        target_tokens: Option<u64>,
+        upcoming_tokens: u64,
     ) -> InferenceResult<()> {
         let Some(kv) = self.kv.as_ref() else {
             return Ok(());
@@ -254,16 +255,11 @@ impl StageOpenAiBackend {
                         .context(
                             "activate embedded stage-0 session before resident-prefix eviction",
                         )?;
-                    if let Some(target_tokens) = target_tokens {
-                        scheduler_kv.evict_resident_prefix_for_tokens(
-                            runtime,
-                            &scheduler_session_id,
-                            target_tokens,
-                        )
-                    } else {
-                        scheduler_kv
-                            .evict_resident_prefix_for_decode_batch(runtime, &scheduler_session_id)
-                    }
+                    scheduler_kv.evict_resident_prefix_for_stage0(
+                        runtime,
+                        &scheduler_session_id,
+                        upcoming_tokens,
+                    )
                 })())
             },
         )?;
@@ -282,7 +278,7 @@ impl StageOpenAiBackend {
             Err(error) => (
                 "error",
                 Some(proactive_eviction_error_kind(error)),
-                target_tokens.unwrap_or_default(),
+                upcoming_tokens,
                 0,
                 0,
             ),

@@ -338,8 +338,8 @@ async fn explicit_text_format_survives_responses_translation() {
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(
-        backend.0.lock().unwrap()[0].response_format,
-        Some(json!({"type":"text"}))
+        backend.0.lock().unwrap()[0].response_format.as_deref(),
+        Some(&json!({"type":"text"}))
     );
 }
 

@@ -1,6 +1,7 @@
 //! Native runtime install option and outcome types.
 
 use serde::{Deserialize, Serialize};
+pub use skippy_native_runtime::NativeRuntimeVerificationPolicy;
 use skippy_native_runtime::{InstalledNativeRuntime, RuntimeSelection};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -9,14 +10,6 @@ pub const NATIVE_RUNTIME_MANIFEST_URL_ENV: &str = "SKIPPY_NATIVE_RUNTIME_MANIFES
 
 pub type NativeRuntimeDownloadProgressCallback =
     Arc<dyn Fn(NativeRuntimeDownloadProgress) + Send + Sync + 'static>;
-
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum NativeRuntimeVerificationPolicy {
-    #[default]
-    RequireChecksum,
-    RequireChecksumAndSignature,
-}
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
