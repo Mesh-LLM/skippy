@@ -29,17 +29,17 @@ serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 skippy-engine = { path = "../skippy-engine" }
-skippy-inference-api = { path = "../skippy-inference-api", version = "0.80.0", default-features = false }
+skippy-inference-api = { path = "../skippy-inference-api", version = "0.80.19", default-features = false }
 thiserror = "2"
 tokio = { version = "1", features = ["rt", "sync"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 minijinja = { version = "=2.24.0", features = ["fuel", "loader"], optional = true }
 minijinja-contrib = { version = "=2.24.0", features = ["pycompat"], optional = true }
-skippy-hardware-profile = { path = "../skippy-hardware-profile", version = "0.80.0", optional = true }
-skippy-native-runtime = { path = "../skippy-native-runtime", version = "0.80.0", optional = true }
-skippy-specialize = { path = "../skippy-specialize", version = "0.80.0", optional = true }
-skippy-tokenizer = { path = "../skippy-tokenizer", version = "0.80.0", optional = true }
+skippy-hardware-profile = { path = "../skippy-hardware-profile", version = "0.80.19", optional = true }
+skippy-native-runtime = { path = "../skippy-native-runtime", version = "0.80.19", optional = true }
+skippy-specialize = { path = "../skippy-specialize", version = "0.80.19", optional = true }
+skippy-tokenizer = { path = "../skippy-tokenizer", version = "0.80.19", optional = true }
 tokenizers = { version = "=0.23.2", default-features = false, features = ["fancy-regex"], optional = true }
 
 [build-dependencies]
@@ -50,9 +50,9 @@ sha2.workspace = true
 axum = "0.8"
 minijinja = { version = "=2.24.0", features = ["fuel", "loader"] }
 minijinja-contrib = { version = "=2.24.0", features = ["pycompat"] }
-skippy-native-runtime = { path = "../skippy-native-runtime", version = "0.80.0" }
-skippy-specialize = { path = "../skippy-specialize", version = "0.80.0" }
-skippy-tokenizer = { path = "../skippy-tokenizer", version = "0.80.0" }
+skippy-native-runtime = { path = "../skippy-native-runtime", version = "0.80.19" }
+skippy-specialize = { path = "../skippy-specialize", version = "0.80.19" }
+skippy-tokenizer = { path = "../skippy-tokenizer", version = "0.80.19" }
 tempfile = "3"
 tokenizers = { version = "=0.23.2", default-features = false, features = ["fancy-regex"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"] }
