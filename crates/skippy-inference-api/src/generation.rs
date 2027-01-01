@@ -18,6 +18,7 @@ pub use response::{
     CapsuleMarker, GeneratedMessage, GenerationChoice, GenerationDelta, GenerationEvent,
     GenerationEventChoice, GenerationResponse, capsule_id_is_valid,
 };
+pub(crate) use response_format::OrderedJson;
 pub use response_format::ResponseFormat;
 
 pub type GenerationEventStream = std::pin::Pin<
