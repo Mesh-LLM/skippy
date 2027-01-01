@@ -273,6 +273,22 @@ impl StageOpenAiBackend {
         let scheduler_prefill_tokens = Arc::clone(prefill_tokens);
         let mut scheduler_cache_stats = std::mem::take(cache_stats);
         let prefill_deadline = self.prefill_deadline(request.prompt_token_ids.len());
+        // Disk metadata probes must not occupy the iteration worker or runtime.
+        // Keep the original deadline: time spent here still consumes its budget.
+        if request
+            .cancellation
+            .is_some_and(skippy_inference_api::CancellationToken::is_cancelled)
+        {
+            return Err(InferenceError::cancelled("request cancelled"));
+        }
+        if let (Some(kv), Some(identities)) = (self.kv.as_ref(), lookup_identities.as_deref()) {
+            self.wait_for_pending_exact_records(
+                kv,
+                identities,
+                request,
+                prefill_deadline.overall(),
+            );
+        }
         let control = CacheRuntimeContext::new(
             request.ids.request_id_string(),
             prefill_deadline.overall(),
@@ -341,6 +357,66 @@ impl StageOpenAiBackend {
         })
     }
 
+    /// Wait, outside the runtime, for a captured exact-state record on the
+    /// prompt's own path that the record worker has not yet published, for
+    /// at most the estimated prefill of the tokens it would save and never
+    /// past `deadline`, the request's prefill deadline. The next request of
+    /// a conversation can arrive right after the previous response, before
+    /// that response's prompt-end checkpoint is published.
+    fn wait_for_pending_exact_records(
+        &self,
+        kv: &crate::kv_integration::KvStageIntegration,
+        identities: &[PrefillKvIdentity],
+        request: &LocalGeneration<'_>,
+        deadline: std::time::Instant,
+    ) {
+        let Some(identity) = identities
+            .iter()
+            .max_by_key(|identity| identity.token_ids.len())
+        else {
+            return;
+        };
+        // A wait must fit inside the request's own budget: time spent here,
+        // including the radix lookup before the wait, consumes the prefill
+        // deadline, so the wait ends by that deadline even when the estimate
+        // alone would allow longer.
+        let outcome = kv.wait_for_pending_exact_record(
+            identity,
+            deadline,
+            |saved_tokens| {
+                self.generation_service_estimator
+                    .estimated_prefill_ms(saved_tokens)
+                    .map(|ms| std::time::Duration::from_secs_f64(ms / 1_000.0))
+            },
+            || {
+                request
+                    .cancellation
+                    .is_some_and(skippy_inference_api::CancellationToken::is_cancelled)
+            },
+        );
+        if let Some(outcome) = outcome
+            && self.telemetry.is_debug_enabled()
+        {
+            let mut attrs = self.openai_attrs(request.ids);
+            attrs.insert(
+                "skippy.kv.decision".to_string(),
+                json!("pending_record_wait"),
+            );
+            attrs.insert(
+                "skippy.kv.pending_tokens".to_string(),
+                json!(outcome.pending_tokens),
+            );
+            attrs.insert(
+                "skippy.kv.waited_ms".to_string(),
+                json!(outcome.waited.as_secs_f64() * 1_000.0),
+            );
+            attrs.insert("skippy.kv.result".to_string(), json!(outcome.end.result()));
+            self.telemetry
+                .emit_debug("stage.openai_kv_lookup_decision", attrs);
+        }
+    }
+
+    /// Queue the prompt-end exact-state recording and decode-batch headroom
     fn advance_deferred_kv_prefill(
         &self,
         request: &LocalGeneration<'_>,
