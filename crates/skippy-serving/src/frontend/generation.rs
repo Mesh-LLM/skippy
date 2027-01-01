@@ -39,9 +39,10 @@ pub use server::{
     serve_embedded_openai_with_shutdown, serve_openai_backend_with_shutdown,
 };
 
+pub(crate) use cache_hints::MAX_EXACT_REPLAY_TOKENS;
 pub(in crate::frontend) use cache_hints::{
     ChainPrefixRestore, GENERATION_RETRY_AFTER_SECS, GenerationCacheStats, InferenceCacheHints,
-    InferenceGenerationIds, MAX_EXACT_REPLAY_TOKENS,
+    InferenceGenerationIds,
 };
 pub(in crate::frontend) use concurrency::*;
 pub(in crate::frontend) use draft_runner::*;

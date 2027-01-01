@@ -128,7 +128,11 @@ impl<'lane> EmbeddedPrefill<'_, '_, 'lane> {
             None => begin_prediction_return_attempt(request, self.lane_scope)?,
         };
         self.report_prefill(prefill_token_count, prefill_timer, &metrics, cache_stats);
-        self.send_generation_config(downstream, &mut metrics)?;
+        let prediction_return_opened = prediction_return_attempt.as_ref().is_some_and(|attempt| {
+            attempt.path()
+                == crate::frontend::decode_scheduler::DirectPredictionReturnPath::UpstreamOpened
+        });
+        self.send_generation_config(downstream, &mut metrics, prediction_return_opened)?;
         Ok(Some(CompletedPrefill {
             token_count: prefill_token_count,
             chain_cache_restored: metrics.chain_cache_restored,
@@ -327,10 +331,8 @@ impl<'lane> EmbeddedPrefill<'_, '_, 'lane> {
                 self.backend.evict_embedded_stage0_resident_prefix(
                     session_key,
                     request.ids,
-                    Some(
-                        u64::try_from(prefill_tokens.len().saturating_sub(pos_start))
-                            .unwrap_or(u64::MAX),
-                    ),
+                    u64::try_from(prefill_tokens.len().saturating_sub(pos_start))
+                        .unwrap_or(u64::MAX),
                 )?;
                 let scheduler_session_key = session_key.to_owned();
                 let scheduler_message = message.clone();
@@ -564,6 +566,7 @@ impl<'lane> EmbeddedPrefill<'_, '_, 'lane> {
         &self,
         downstream: &mut TcpStream,
         metrics: &mut EmbeddedPrefillMetrics,
+        prediction_return_opened: bool,
     ) -> InferenceResult<()> {
         let request = self.request;
         if request
@@ -573,7 +576,6 @@ impl<'lane> EmbeddedPrefill<'_, '_, 'lane> {
             return Err(InferenceError::cancelled("request cancelled"));
         }
         let lane_pool = self.lane_pool;
-        let session_key = self.session_key;
         let request_id = request.ids.request_id;
         let session_id = request.ids.session_id;
         let message = generation_config_message(
@@ -582,6 +584,7 @@ impl<'lane> EmbeddedPrefill<'_, '_, 'lane> {
             request.prompt_token_ids.len(),
             self.wire_sampling.clone(),
             request.chat_sampling_metadata,
+            prediction_return_opened,
         )?;
         let config_write_timer = PhaseTimer::start();
         crate::frontend::backend::write_downstream_or_emit_forward_error(
@@ -645,10 +648,6 @@ impl<'lane> EmbeddedPrefill<'_, '_, 'lane> {
             self.backend
                 .telemetry
                 .emit("stage.openai_prefill_calibration", calibration_attrs);
-        }
-        if metrics.chain_cache_restored {
-            self.backend
-                .evict_embedded_stage0_resident_prefix(session_key, request.ids, None)?;
         }
         Ok(())
     }

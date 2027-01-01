@@ -49,7 +49,6 @@ impl StageOpenAiBackend {
         // Mutable decode loop state
         decoded_tokens: &mut usize,
         context_tokens: &mut Vec<i32>,
-        exact_replay_tokens: &mut Vec<i32>,
         native_mtp: &mut NativeMtpVerifier,
         native_mtp_counters: &mut NativeMtpDecodeCounters,
         native_mtp_reject_cooldown_remaining: &mut usize,
@@ -166,7 +165,6 @@ impl StageOpenAiBackend {
                 current,
                 decoded_tokens,
                 context_tokens,
-                exact_replay_tokens,
             },
             on_token,
         );
@@ -548,7 +546,6 @@ struct VerifyCommitState<'a> {
     current: &'a mut i32,
     decoded_tokens: &'a mut usize,
     context_tokens: &'a mut Vec<i32>,
-    exact_replay_tokens: &'a mut Vec<i32>,
 }
 
 struct VerifyCommit {
@@ -568,7 +565,6 @@ fn commit_verified_tokens(
         current,
         decoded_tokens,
         context_tokens,
-        exact_replay_tokens,
     } = state;
     let mut committed_positions = 0usize;
     let mut reached_stop = false;
@@ -581,7 +577,6 @@ fn commit_verified_tokens(
         *current = token;
         *decoded_tokens += 1;
         committed_positions += 1;
-        exact_replay_tokens.push(*current);
         context_tokens.push(*current);
         match on_token(*current) {
             Ok(TokenControl::Stop) => {

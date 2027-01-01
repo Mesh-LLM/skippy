@@ -46,6 +46,15 @@ reference where it can be verified against a live response:
   `stream_options.include_usage`, every chunk emits `"usage": null` and one
   final usage chunk closes the stream before `[DONE]`; without it the `usage`
   key is absent. The finish chunk precedes the usage chunk.
+- A streamed, single-choice chat request with the header
+  `x-stream-delta-usage: 1` gets `usage` on its content chunks, whether or not
+  it sets `include_usage`, when the backend supports it. `completion_tokens`
+  there counts the tokens behind all the text streamed up to and including
+  that chunk, so a caller whose connection breaks knows what it received. When
+  the output is parsed for tool calls, reasoning, or JSON, the count can also
+  include tokens the parser has read but not released as text. These chunks
+  carry no token details. Reasoning and tool-call chunks, requests with media,
+  and `n` above 1 state no such count.
 - `n` up to 128 fans out. The backend generates one choice at a time; choice
   i uses `seed.wrapping_add(i)`. Non-streaming responses merge usage (prompt
   counted once) and keep the first backend call's id/created. Streaming
@@ -199,7 +208,7 @@ existing callers. Send flat `reasoning_effort` in new Chat Completions clients.
 | `tools` / `tool_choice` | Responses-enforced; Chat backend-gated | Responses validates function identifiers and references at ingress. Its `allowed_tools` keeps the complete `tools` array visible to the backend, reduces only the backend choice to its effective mode, and rejects terminal calls outside the original allowed set. Chat Completions preserves tool settings; the backend decides generation support. |
 | `max_tool_calls` | Responses-enforced | Accepts positive JSON integers through `u64::MAX` or `null`, inherits across continuations, and fails the whole response with `tool_call_limit_exceeded` when generated calls exceed the effective cap. The field is never forwarded to Chat backends. |
 | `parallel_tool_calls` | Responses-enforced | `false` permits at most one function call generated for the current response. The backend still receives the hint, while the ingress rejects a backend that returns multiple calls. Omitted, `true`, and `null` permit multiple calls. |
-| `response_format` | Frontend-compatible | Text and structured-output shapes are parsed and preserved. Backend decides whether constrained decoding is available. |
+| `response_format` | Frontend-compatible | Text and structured-output shapes are parsed and preserved. On Chat Completions the schema keeps its property order for the backend; `/v1/responses` and `/v1/messages` sort it. Backend decides whether constrained decoding is available. Skippy follows references inside the schema, `anyOf`, lists of types and the bounds of an integer, wants every object closed only when `strict` is true, never takes `additionalProperties` other than `false` beside declared properties, and refuses with a 400 the keywords it does not support. A type marked `nullable` can be `null`, and an `enum` beside it has to list `null` too. |
 | OpenAI-style error envelope | Supported | Includes strict `type`, `param`, and `code` fields. Chat validation matches the recorded OpenAI envelopes for missing model, absent `messages` (`missing_required_parameter`), empty `messages` (`empty_array`), out-of-range `temperature`/`top_p`/penalties (`decimal_above_max_value`/`decimal_below_min_value`), `stream_options` without `stream`, and unknown `stream_options` members (`unknown_parameter`). Malformed JSON uses OpenAI's parse-error text without a machine-readable code. `metadata` requires `store` to be enabled. Top-level unknown request fields remain accepted as the internal extension surface (`top_k`, `grammar`, `thinking`, and others). |
 | OpenAI-style HTTP fallbacks | Supported | Unknown routes, unsupported methods, invalid JSON, and oversized JSON return the shared error envelope. |
 | Request body limit | Supported | Configurable via `InferenceFrontendConfig`; defaults to 4 MiB. |

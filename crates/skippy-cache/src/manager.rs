@@ -312,6 +312,21 @@ impl L3CacheManager {
     }
 
     pub(crate) fn benefit_observe_restore(&self, observation: BenefitRestoreObservation) {
+        let mut state = self
+            .inner
+            .benefit_admission
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        Self::record_restore(&mut state, observation);
+    }
+
+    pub(crate) fn try_benefit_observe_restore(&self, observation: BenefitRestoreObservation) {
+        if let Ok(mut state) = self.inner.benefit_admission.try_lock() {
+            Self::record_restore(&mut state, observation);
+        }
+    }
+
+    fn record_restore(state: &mut L3BenefitAdmission, observation: BenefitRestoreObservation) {
         let Some(cold_prefill_cost) = observation
             .cold_prefill_cost
             .filter(|cost| cost.is_finite() && *cost >= 0.0)
@@ -325,11 +340,6 @@ impl L3CacheManager {
             cold_prefill_cost,
             restore_cost: observation.restore_cost,
         };
-        let mut state = self
-            .inner
-            .benefit_admission
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
         state
             .restore_cost_ewma
             .entry(observation.state_identity)
@@ -771,6 +781,51 @@ mod tests {
             drop(manager);
             fs::remove_dir_all(root).unwrap();
         }
+    }
+
+    #[test]
+    fn prepared_restore_observes_without_manifest_or_waiting_for_eviction() {
+        let root = temp_root("prepared-restore");
+        let manager = L3CacheManager::acquire(&root, StoreLimits::new(1_000_000, 0)).unwrap();
+        let stage = manager.tier("state".to_string(), 4);
+        let tokens = [1, 2, 3];
+        stage
+            .spill(
+                "ns",
+                &tokens,
+                &ExactStatePayload::full_state((0..16).collect()),
+                None,
+                None,
+            )
+            .unwrap();
+        let location = stage.locate_longest("ns", &tokens, 1).unwrap().unwrap();
+        let guard = manager.lifecycle_guard();
+        let error = stage.load_bounded_for_restore(&location, 16).err().unwrap();
+        assert!(!error.is::<crate::L3RestoreInvalidation>());
+        drop(guard);
+        let (_, busy) = stage.load_bounded_for_restore(&location, 16).unwrap();
+        let (_, prepared) = stage.load_bounded_for_restore(&location, 16).unwrap();
+        fs::remove_file(
+            root.join("manifests")
+                .join(format!("{}.json", location.manifest_key)),
+        )
+        .unwrap();
+
+        let guard = manager.inner.benefit_admission.lock().unwrap();
+        busy.observe(Some(400.0), std::time::Duration::from_millis(100));
+        drop(guard);
+        assert!(stage.benefit_candidate_cost(Some(400.0)).is_none());
+        prepared.observe(Some(400.0), std::time::Duration::from_millis(25));
+        assert_eq!(
+            stage
+                .benefit_candidate_cost(Some(400.0))
+                .unwrap()
+                .restore_cost,
+            25.0
+        );
+        assert!(stage.benefit_tracks_prefix("ns", &tokens));
+        drop((stage, manager));
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

@@ -32,7 +32,7 @@ pub use l3::{
     CODEC_TURBOQUANT_KV_ENVELOPE, CODEC_TURBOQUANT_KV_ENVELOPE_VERSION, CacheRootInUse, CodecClass,
     GeometryBlock, GeometryKind, HandoffChain, HandoffManifest, HandoffSegmentRef,
     HandoffSegmentStore, KvArchiveCodec, L3EvictionCandidate, L3EvictionRanker,
-    LEGACY_MANIFEST_VERSION, LEGACY_PAYLOAD_CODEC_MANIFEST_VERSION,
+    L3RestoreInvalidation, LEGACY_MANIFEST_VERSION, LEGACY_PAYLOAD_CODEC_MANIFEST_VERSION,
     LEGACY_PER_SEGMENT_IDENTITY_MANIFEST_VERSION, LruEvictionRanker, MANIFEST_VERSION, ManifestPin,
     ModelCharge, ModelLimits, PayloadCodec, PayloadGeometry, Reservation, SegmentCodecIdentity,
     SegmentHold, SegmentPut, StoreLimits, StorePressure, StoreReconciliation, StoreUsage,
@@ -59,8 +59,8 @@ pub use resident::{
 pub use source::{ManifestSource, SegmentSource};
 
 pub use tier::{
-    ChainRef, ChainedDelta, KvArchivePayload, L3Fill, L3Location, L3RestoreShape, L3Status, L3Tier,
-    l3_namespace_key, l3_prefix_key,
+    ChainRef, ChainedDelta, KvArchivePayload, L3Fill, L3Location, L3RestoreBenefit, L3RestoreShape,
+    L3Status, L3Tier, l3_namespace_key, l3_prefix_key,
 };
 
 /// llama.cpp's hard sequence-id capacity for one context.

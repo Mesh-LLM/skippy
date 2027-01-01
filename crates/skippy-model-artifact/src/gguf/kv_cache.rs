@@ -1,4 +1,5 @@
 use super::GgufCompactMeta;
+use std::borrow::Cow;
 
 impl GgufCompactMeta {
     pub fn k_cache_bytes_per_token_f16(&self) -> Option<u64> {
@@ -11,6 +12,61 @@ impl GgufCompactMeta {
 
     pub fn kv_cache_bytes_per_token_f16(&self) -> Option<u64> {
         GgufKvCacheQuant::f16().kv_cache_bytes_per_token(self)
+    }
+
+    fn per_layer_kv_heads(&self) -> Option<Cow<'_, [u32]>> {
+        if self.architecture == "glm-dsa" {
+            return None;
+        }
+        let heads = self.kv_head_counts.as_slice();
+        if heads.is_empty() {
+            return self.hybrid_kv_heads().map(Cow::Owned);
+        }
+        if heads.len() != self.layer_count as usize {
+            return None;
+        }
+        // A zero can mark a recurrent block in a hybrid. Trust it only when
+        // the state allocation accounts for that block and the mask agrees
+        // with the attention blocks. An incomplete header stays conservative.
+        if heads.contains(&0)
+            && (heads.iter().all(|&n| n == 0)
+                || (!self.recurrent_layers.is_empty()
+                    && self.recurrent_layers.len() != heads.len())
+                || heads
+                    .iter()
+                    .zip(self.recurrent_plane_bytes_by_layer())
+                    .any(|(&count, state)| (count == 0) != (state > 0)))
+        {
+            return None;
+        }
+        Some(Cow::Borrowed(heads))
+    }
+
+    /// A scalar head count describes the attention blocks. The hybrid
+    /// backend excludes recurrent blocks from KV and allocates state there.
+    /// The state planner's conservative all-recurrent fallback alone is not
+    /// evidence for removing any KV rows.
+    fn hybrid_kv_heads(&self) -> Option<Vec<u32>> {
+        let trunk = self.executable_layer_count()? as usize;
+        if self.kv_head_count == 0
+            || self.ssm_inner_size == 0
+            || (self.ssm_state_size == 0 && self.ssm_conv_kernel <= 1)
+            || u64::from(self.layer_count) > super::layer_loop::MAX_EXECUTED_LAYER_VISITS
+            || (self.recurrent_layers.is_empty() && self.full_attention_interval == 0)
+            || (!self.recurrent_layers.is_empty()
+                && self.recurrent_layers.len() != self.layer_count as usize)
+        {
+            return None;
+        }
+        let mask = self.recurrent_layer_mask();
+        if mask[trunk..].contains(&true) || !mask.contains(&false) {
+            return None;
+        }
+        Some(
+            mask.into_iter()
+                .map(|state| if state { 0 } else { self.kv_head_count })
+                .collect(),
+        )
     }
 
     fn kv_cache_head_count(&self) -> Option<u32> {
@@ -162,6 +218,34 @@ impl GgufKvCacheQuant {
         cache_bytes_per_token(meta, meta.kv_cache_value_length(), self.v)
     }
 
+    /// KV bytes per token for each stored block, including repeated visits.
+    /// Split stages own ranges of blocks and cannot share a model-wide average.
+    pub fn kv_cache_bytes_per_token_by_layer(self, meta: &GgufCompactMeta) -> Option<Vec<u64>> {
+        // Reject out-of-range metadata before allocating from the header.
+        if meta.executed_layer_visit_count()? > super::layer_loop::MAX_EXECUTED_LAYER_VISITS {
+            return None;
+        }
+        let total = self.kv_cache_bytes_per_token(meta)?;
+        let counts = meta.per_layer_kv_heads();
+        let fallback = meta.kv_cache_head_count()?;
+        let costs = (0..meta.layer_count)
+            .map(|layer| {
+                let heads = counts
+                    .as_deref()
+                    .map_or(fallback, |all| all[layer as usize]);
+                let k = self
+                    .k
+                    .bytes_for_elements(u64::from(heads) * u64::from(meta.key_length))?;
+                let v = self.v.bytes_for_elements(
+                    u64::from(heads) * u64::from(meta.kv_cache_value_length()),
+                )?;
+                k.checked_add(v)?
+                    .checked_mul(meta.executions_of_layer(layer))
+            })
+            .collect::<Option<Vec<_>>>()?;
+        (costs.iter().try_fold(0u64, |n, &v| n.checked_add(v))? == total).then_some(costs)
+    }
+
     pub fn kv_cache_bytes_per_token(self, meta: &GgufCompactMeta) -> Option<u64> {
         self.k_cache_bytes_per_token(meta)?
             .checked_add(self.v_cache_bytes_per_token(meta)?)
@@ -184,12 +268,9 @@ fn cache_bytes_per_token(
     // Models with per-layer KV head counts (e.g. inkling's hybrid attention)
     // price each layer by its own head count rather than a single global one.
     // GLM-DSA keeps its absorbed-MLA special case via kv_cache_head_count.
-    if meta.architecture != "glm-dsa"
-        && meta.kv_head_counts.len() == meta.layer_count as usize
-        && meta.kv_head_counts.iter().all(|head_count| *head_count > 0)
-    {
+    if let Some(counts) = meta.per_layer_kv_heads() {
         return (0..meta.layer_count).try_fold(0u64, |total, layer| {
-            let head_count = *meta.kv_head_counts.get(layer as usize)?;
+            let head_count = *counts.get(layer as usize)?;
             let elements = u64::from(head_count).checked_mul(vector_length)?;
             let bytes = cache_type.bytes_for_elements(elements)?;
             total.checked_add(bytes.checked_mul(meta.executions_of_layer(layer))?)
@@ -361,6 +442,90 @@ mod tests {
     }
 
     #[test]
+    fn hybrid_kv_excludes_only_blocks_with_recurrent_storage() {
+        let mut meta = GgufCompactMeta {
+            layer_count: 4,
+            kv_head_counts: vec![0, 8, 0, 8],
+            key_length: 128,
+            value_length: 128,
+            ssm_inner_size: 128,
+            ssm_state_size: 16,
+            ..Default::default()
+        };
+        for (quant, bytes) in [
+            (GgufKvCacheQuant::F16, 4096),
+            (GgufKvCacheQuant::Q8_0, 2176),
+            (GgufKvCacheQuant::Q4_0, 1152),
+        ] {
+            assert_eq!(quant.kv_cache_bytes_per_token(&meta), Some(bytes * 2));
+            assert_eq!(
+                quant.kv_cache_bytes_per_token_by_layer(&meta).unwrap(),
+                [0, bytes, 0, bytes]
+            );
+        }
+
+        let costs = |meta: &GgufCompactMeta| {
+            GgufKvCacheQuant::F16
+                .kv_cache_bytes_per_token_by_layer(meta)
+                .unwrap()
+        };
+        meta.recurrent_layers = vec![true, false, true, false];
+        assert_eq!(costs(&meta), [0, 4096, 0, 4096]);
+        meta.recurrent_layers[2] = false;
+        assert_eq!(costs(&meta), [4096; 4]);
+        meta.recurrent_layers.truncate(2);
+        assert_eq!(costs(&meta), [4096; 4]);
+        meta.recurrent_layers.clear();
+        meta.ssm_inner_size = 0;
+        assert_eq!(costs(&meta), [4096; 4]);
+    }
+
+    #[test]
+    fn scalar_hybrid_heads_follow_the_trunk_mask_and_keep_nextn_dense() {
+        let mut meta = GgufCompactMeta {
+            architecture: "qwen35".into(),
+            layer_count: 9,
+            nextn_predict_layers: 1,
+            full_attention_interval: 4,
+            kv_head_count: 8,
+            key_length: 128,
+            value_length: 128,
+            ssm_inner_size: 128,
+            ssm_state_size: 16,
+            ..Default::default()
+        };
+        let quant = GgufKvCacheQuant::F16;
+        assert_eq!(
+            quant.kv_cache_bytes_per_token_by_layer(&meta).unwrap(),
+            [0, 0, 0, 4096, 0, 0, 0, 4096, 4096]
+        );
+        assert_eq!(meta.recurrent_bytes_per_configured_lane_by_layer()[8], 0);
+        assert_eq!(quant.kv_cache_bytes_per_token(&meta), Some(3 * 4096));
+
+        // A complete explicit mask overrides the cadence.
+        meta.recurrent_layers = vec![true, false, true, false, true, false, true, false, false];
+        assert_eq!(
+            GgufKvCacheQuant::Q8_0
+                .kv_cache_bytes_per_token_by_layer(&meta)
+                .unwrap(),
+            [0, 2176, 0, 2176, 0, 2176, 0, 2176, 2176]
+        );
+        assert_eq!(quant.kv_cache_bytes_per_token(&meta), Some(5 * 4096));
+
+        // Contradictory or incomplete metadata must not discount KV.
+        meta.recurrent_layers[8] = true;
+        assert_eq!(quant.kv_cache_bytes_per_token(&meta), Some(9 * 4096));
+        meta.recurrent_layers.pop();
+        assert_eq!(quant.kv_cache_bytes_per_token(&meta), Some(9 * 4096));
+        meta.recurrent_layers.clear();
+        meta.full_attention_interval = 0;
+        assert_eq!(quant.kv_cache_bytes_per_token(&meta), Some(9 * 4096));
+        meta.full_attention_interval = 4;
+        meta.ssm_inner_size = 0;
+        assert_eq!(quant.kv_cache_bytes_per_token(&meta), Some(9 * 4096));
+    }
+
+    #[test]
     fn prices_glm_dsa_absorbed_mla_shape() {
         let meta = GgufCompactMeta {
             architecture: "glm-dsa".to_string(),
@@ -467,6 +632,22 @@ mod tests {
 
         // visits 8,8,4,4,8,8 then 4,4 twice more: 56 heads of 512 B.
         assert_eq!(meta.kv_cache_bytes_per_token_f16(), Some(28_672));
+        assert_eq!(
+            GgufKvCacheQuant::f16()
+                .kv_cache_bytes_per_token_by_layer(&meta)
+                .unwrap(),
+            [4096, 4096, 6144, 6144, 4096, 4096]
+        );
+        let q = GgufKvCacheQuant::from_llama_args("q8_0", "q4_0").unwrap();
+        assert_eq!(
+            q.kv_cache_bytes_per_token_by_layer(&meta).unwrap(),
+            [1664, 1664, 2496, 2496, 1664, 1664]
+        );
+        let bogus = GgufCompactMeta {
+            layer_count: u32::MAX,
+            ..Default::default()
+        };
+        assert!(q.kv_cache_bytes_per_token_by_layer(&bogus).is_none());
     }
 
     /// The visit count is arithmetic over the stored blocks, so a header

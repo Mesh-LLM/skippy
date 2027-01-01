@@ -10,7 +10,7 @@ use crate::frontend::generation::run_blocking_generation_worker;
 use crate::frontend::generation::tool_calls_requested;
 use crate::frontend::tool_declaration;
 use crate::frontend::tool_emulation;
-use crate::frontend::util::openai_backend_error;
+use crate::frontend::util::{openai_backend_error, openai_text_error};
 use crate::runtime_state::panic_recovery::lock_runtime;
 use serde_json::Value;
 use skippy_inference_api::ChatMessage;
@@ -386,7 +386,7 @@ impl StageOpenAiBackend {
         let reader = self.model_reader();
         reader
             .tokenize(text, add_special)
-            .map_err(openai_backend_error)
+            .map_err(openai_text_error)
     }
 
     /// The immutable model: no runtime lock, so a request renders its template

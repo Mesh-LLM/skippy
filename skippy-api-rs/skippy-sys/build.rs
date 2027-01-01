@@ -21,7 +21,14 @@ fn main() {
             .ancestors()
             .map(|ancestor| ancestor.join(".deps/llama.cpp"))
             .find(|candidate| candidate.join("include/llama.h").is_file())
-            .unwrap_or_else(|| manifest.join("../../../.deps/llama.cpp"))
+            .unwrap_or_else(|| {
+                panic!(
+                    "no .deps/llama.cpp with include/llama.h in or above {}; run \
+                     `just llama-prepare`, or set SKIPPY_LLAMA_SOURCE_DIR to a \
+                     prepared checkout",
+                    manifest.display()
+                )
+            })
     });
     let profile = env::var("SKIPPY_CMAKE_PROFILE").unwrap_or_else(|_| "Release".into());
 
@@ -80,6 +87,10 @@ fn main() {
         .flag_if_supported("-Wextra")
         .flag_if_supported("-Wpedantic")
         .flag_if_supported("-Werror")
+        // GCC reports the generated rust::Vec<T> constructor, which hands its own
+        // storage to Rust to initialise through a pointer to const. The report is
+        // a false positive in cxx's output: https://github.com/dtolnay/cxx/issues/1769
+        .flag_if_supported("-Wno-error=maybe-uninitialized")
         .compile("skippy_sys_bridge");
 }
 

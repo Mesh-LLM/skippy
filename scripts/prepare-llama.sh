@@ -240,6 +240,20 @@ if [[ -f "$GENERATED_SERIES" ]]; then
   fi
 fi
 
+# Without a Date header git am stamps the current time, so the patched commit,
+# which names the build directory and stamp, would change on every prepare.
+for patch in "${PATCHES[@]}"; do
+  dated=""
+  while IFS= read -r line && line="${line%$'\r'}" && [[ -n "$line" ]]; do
+    # Same match as git mailinfo: any case, optional blanks after the colon.
+    if [[ "$line" =~ ^[Dd][Aa][Tt][Ee]:[[:blank:]]*[^[:space:]] ]]; then dated=1; break; fi
+  done < "$patch"
+  if [[ -z "$dated" ]]; then
+    echo "llama patch has no Date header: $patch" >&2
+    exit 1
+  fi
+done
+
 sha256_file() {
   if command -v shasum >/dev/null 2>&1; then
     shasum -a 256 "$1" | awk '{print $1}'
@@ -342,11 +356,16 @@ if (( ${#PATCHES[@]} > 0 )); then
     # `git am --no-verify` was added after the Git shipped by Debian Bookworm.
     # Disable hooks through configuration instead so container and local Git
     # versions produce the same non-interactive patch application.
-    git -c core.hooksPath=/dev/null -C "$LLAMA_WORKDIR" am \
-      --3way \
-      --committer-date-is-author-date \
-      --no-gpg-sign \
-      "${PATCHES[@]}"
+    # Batches keep each command line under Windows' 32,767-character limit:
+    # the whole queue as absolute paths is already close to it.
+    batch_size=32
+    for ((start = 0; start < ${#PATCHES[@]}; start += batch_size)); do
+      git -c core.hooksPath=/dev/null -C "$LLAMA_WORKDIR" am \
+        --3way \
+        --committer-date-is-author-date \
+        --no-gpg-sign \
+        "${PATCHES[@]:start:batch_size}"
+    done
   )
 fi
 

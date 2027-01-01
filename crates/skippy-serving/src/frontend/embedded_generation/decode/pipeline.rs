@@ -534,7 +534,6 @@ impl DecodeLoop<'_, '_> {
         for token in target_predictions.iter().copied().take(commit_count) {
             self.tokens.current = token;
             self.tokens.decoded += 1;
-            self.tokens.exact_replay.push(self.tokens.current);
             self.tokens.context.push(self.tokens.current);
             if on_token(self.tokens.current)? == TokenControl::Stop
                 || self.tokens.decoded >= self.request.max_tokens as usize

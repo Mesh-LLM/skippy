@@ -11,8 +11,8 @@ mod unused_gpu;
 
 pub use cache::{
     CachePrunePlan, GPU_BENCHMARK_TOOL_PATH, InstalledNativeRuntime, LenientInstalledScan,
-    NativeRuntimeCache, NativeRuntimeCacheRoot, NativeRuntimePruneMode, SkippedNativeRuntime,
-    native_runtime_cache_root,
+    NativeRuntimeCache, NativeRuntimeCacheRoot, NativeRuntimePruneMode, PublishedRuntime,
+    SkippedNativeRuntime, native_runtime_cache_root,
 };
 pub use cpu_variant::{CpuVariant, detected_cpu_features};
 pub use flavor::{
@@ -29,8 +29,8 @@ pub use manifest::{
 };
 pub use resolver::{
     CandidateEvaluation, CandidateRejection, NativeRuntimeResolution, NativeRuntimeResolver,
-    NativeRuntimeSource, RuntimeSelection, evaluate_native_runtime_artifact,
-    has_startup_compatibility_metadata, select_native_runtime,
+    NativeRuntimeSource, NativeRuntimeVerificationPolicy, RuntimeSelection,
+    evaluate_native_runtime_artifact, has_startup_compatibility_metadata, select_native_runtime,
     select_native_runtime_for_skippy_abi, select_native_runtime_from_artifacts,
 };
 pub use unused_gpu::{

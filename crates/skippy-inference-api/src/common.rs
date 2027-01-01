@@ -109,6 +109,35 @@ pub enum StopSequence {
 }
 
 impl StopSequence {
+    /// Most stop sequences one request may set.
+    pub const MAX_SEQUENCES: usize = 64;
+    /// Longest stop sequence a request may set, in bytes.
+    pub const MAX_SEQUENCE_BYTES: usize = 1024;
+
+    /// Rejects stop sequences that exceed the count or length limits.
+    ///
+    /// Generation checks every stop sequence after each token, so these
+    /// bounds keep a request from making that check arbitrarily expensive.
+    pub fn validate_limits(&self) -> Result<(), InferenceError> {
+        let values = self.values();
+        if values.len() > Self::MAX_SEQUENCES {
+            return Err(InferenceError::invalid_request(format!(
+                "stop supports at most {} sequences",
+                Self::MAX_SEQUENCES
+            )));
+        }
+        if values
+            .iter()
+            .any(|value| value.len() > Self::MAX_SEQUENCE_BYTES)
+        {
+            return Err(InferenceError::invalid_request(format!(
+                "each stop sequence must be at most {} bytes",
+                Self::MAX_SEQUENCE_BYTES
+            )));
+        }
+        Ok(())
+    }
+
     /// Build the wire representation used by both chat and completion
     /// requests from a stage/config default list.
     pub fn from_values(values: Vec<String>) -> Self {
@@ -619,6 +648,35 @@ mod tests {
         let options = normalize_reasoning_template_options(Some(&reasoning), None, &extra).unwrap();
 
         assert_eq!(options.enable_thinking, Some(false));
+    }
+
+    #[test]
+    fn stop_sequence_limits_admit_the_bounds_and_reject_beyond_them() {
+        let max = StopSequence::MAX_SEQUENCES;
+        StopSequence::Many(vec!["x".to_string(); max])
+            .validate_limits()
+            .unwrap();
+        let error = StopSequence::Many(vec!["x".to_string(); max + 1])
+            .validate_limits()
+            .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("stop supports at most 64 sequences")
+        );
+
+        let bytes = StopSequence::MAX_SEQUENCE_BYTES;
+        StopSequence::One("x".repeat(bytes))
+            .validate_limits()
+            .unwrap();
+        let error = StopSequence::One("x".repeat(bytes + 1))
+            .validate_limits()
+            .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("each stop sequence must be at most 1024 bytes")
+        );
     }
 
     #[test]

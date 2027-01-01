@@ -2,6 +2,11 @@
 
 import json
 import os
+import re
+import subprocess
+import sys
+import threading
+import time
 from pathlib import Path
 
 from .ci_artifacts import read_json, write_json
@@ -13,6 +18,12 @@ def repair_argv():
     argv = json.loads(os.environ.get("SKIPPY_UPGRADE_REPAIR_COMMAND", "[]"))
     if not isinstance(argv, list) or not argv or any(not isinstance(arg, str) or not arg for arg in argv):
         raise ValueError("repair requires SKIPPY_UPGRADE_REPAIR_COMMAND as a JSON argv array for the installed agent")
+    # Long patch queues can exhaust Goose's interactive limit well before
+    # the shared coding deadline. Respect an explicit operator limit.
+    if Path(argv[0]).name == "goose" and argv[1:2] == ["run"] and not any(
+        arg.split("=", 1)[0] == "--max-turns" for arg in argv
+    ):
+        argv[2:2] = ["--max-turns", "1000"]
     return argv
 
 
@@ -36,6 +47,68 @@ def _configure_jy_glm_effort():
     reasoning = model.setdefault("request_params", {}).setdefault("reasoning", {})
     reasoning["effort"] = effort
     write_json(path, provider)
+
+
+# Match the terminal Goose diagnostic, not arbitrary HTTP errors in tool output.
+GATEWAY_ERROR = re.compile(
+    rb"Error: Ran into this error: Server error: Server error "
+    rb"\((?:500|502|503|504) [^)]+\) at https://pilot\.jianyang\.cloud/"
+    rb"v1/gateway/providers/llama-upgrade/v1/chat/completions: [^\r\n]+"
+)
+
+
+def _run_goose(argv, checkout, timeout):
+    """Stream the repair log and retain only its tail for failure classification."""
+    tail = bytearray()
+
+    def forward():
+        with os.fdopen(reader, "rb") as stream:
+            while chunk := stream.read1(65536):
+                sys.stdout.buffer.write(chunk)
+                sys.stdout.buffer.flush()
+                tail.extend(chunk)
+                del tail[:-8192]
+
+    reader, writer = os.pipe()
+    pump = threading.Thread(target=forward, daemon=True)
+    pump.start()
+    try:
+        try:
+            command(argv, cwd=checkout, timeout=timeout, stdout=writer, stderr=subprocess.STDOUT)
+        finally:
+            os.close(writer)
+            # A detached descendant may still hold the pipe open.
+            pump.join(timeout=5)
+    except subprocess.CalledProcessError as error:
+        if pump.is_alive() or error.returncode != 1:
+            raise
+        terminal = bytes(tail).rstrip().removesuffix(
+            b"Please retry if you think this is a transient or recoverable error.").rstrip()
+        if not GATEWAY_ERROR.fullmatch(terminal.split(b"\n")[-1]):
+            raise
+        return False
+    if pump.is_alive():
+        raise RuntimeError("Goose output did not close after repair")
+    return True
+
+
+def _repair_session(argv, prompt, checkout, session, timeout):
+    deadline = time.monotonic() + timeout
+    for attempt, delay in enumerate((5, 15, 0), 1):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("upgrade repair coding window exhausted")
+        if _run_goose([*argv, prompt], checkout, remaining):
+            return
+        if not delay:
+            raise RuntimeError("Goose gateway failed after three attempts")
+        if deadline - time.monotonic() <= delay:
+            raise TimeoutError("insufficient repair time for gateway retry")
+        print(f"Transient JY gateway failure on attempt {attempt}. Resuming in {delay}s.", flush=True)
+        time.sleep(delay)
+        if not session["started"]:
+            argv[2:2] = ["--resume"]
+            session["started"] = True
 
 
 def repair(checkout, diagnostics, *, session=None, timeout=41400):
@@ -89,7 +162,11 @@ def repair(checkout, diagnostics, *, session=None, timeout=41400):
     pin = (checkout / "llama_cpp/upstream.txt").read_bytes()
     # Match Mesh's 11h30 coding budget. The workflow's 23h50 job cap also
     # covers setup, regeneration and candidate export; full CI runs separately.
-    command([*argv, prompt], cwd=checkout, timeout=timeout)
+    if (session is not None and Path(argv[0]).name == "goose"
+            and os.environ.get("GOOSE_PROVIDER") == "custom_llama-upgrade"):
+        _repair_session(argv, prompt, checkout, session, timeout)
+    else:
+        command([*argv, prompt], cwd=checkout, timeout=timeout)
     if session is not None:
         session["started"] = True
     if git(checkout, "rev-parse", "HEAD") != before or (checkout / "llama_cpp/upstream.txt").read_bytes() != pin:

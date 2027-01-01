@@ -26,10 +26,13 @@ skippy plan-split \
   --output-dir remote-plan
 ```
 
-Place each generated `stage-N.json` on its worker with the exact verified model
-files recorded by that plan. Start the final stage first and stage zero last.
-For shutdown, stop stage zero first and wait for it to exit before stopping
-downstream workers.
+Place each generated `stage-N.json` on its worker, with the `topology.json` of
+the plan in the same directory and the exact verified model files recorded by
+that plan. With three or more stages, the final stage needs `topology.json` to
+return predictions to stage zero and refuses to start without it.
+
+Start the final stage first and stage zero last. For shutdown, stop stage zero
+first and wait for it to exit before stopping downstream workers.
 
 ## How startup and shutdown work
 
@@ -60,6 +63,7 @@ their readiness checks.
 | Check | Requirement |
 | --- | --- |
 | Model identity | Exact admitted bytes at the paths recorded for each stage |
+| Plan files | `stage-N.json` and `topology.json` in the same directory on every worker |
 | Runtime | Compatible Skippy ABI and backend on every worker |
 | Network | Private authenticated reachability between ordered listeners |
 | Startup | Final stage first, stage zero last |

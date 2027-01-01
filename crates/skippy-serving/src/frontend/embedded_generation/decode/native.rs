@@ -91,7 +91,6 @@ impl DecodeLoop<'_, '_> {
             decode_step,
             &mut self.tokens.decoded,
             &mut self.tokens.context,
-            &mut self.tokens.exact_replay,
             &mut self.native.verifier,
             &mut self.native.counters,
             &mut self.native.reject_cooldown_remaining,

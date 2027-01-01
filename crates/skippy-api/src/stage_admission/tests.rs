@@ -5,6 +5,8 @@ use skippy_package_format::{
 };
 use std::collections::BTreeMap;
 
+mod split_package;
+
 const DIGEST: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
 #[cfg(feature = "dynamic-native-runtime")]
@@ -214,6 +216,135 @@ fn matching_plan_and_realization_is_admitted() {
     .expect("matching plan must admit");
     assert_eq!(admitted.package_id, m.package_id);
     assert_eq!(admitted.resident_tensor_ids.len(), 2);
+}
+
+#[test]
+fn split_estimates_include_common_tensors_and_keep_mtp_on_the_last_host() {
+    use crate::package::package_v2_layer_weight_bytes;
+
+    let mut m = manifest();
+    m.layer_count = 3;
+    m.model_metadata
+        .insert("llama.nextn_predict_layers".into(), 1.into());
+    m.tensor_catalog.entries = vec![
+        tensor("a", "blk.0", "weights-a", Some(0)),
+        tensor("b", "blk.1", "weights-a", Some(1)),
+        tensor("c", "blk.2.nextn.eh_proj.weight", "weights-a", Some(2)),
+        tensor("d", "output_norm.weight", "weights-a", None),
+        tensor("e", "token_embd.weight", "weights-b", None),
+    ];
+    assert_eq!(package_v2_layer_weight_bytes(&m).unwrap(), [64, 128]);
+    let mut head = tensor("f", "output.weight", "weights-b", None);
+    let TensorStorage::Owned { stored_length, .. } = &mut head.storage else {
+        unreachable!()
+    };
+    *stored_length = 1_500_000_000;
+    m.tensor_catalog.entries.push(head);
+    assert_eq!(
+        package_v2_layer_weight_bytes(&m).unwrap(),
+        [64, 1_500_000_128]
+    );
+    m.tensor_catalog.entries[5].storage = TensorStorage::Alias {
+        target_tensor_id: "e".into(),
+    };
+    assert_eq!(package_v2_layer_weight_bytes(&m).unwrap(), [64, 128]);
+}
+
+#[test]
+fn split_token_lookup_and_draft_share_the_native_embedding_residency() {
+    use crate::package::{
+        input_lookup_bytes, split_dflash_borrowed_tensor_bytes, split_tail_bytes,
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let check = |m: &PackageManifest, weights: [u64; 2], borrowed: u64, tail: &[u64]| {
+        let mut identity = split_package::write_inventory(dir.path(), m);
+        use skippy_coordinator::topology::TokenEmbedding;
+        let bytes = std::num::NonZeroU64::new(32).unwrap();
+        let layout =
+            if borrowed > 0 {
+                TokenEmbedding::InputOnly(bytes)
+            } else if m.tensor_catalog.entries.iter().any(|t| {
+                t.name == "output.weight" && matches!(t.storage, TensorStorage::Owned { .. })
+            }) {
+                TokenEmbedding::SharedWithNextN(bytes)
+            } else {
+                TokenEmbedding::TiedOutput(bytes)
+            };
+        assert_eq!(crate::package::token_embedding(&identity), Some(layout));
+        assert_eq!(identity.layer_weight_bytes, weights);
+        assert_eq!(input_lookup_bytes(&identity), 32);
+        assert_eq!(split_dflash_borrowed_tensor_bytes(&identity), borrowed);
+        assert_eq!(split_tail_bytes(&identity).as_deref(), Some(tail));
+        identity.layer_weight_bytes[1] = tail.iter().sum::<u64>() - 1;
+        assert!(split_tail_bytes(&identity).is_none());
+    };
+
+    let mut m = manifest();
+    m.layer_count = 2;
+    m.tensor_catalog.entries = vec![
+        tensor("a", "blk.0.attn_norm.weight", "weights-a", Some(0)),
+        tensor("b", "blk.1.attn_norm.weight", "weights-a", Some(1)),
+        tensor("c", "token_embd.weight", "weights-a", None),
+        tensor("d", "per_layer_token_embd.weight", "weights-a", None),
+    ];
+    check(&m, [96, 64], 0, &[32]);
+    m.tensor_catalog
+        .entries
+        .push(tensor("e", "output.weight", "weights-b", None));
+    check(&m, [96, 64], 32, &[32]);
+
+    m.layer_count = 3;
+    m.model_metadata
+        .insert("llama.nextn_predict_layers".into(), 1.into());
+    m.tensor_catalog.entries.push(tensor(
+        "f",
+        "blk.2.nextn.eh_proj.weight",
+        "weights-b",
+        Some(2),
+    ));
+    check(&m, [96, 128], 0, &[32, 32]);
+    // A dedicated MTP input leaves only the draft borrowing the target.
+    m.tensor_catalog.entries.push(tensor(
+        "g",
+        "blk.2.nextn.embed_tokens.weight",
+        "weights-b",
+        Some(2),
+    ));
+    check(&m, [96, 128], 32, &[64, 32]);
+
+    m.layer_count = 4;
+    m.model_metadata
+        .insert("llama.nextn_predict_layers".into(), 2.into());
+    m.tensor_catalog.entries.push(tensor(
+        "h",
+        "blk.3.nextn.eh_proj.weight",
+        "weights-b",
+        Some(3),
+    ));
+    check(&m, [96, 192], 0, &[64, 32, 32]);
+    m.tensor_catalog.entries[4].storage = TensorStorage::Alias {
+        target_tensor_id: "c".into(),
+    };
+    check(&m, [96, 160], 0, &[64, 32, 32]);
+    m.tensor_catalog
+        .entries
+        .push(tensor("i", "output_norm.weight", "weights-a", None));
+    check(&m, [96, 192], 0, &[64, 32, 64]);
+}
+
+#[test]
+fn stage_budget_checks_exact_residency_before_publication() {
+    let m = manifest();
+    let ids = &["package.tensor.a", "package.tensor.b"];
+    let plans = [planned(&m, ids, &["decode"])];
+    let stages = [realized(&m, ids, &["decode"])];
+    let exact = admit_chain(&plans, &stages, &m, Some(&[64])).unwrap();
+    assert_eq!(exact, admit_chain(&plans, &stages, &m, None).unwrap());
+    let error = admit_chain(&plans, &stages, &m, Some(&[63])).unwrap_err();
+    assert!(error.to_string().contains("64 resident tensor bytes"));
+    assert!(admit_chain(&plans, &stages, &m, Some(&[])).is_err());
+    assert!(admit_chain(&plans, &[], &m, Some(&[64])).is_err());
 }
 
 #[test]

@@ -1,6 +1,8 @@
 //! Source identity and preparation shared by standalone Skippy and Mesh.
 use crate::hash_cache::SidecarDigestCache;
+use crate::package::split_residency::SplitResidency;
 use crate::package::{SkippyPackageIdentity, SkippyPackageSourceFile};
+use crate::source_registry::VerifiedIdentityProof;
 #[cfg(test)]
 use crate::{hash_cache, package::file_sha256, package::source_file};
 use anyhow::{Context, Result};
@@ -38,13 +40,26 @@ pub fn synthetic_huggingface_gguf_package(
     snapshot_root: &Path,
     build_client: impl FnMut() -> Result<hf_hub::HFClientSync>,
 ) -> Result<SkippyPackageIdentity> {
-    let source =
-        content_addressed::huggingface_source_files(identity, snapshot_root, build_client)?;
+    huggingface_package_from_source_files(content_addressed::huggingface_source_files(
+        identity,
+        snapshot_root,
+        build_client,
+    )?)
+}
+
+fn huggingface_package_from_source_files(
+    source: content_addressed::HuggingFaceSourceFiles,
+) -> Result<SkippyPackageIdentity> {
+    let proof = if source.hashed_locally {
+        VerifiedIdentityProof::FileContent
+    } else {
+        VerifiedIdentityProof::ImmutableSourceMetadata
+    };
     synthetic_gguf_package_from_source_files(
         source.files,
         source.verified_fingerprint,
         Some(source.identity_sha256),
-        true,
+        Some(proof),
     )
 }
 
@@ -64,14 +79,14 @@ fn synthetic_gguf_package(_model_id: &str, model_path: &Path) -> Result<SkippyPa
     }
     let verified_fingerprint = crate::source_registry::verified_path_fingerprint(&source_paths);
     let source_files = direct_gguf_source_files_from_paths(source_paths, None)?;
-    synthetic_gguf_package_from_source_files(source_files, verified_fingerprint, None, false)
+    synthetic_gguf_package_from_source_files(source_files, verified_fingerprint, None, None)
 }
 
 fn synthetic_gguf_package_from_source_files(
     source_files: Vec<SkippyPackageSourceFile>,
     verified_fingerprint: Option<Vec<crate::source_registry::VerifiedFileFingerprint>>,
     source_identity_sha256: Option<String>,
-    allow_immutable_source_metadata: bool,
+    proof_without_fingerprint: Option<VerifiedIdentityProof>,
 ) -> Result<SkippyPackageIdentity> {
     content_addressed::ensure_fingerprint_unchanged(
         &source_files,
@@ -146,7 +161,7 @@ fn synthetic_gguf_package_from_source_files(
     crate::source_registry::register_content_addressed_identity(
         &identity,
         verified_fingerprint,
-        allow_immutable_source_metadata,
+        proof_without_fingerprint,
     );
     Ok(identity)
 }
@@ -179,7 +194,8 @@ pub fn direct_gguf_source_paths(model_path: &Path) -> Result<Vec<PathBuf>> {
     let parent = model_path
         .parent()
         .with_context(|| format!("split GGUF shard has no parent: {}", model_path.display()))?;
-    let mut snapshot_paths = Vec::with_capacity(total as usize);
+    // Lazy: the total comes from the file name, not from anything on disk.
+    let mut snapshot_paths = Vec::new();
     for index in 1..=total {
         let shard_name = format!("{}-{index:05}-of-{:05}.gguf", shard.prefix, total);
         let path = parent.join(shard_name);
@@ -302,6 +318,7 @@ fn layer_weight_bytes_from_tensors(
     tensors: &[skippy_runtime::TensorInfo],
     layer_count: u32,
 ) -> Vec<u64> {
+    let mut residency = SplitResidency::new(layer_count);
     let Ok(layer_count) = usize::try_from(layer_count) else {
         return Vec::new();
     };
@@ -318,6 +335,7 @@ fn layer_weight_bytes_from_tensors(
             continue;
         }
         let bytes = tensor.byte_size;
+        residency.record(&tensor.name, tensor.layer_index, bytes);
         match tensor.layer_index {
             Some(layer) if (layer as usize) < layer_count => {
                 weights[layer as usize] = weights[layer as usize].saturating_add(bytes);
@@ -352,6 +370,9 @@ fn layer_weight_bytes_from_tensors(
     weights[0] = weights[0].saturating_add(shared_bytes.div_ceil(2));
     let last = weights.len() - 1;
     weights[last] = weights[last].saturating_add(shared_bytes / 2);
+    if last != 0 {
+        weights[last] = weights[last].saturating_add(residency.final_embedding_bytes());
+    }
     weights
 }
 
@@ -633,8 +654,19 @@ mod tests {
     }
 
     #[test]
+    fn split_endpoints_each_hold_the_tied_embedding() {
+        let tensors = [
+            tensor("token_embd.weight", None, TensorRole::Embedding, 17),
+            tensor("blk.0.attn_norm.weight", Some(0), TensorRole::Layer, 10),
+            tensor("blk.1.attn_norm.weight", Some(1), TensorRole::Layer, 20),
+        ];
+        assert_eq!(layer_weight_bytes_from_tensors(&tensors, 2), [27, 37]);
+        assert_eq!(layer_weight_bytes_from_tensors(&tensors, 1), [47]);
+    }
+
+    #[test]
     fn direct_gguf_weights_charge_native_mtp_block_to_final_stage() {
-        let tensors = vec![
+        let mut tensors = vec![
             tensor("token_embd.weight", None, TensorRole::Embedding, 5),
             tensor("blk.0.attn_norm.weight", Some(0), TensorRole::Layer, 10),
             tensor("blk.1.attn_norm.weight", Some(1), TensorRole::Layer, 10),
@@ -644,7 +676,38 @@ mod tests {
             tensor("general.alignment", None, TensorRole::Metadata, 3),
         ];
 
-        assert_eq!(layer_weight_bytes_from_tensors(&tensors, 2), vec![17, 28]);
+        assert_eq!(layer_weight_bytes_from_tensors(&tensors, 2), [17, 33]);
+        tensors.push(tensor(
+            "blk.2.nextn.embed_tokens.weight",
+            Some(2),
+            TensorRole::Layer,
+            13,
+        ));
+        assert_eq!(layer_weight_bytes_from_tensors(&tensors, 2), [17, 41]);
+        // A second block without its own embedding still reads the target.
+        tensors.push(tensor(
+            "blk.3.nextn.eh_proj.weight",
+            Some(3),
+            TensorRole::Layer,
+            3,
+        ));
+        assert_eq!(layer_weight_bytes_from_tensors(&tensors, 2), [17, 49]);
+    }
+
+    #[test]
+    fn per_layer_token_embedding_is_input_only_even_with_a_tied_head() {
+        let tensors = [
+            tensor("token_embd.weight", None, TensorRole::Embedding, 32),
+            tensor(
+                "per_layer_token_embd.weight",
+                None,
+                TensorRole::Embedding,
+                32,
+            ),
+            tensor("blk.0.attn_norm.weight", Some(0), TensorRole::Layer, 32),
+            tensor("blk.1.attn_norm.weight", Some(1), TensorRole::Layer, 32),
+        ];
+        assert_eq!(layer_weight_bytes_from_tensors(&tensors, 2), [96, 64]);
     }
 
     #[cfg(feature = "dynamic-native-runtime")]
