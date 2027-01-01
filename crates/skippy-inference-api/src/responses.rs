@@ -29,7 +29,7 @@ pub use compaction::install_compaction_key;
 pub use continuation::ResponseContinuation;
 pub use execution::{ResponsesSessionExecutor, ResponsesTurnEventStream};
 pub use resource::{ResponseStatus, ResponsesUsage};
-pub(crate) use session::prepare_request;
+pub(crate) use session::{ClientRequest, prepare_request};
 pub use session::{
     PreparedResponsesTurn, ResponsesSession, ResponsesSessionConfig, WebSocketErrorEvent,
     websocket_idle_timeout_error, websocket_origin_allowed,

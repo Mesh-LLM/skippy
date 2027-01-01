@@ -14,3 +14,5 @@ mod request_context_wrappers;
 mod request_validation;
 #[path = "suites/responses_local_state.rs"]
 mod responses_local_state;
+#[path = "suites/schema_order.rs"]
+mod schema_order;

@@ -21,7 +21,10 @@ use super::stream::obfuscation::ObfuscationPolicy;
 use super::terminal::{chat_completion_output, malformed_tool_call};
 use super::tools::{ToolOutputViolation, ToolPolicy};
 use super::{continuation::ResponseContinuation, store::StoredResponse};
-use crate::errors::InferenceError;
+use crate::{
+    errors::InferenceError,
+    generation::{OrderedJson, ResponseFormat},
+};
 
 #[derive(Debug, Clone)]
 enum TurnKind {
@@ -45,6 +48,7 @@ pub struct ResponsesTurn {
     obfuscation_policy: ObfuscationPolicy,
     input: Vec<Value>,
     parent: Option<Arc<StoredResponse>>,
+    reply_schema: Option<OrderedJson>,
     continuation: ResponseContinuation,
     kind: TurnKind,
 }
@@ -150,13 +154,13 @@ impl ResponsesTurn {
             let child_response_format = object
                 .get("response_format")
                 .is_some_and(|value| !value.is_null());
-            for (key, value) in &parent.configuration {
+            for (key, value) in parent.inherited_configuration() {
                 if (key == "text" && child_response_format)
                     || (key == "response_format" && child_text)
                 {
                     continue;
                 }
-                object.entry(key.clone()).or_insert_with(|| value.clone());
+                object.entry(key).or_insert(value);
             }
         }
         // Validate the effective request too. A stored continuation may have
@@ -211,9 +215,26 @@ impl ResponsesTurn {
             obfuscation_policy,
             input,
             parent,
+            reply_schema: None,
             continuation,
             kind: TurnKind::Response,
         })
+    }
+
+    /// Give the schema of `format` the order of the client, and keep it for the
+    /// turns that continue this one. A turn that sends no schema may inherit
+    /// its format, so it takes the order from its parent too. A schema that
+    /// `format` does not use is not kept.
+    pub(super) fn with_reply_schema(
+        mut self,
+        sent: Option<OrderedJson>,
+        format: Option<&mut ResponseFormat>,
+    ) -> Self {
+        let inherited = || self.parent.as_ref()?.reply_schema.clone();
+        self.reply_schema = sent
+            .or_else(inherited)
+            .filter(|schema| format.is_some_and(|format| format.order_schema_as(schema)));
+        self
     }
 
     /// Prepare `/v1/responses/compact` as one non-streaming model summary.
@@ -236,6 +257,7 @@ impl ResponsesTurn {
             obfuscation_policy: ObfuscationPolicy::enabled(),
             input: prepared.input,
             parent: prepared.parent,
+            reply_schema: None,
             continuation: ResponseContinuation::disabled(),
             kind: TurnKind::Compaction {
                 user_messages: prepared.user_messages,
@@ -477,7 +499,8 @@ impl ResponsesTurn {
             self.configuration.clone(),
             self.input.clone(),
             output.to_vec(),
-        );
+        )
+        .with_reply_schema(self.reply_schema.clone());
         let shared = store.is_some_and(|(store, _)| store.accepts(&snapshot));
         Some(PendingResponseStorage {
             continuation: self.continuation.clone(),
@@ -633,7 +656,10 @@ fn is_conversation_item(item: &Value) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::responses::store::{CallerScope, ResponseStore, ResponseStoreLimits};
+    use crate::responses::{
+        prepare_request,
+        store::{CallerScope, ResponseStore, ResponseStoreLimits},
+    };
 
     fn store() -> Arc<ResponseStore> {
         Arc::new(ResponseStore::new(ResponseStoreLimits::default()))
@@ -833,6 +859,68 @@ mod tests {
             turn.normalize_backend_request("/v1/responses", &mut conflicting)
                 .is_err()
         );
+    }
+
+    #[test]
+    fn the_order_of_a_schema_adds_nothing_to_the_size_of_a_chain() {
+        let schema = r#"{"type":"object","properties":{"b":{"enum":["x"]},"a":{}}}"#;
+        let text = format!(r#","text":{{"format":{{"type":"json_schema","schema":{schema}}}}}"#);
+        let chat_format = format!(
+            r#","response_format":{{"type":"json_schema","json_schema":{{"name":"a","schema":{schema}}}}}"#
+        );
+        // `text.format` has no type here, so `response_format` is in effect.
+        let both = format!(r#","text":{{"format":{{"schema":{{"b":1,"a":2}}}}}}{chat_format}"#);
+        let plain = r#","text":{"format":{"type":"json_object"}}"#;
+        for sent in [&*text, &chat_format, &both] {
+            // Every turn evicts its parent from the store.
+            let store = Arc::new(ResponseStore::new(ResponseStoreLimits {
+                max_responses_per_caller: 1,
+                ..Default::default()
+            }));
+            let mut link = String::new();
+            // What a turn sends, and what is in effect for it.
+            for (fields, effective) in [
+                (sent, sent),
+                ("", sent),
+                (sent, sent),
+                ("", sent),
+                (plain, plain),
+                ("", plain),
+            ] {
+                let body = format!(r#"{{"model":"m","input":"hi"{link}{fields}}}"#);
+                let request = serde_json::from_str(&body).unwrap();
+                let prepared = prepare_request(request, local(&store), None, None).unwrap();
+                let format = prepared.request().response_format.as_ref().unwrap();
+                let order = (effective == sent).then_some(schema);
+                assert_eq!(format.schema_json(), order, "{body}");
+
+                let reply = prepared.turn().finish_chat_completion(&chat("{}"));
+                let configuration: Map<String, Value> =
+                    serde_json::from_str(&format!("{{{}}}", &effective[1..])).unwrap();
+                if let Some(text) = configuration.get("text") {
+                    assert_eq!(&reply["text"], text, "{body}");
+                }
+                let id = reply["id"].as_str().unwrap();
+                let stored = store.get(&CallerScope::LocalHost, id).unwrap();
+                let unordered = StoredResponse::new(
+                    id.into(),
+                    "m".into(),
+                    stored.parent.clone(),
+                    None,
+                    configuration,
+                    stored.input.clone(),
+                    stored.output.clone(),
+                );
+                assert_eq!(
+                    stored.transcript_bytes, unordered.transcript_bytes,
+                    "{body}"
+                );
+                if let Some(parent) = &stored.parent {
+                    assert!(store.get(&CallerScope::LocalHost, &parent.id).is_err());
+                }
+                link = format!(r#","previous_response_id":"{id}""#);
+            }
+        }
     }
 
     #[test]

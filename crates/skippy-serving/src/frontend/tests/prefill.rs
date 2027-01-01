@@ -192,15 +192,12 @@ fn prefill_adaptive_ramp_keeps_short_prompts_fixed() {
 #[test]
 fn prefill_transport_ewma_seeds_adaptive_ramp() {
     let config = prefix_cache_test_config();
-    let pool = PersistentStageLanePool {
-        config: config.clone(),
-        timeout_secs: 5,
-        telemetry: Telemetry::new(None, 1, config, crate::telemetry::TelemetryLevel::Off),
-        lanes: Mutex::new(Vec::new()),
-        prefill_transport: Mutex::new(PrefillTransportEstimate::default()),
-        next_lane_id: AtomicU64::new(0),
-        capacity: 1,
-    };
+    let pool = PersistentStageLanePool::empty_for_test(
+        config.clone(),
+        1,
+        5,
+        Telemetry::new(None, 1, config, crate::telemetry::TelemetryLevel::Off),
+    );
     let mut stats = StageReplyStats::default();
     stats.observe_prefill_edge_transport(1, 1_000, 0, 1_048_576);
     pool.observe_prefill_transport(&stats, 10.0, 1, 0.0, 0.0);
@@ -226,15 +223,12 @@ fn prefill_transport_ewma_seeds_adaptive_ramp() {
 #[test]
 fn prefill_calibration_uses_slowest_downstream_stage() {
     let config = prefix_cache_test_config();
-    let pool = PersistentStageLanePool {
-        config: config.clone(),
-        timeout_secs: 5,
-        telemetry: Telemetry::new(None, 1, config, crate::telemetry::TelemetryLevel::Off),
-        lanes: Mutex::new(Vec::new()),
-        prefill_transport: Mutex::new(PrefillTransportEstimate::default()),
-        next_lane_id: AtomicU64::new(0),
-        capacity: 1,
-    };
+    let pool = PersistentStageLanePool::empty_for_test(
+        config.clone(),
+        1,
+        5,
+        Telemetry::new(None, 1, config, crate::telemetry::TelemetryLevel::Off),
+    );
     let mut stats = StageReplyStats::default();
     // The downstream sample has lower absolute time than stage 0 but a slower
     // per-token rate, so it is the duration-limiting stage.

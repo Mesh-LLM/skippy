@@ -9,11 +9,12 @@ pub enum BenchmarkBackend {
     Cuda,
     Hip,
     Intel,
+    Vulkan,
 }
 
 impl BenchmarkBackend {
     pub fn has_native_helper(self) -> bool {
-        matches!(self, Self::Metal | Self::Cuda | Self::Hip)
+        matches!(self, Self::Metal | Self::Cuda | Self::Hip | Self::Vulkan)
     }
 }
 

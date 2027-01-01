@@ -11,6 +11,8 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::generation::OrderedJson;
+
 /// Top-level `POST /v1/messages` request body.
 #[derive(Debug, Clone, Deserialize)]
 pub struct AnthropicMessagesRequest {
@@ -35,6 +37,8 @@ pub struct AnthropicMessagesRequest {
     pub tool_choice: Option<AnthropicToolChoice>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub metadata: Option<AnthropicMetadata>,
+    #[serde(default, deserialize_with = "sent_json")]
+    pub(crate) output_config: Option<OrderedJson>,
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
 }
@@ -50,8 +54,17 @@ pub struct AnthropicCountTokensRequest {
     pub tools: Option<Vec<AnthropicToolDefinition>>,
     #[serde(default)]
     pub tool_choice: Option<AnthropicToolChoice>,
+    #[serde(default, deserialize_with = "sent_json")]
+    pub(crate) output_config: Option<OrderedJson>,
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
+}
+
+/// Any JSON the client sent for a field, `null` included.
+fn sent_json<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<OrderedJson>, D::Error> {
+    OrderedJson::deserialize(deserializer).map(Some)
 }
 
 impl AnthropicCountTokensRequest {
@@ -62,6 +75,7 @@ impl AnthropicCountTokensRequest {
             system: self.system,
             tools: self.tools,
             tool_choice: self.tool_choice,
+            output_config: self.output_config,
             extra: self.extra,
             max_tokens: 1,
             stream: false,

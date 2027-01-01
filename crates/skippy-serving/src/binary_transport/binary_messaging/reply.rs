@@ -1,6 +1,6 @@
 use crate::binary_transport::direct_return;
 use crate::binary_transport::direct_return::{
-    PredictionReturnKey, PredictionReturnSinks, SessionReturnChannels,
+    FinalStageReturnChannels, PredictionReturnKey, PredictionReturnSinks,
 };
 use anyhow::Context;
 use anyhow::Result;
@@ -42,17 +42,14 @@ pub(super) fn drain_deferred_prefill_replies(
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(in crate::binary_transport) fn configure_prediction_return_stream(
     config: &StageConfig,
     topology: Option<&StageTopology>,
     message: &StageWireMessage,
     downstream_connect_timeout_secs: u64,
-    prediction_return_sinks: &PredictionReturnSinks,
-    return_channels: &mut SessionReturnChannels<'_>,
+    return_channels: &mut FinalStageReturnChannels<'_>,
 ) {
-    let (request_id, session_id) = (message.request_id, message.session_id);
-    let key = PredictionReturnKey::new(request_id, session_id);
+    let key = PredictionReturnKey::from_message(message);
     if return_channels.contains(key) {
         return;
     }
@@ -60,9 +57,8 @@ pub(in crate::binary_transport) fn configure_prediction_return_stream(
     // (stage 1); later final stages dial back directly.
     if config.stage_index == 1
         && let Some(stream) = take_prediction_return_sink(
-            prediction_return_sinks,
-            request_id,
-            session_id,
+            return_channels.pending_sinks(),
+            key,
             upstream_opened_sink_wait(message),
         )
     {
@@ -73,8 +69,7 @@ pub(in crate::binary_transport) fn configure_prediction_return_stream(
     match direct_return::open_prediction_return_stream(
         config,
         topology,
-        request_id,
-        session_id,
+        key,
         downstream_connect_timeout_secs,
     ) {
         Ok(stream) => {
@@ -101,11 +96,10 @@ fn upstream_opened_sink_wait(message: &StageWireMessage) -> Duration {
 
 fn take_prediction_return_sink(
     sinks: &PredictionReturnSinks,
-    request_id: u64,
-    session_id: u64,
+    key: PredictionReturnKey,
     wait: Duration,
 ) -> Option<TcpStream> {
-    match sinks.take_wait(request_id, session_id, wait) {
+    match sinks.take_wait(key, wait) {
         Ok(Some(stream)) => {
             tracing::debug!("direct prediction return using upstream-opened sink");
             Some(stream)
@@ -122,6 +116,7 @@ pub(super) fn send_stage_reply(stream: &mut TcpStream, reply: StageReply) -> Res
     send_reply_message(stream, &reply).context("send stage reply")
 }
 
+#[must_use]
 pub(super) fn reply_window_for_message(
     message: &skippy_protocol::binary::StageWireMessage,
 ) -> StageReplyWindow {
@@ -139,6 +134,7 @@ pub(super) fn reply_window_for_message(
 /// merged upstream. A stage without cache integration returns neutral stats;
 /// after an upstream stage restored successfully, that neutral response means
 /// the chain is incomplete and must be reported as a miss.
+#[must_use]
 pub(super) fn normalize_downstream_prefix_restore_reply(
     kind: WireMessageKind,
     stats: &mut StageReplyStats,
@@ -187,11 +183,22 @@ mod tests {
 
     #[test]
     fn a_return_stream_is_taken_when_it_comes_and_left_alone_when_there_is_none() {
-        let sinks = PredictionReturnSinks::default();
-        assert!(take_prediction_return_sink(&sinks, 11, 13, Duration::ZERO).is_none());
+        let (sinks, _drive) = PredictionReturnSinks::channel_for_test();
+        assert!(
+            take_prediction_return_sink(
+                &sinks,
+                PredictionReturnKey::new(
+                    crate::binary_transport::RequestId::new(11),
+                    crate::binary_transport::WireSessionId::new(13),
+                ),
+                Duration::ZERO,
+            )
+            .is_none()
+        );
 
         let mut open = StageWireMessage::configure_generation(11, 13, 3, None, None);
         open.kind = WireMessageKind::PredictionReturnOpen;
+        let key = PredictionReturnKey::from_message(&open);
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let stream = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
         let taken = std::thread::scope(|scope| {
@@ -199,7 +206,7 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(20));
                 sinks.insert_opened_sink(open, stream).unwrap();
             });
-            take_prediction_return_sink(&sinks, 11, 13, Duration::from_secs(30))
+            take_prediction_return_sink(&sinks, key, Duration::from_secs(30))
         });
         assert!(taken.is_some());
     }
@@ -268,25 +275,19 @@ mod tests {
             stage_index: 2,
             ..StageConfig::default()
         };
-        let sinks = PredictionReturnSinks::default();
-        let mut return_channels = SessionReturnChannels::new(Some(&sinks));
+        let (sinks, _drive) = PredictionReturnSinks::channel_for_test();
+        let mut return_channels = FinalStageReturnChannels::new(&sinks);
         let mut message = StageWireMessage::configure_generation(11, 13, 3, None, None);
         message.state.set_prediction_return_opened(true);
         let started = std::time::Instant::now();
+        let key = PredictionReturnKey::from_message(&message);
 
-        configure_prediction_return_stream(
-            &config,
-            None,
-            &message,
-            1,
-            &sinks,
-            &mut return_channels,
-        );
+        configure_prediction_return_stream(&config, None, &message, 1, &mut return_channels);
 
         assert!(
             started.elapsed() < Duration::from_millis(100),
             "stage_index >= 2 must skip the 250 ms take_wait"
         );
-        assert!(!return_channels.contains(PredictionReturnKey::new(11, 13)));
+        assert!(!return_channels.contains(key));
     }
 }

@@ -170,7 +170,11 @@ impl KvStageIntegration {
             locations: vec![None; identities.len()],
             shapes: vec![None; identities.len()],
         };
-        if self.l3.is_none() || !self.should_lookup() || self.exact_state_payload().is_none() {
+        if self.receipts_active
+            || self.l3.is_none()
+            || !self.should_lookup()
+            || self.exact_state_payload().is_none()
+        {
             return (prepared, probes);
         }
         let resident = self.longest_resident(identities);
