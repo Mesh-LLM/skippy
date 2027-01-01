@@ -609,6 +609,69 @@ def traced(built, help_text, args, applied, missing, trace):
             "SKIPPY_TELEMETRY_OTLP_METRICS_FILE": str(trace.parent / f"{trace.name}.metrics.jsonl")}
 
 
+L3_MIN_FREE_BYTES = 16 * 1024**3
+L3_DEFAULT_MIN_BUDGET_BYTES = 2 * 1024**3
+L3_OPEN_RE = re.compile(
+    r"Skippy L3 disk cache open.*"
+    r"restorable_manifests=(\d+)\s+"
+    r"restorable_tokens=(\d+)\s+"
+    r"used_bytes=(\d+)\s+"
+    r"budget_bytes=(\d+)"
+)
+
+
+def _disk_cache_enabled(built, server):
+    if built["kind"] != "skippy":
+        return False
+    setting = (server.get("skippy_flags") or {}).get("kv-cache-disk")
+    return setting is not None and str(setting).strip().lower() != "off"
+
+
+def _check_l3_disk_headroom(kv_cache_dir: Path, min_budget_bytes: int = L3_DEFAULT_MIN_BUDGET_BYTES):
+    free = shutil.disk_usage(kv_cache_dir).free
+    required = L3_MIN_FREE_BYTES + min_budget_bytes
+    if free < required:
+        raise ValueError(
+            f"insufficient free disk space for L3 cache at {kv_cache_dir}: "
+            f"{free / 1024**3:.2f} GiB free, require at least {required / 1024**3:.2f} GiB "
+            f"(16.00 GiB reserve + {min_budget_bytes / 1024**3:.2f} GiB minimum L3 budget)"
+        )
+
+
+def _parse_l3_open_events(log: Path, offset: int = 0):
+    with log.open("rb") as stream:
+        stream.seek(offset)
+        text = stream.read().decode("utf-8", "replace")
+    return [
+        {
+            "restorable_manifests": int(match.group(1)),
+            "restorable_tokens": int(match.group(2)),
+            "used_bytes": int(match.group(3)),
+            "budget_bytes": int(match.group(4)),
+        }
+        for match in L3_OPEN_RE.finditer(text)
+    ]
+
+
+def _require_l3_open(log: Path, offset: int = 0, *, min_restorable_manifests: int = 0):
+    events = _parse_l3_open_events(log, offset)
+    if not events:
+        raise ValueError(
+            f"L3 disk cache did not open (no 'Skippy L3 disk cache open' event in {log} after offset {offset})"
+        )
+    latest = events[-1]
+    if latest["budget_bytes"] <= 0:
+        raise ValueError(
+            f"L3 disk cache opened with zero budget_bytes in {log}: {latest}"
+        )
+    if min_restorable_manifests > 0 and latest["restorable_manifests"] < min_restorable_manifests:
+        raise ValueError(
+            f"L3 disk cache reopened with {latest['restorable_manifests']} restorable_manifests "
+            f"(expected >= {min_restorable_manifests}) in {log}"
+        )
+    return latest
+
+
 def measure(built, help_text, model, inputs, key, index, server, shape, output, trace=None,
             prefixes=("MTL",), backend=None):
     """`index` is the round, or None for a diagnostic pass that writes `trace`."""
@@ -621,10 +684,13 @@ def measure(built, help_text, model, inputs, key, index, server, shape, output, 
     pass_name = "trace" if index is None else f"r{index + 1}"
     name = f'{key}-{pass_name}-{built["label"]}-{server["id"]}'
     kv_cache_dir = None
+    l3_enabled = _disk_cache_enabled(built, server)
     if built["kind"] == "skippy":
         kv_cache_dir = (WORK / "kv-cache" / name).resolve()
         shutil.rmtree(kv_cache_dir, ignore_errors=True)
         kv_cache_dir.mkdir(parents=True, exist_ok=True)
+        if l3_enabled:
+            _check_l3_disk_headroom(kv_cache_dir)
     args, applied, missing = server_args(built, help_text, model, coordinate, context, server,
                                          kv_cache_dir=kv_cache_dir)
     overrides = None if trace is None else traced(built, help_text, args, applied, missing, trace)
@@ -634,12 +700,14 @@ def measure(built, help_text, model, inputs, key, index, server, shape, output, 
     samples = []
     try:
         with log.open("wb") as stream:
+            boot_offset = 0
             process = start(args, overrides, stdin=subprocess.DEVNULL, stdout=stream, stderr=stream)
             try:
                 ready(process, 900)
                 offload(log, prefixes)
                 # what this model needs beyond its weights on this server, so a later plan can size its host
                 memory = memory_figures(log, prefixes)
+                l3_open = _require_l3_open(log, boot_offset) if l3_enabled else None
                 for point in server["points"]:
                     # How long the stop took (a shutdown flush runs inside it) and how long the
                     # server took to come back, for the restart point's sample.
@@ -648,12 +716,19 @@ def measure(built, help_text, model, inputs, key, index, server, shape, output, 
                         stopped = time.monotonic()
                         stop(process)
                         stop_s = time.monotonic() - stopped
+                        stream.flush()
+                        boot_offset = log.stat().st_size
                         process = start(args, overrides, stdin=subprocess.DEVNULL, stdout=stream, stderr=stream)
                         opening = time.monotonic()
                         ready(process, 900)
                         restart = {"stop_s": round(stop_s, 3), "ready_s": round(time.monotonic() - opening, 3)}
                         offload(log, prefixes)
                         memory = memory_figures(log, prefixes)
+                        if l3_enabled:
+                            min_manifests = point.get("min_restorable_manifests", 1)
+                            l3_open = _require_l3_open(
+                                log, boot_offset, min_restorable_manifests=min_manifests
+                            )
                     warmup = point.get("warmup_requests", shape["warmup_requests"])
                     server_pid = getattr(process, "pid", None)
                     with (
@@ -678,6 +753,8 @@ def measure(built, help_text, model, inputs, key, index, server, shape, output, 
                               "server": server["id"], "point": point["id"], "applied": applied,
                               "unsupported": missing, "metrics": metrics, "rejected": rejected,
                               "restart": restart, "memory": sample_memory}
+                    if l3_open is not None:
+                        sample["l3_open"] = l3_open
                     if host_res is not None:
                         sample["host_resources"] = host_res
                     samples.append(sample)

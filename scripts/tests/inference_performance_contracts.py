@@ -211,7 +211,10 @@ class ConversationTests(unittest.TestCase):
                          {None, "grid", "branch"})
 
     def test_every_dataset_is_pinned_to_a_commit(self):
-        for entry in DATASETS.values():
+        for name, entry in DATASETS.items():
+            if entry["corpus"] is None:
+                self.assertEqual(name, "mooncake")
+                continue
             corpus = performance_plan.read_json(performance_plan.ROOT / entry["corpus"])
             self.assertEqual(set(corpus), {"repo", "revision", "alias"})
             self.assertRegex(corpus["revision"], "^[0-9a-f]{40}$")
@@ -1328,6 +1331,7 @@ class CacheRunnerTests(unittest.TestCase):
             ["lanes4-pool32k-l3-disk-auto-flush-off", "lanes4-pool32k-l3-disk-auto"],
             ["lanes4-sharegpt-disk-auto", "lanes4-sharegpt-turn-end"],
             ["lanes4-sharegpt-turn-end", "lanes4-sharegpt-turn-end-delta-off"],
+            ["lanes4-pool32k-l3-mooncake-disk-off", "lanes4-pool32k-l3-mooncake-disk-auto"],
         ]
         for group in groups:
             self.assertEqual(performance_plan.comparison(alone, group), "servers", group)
@@ -1336,6 +1340,129 @@ class CacheRunnerTests(unittest.TestCase):
         for group in groups:
             for server_id in group:
                 self.assertNotIn(server_id, default_ids)
+
+    def test_mooncake_dataset_args_and_deterministic_l3_traces(self):
+        fill_path = performance_plan.ROOT / "ci/l3-mooncake-fill.jsonl"
+        restart_path = performance_plan.ROOT / "ci/l3-mooncake-restart.jsonl"
+        fill_rows = [json.loads(line) for line in fill_path.read_text(encoding="utf-8").splitlines() if line.strip()]
+        restart_rows = [json.loads(line) for line in restart_path.read_text(encoding="utf-8").splitlines() if line.strip()]
+        self.assertEqual((len(fill_rows), len(restart_rows)), (8, 8))
+        fill_prefixes = {tuple(row["hash_ids"][:8]) for row in fill_rows}
+        restart_prefixes = {tuple(row["hash_ids"][:8]) for row in restart_rows}
+        self.assertEqual(len(fill_prefixes), 4)
+        self.assertEqual(fill_prefixes, restart_prefixes)
+        fill_suffixes = {row["hash_ids"][8] for row in fill_rows}
+        restart_suffixes = {row["hash_ids"][8] for row in restart_rows}
+        self.assertTrue(fill_suffixes.isdisjoint(restart_suffixes))
+
+        point = {
+            "id": "c4-mooncake", "dataset": "mooncake", "trace_file": "ci/l3-mooncake-restart.jsonl",
+            "block_size": 512, "concurrency": 4, "requests": 8,
+        }
+        args = conversation_args("http://127.0.0.1:9337", point, "m@r", "/t", 0, Path("/tmp/out"), 8192, None)
+        self.assertEqual(args[args.index("--custom-dataset-type") + 1], "mooncake_trace")
+        self.assertEqual(args[args.index("--input-file") + 1], "ci/l3-mooncake-restart.jsonl")
+        self.assertEqual(args[args.index("--isl-block-size") + 1], "512")
+        self.assertEqual(args[args.index("--request-count") + 1], "8")
+        self.assertNotIn("--max-context-length", args)
+        self.assertNotIn("--public-dataset", args)
+        self.assertNotIn("--warmup-request-count", args)
+
+    def test_measure_fails_closed_when_disk_free_space_below_l3_headroom(self):
+        from collections import namedtuple
+        script = run_path(str(Path(__file__).resolve().parents[1] / "inference-performance.py"))
+        measure_fn = script["measure"]
+        Usage = namedtuple("Usage", ["total", "used", "free"])
+        started = []
+
+        with TemporaryDirectory() as tmp:
+            work, out = Path(tmp) / "work", Path(tmp) / "out"
+            out.mkdir()
+            built = {"label": "candidate", "kind": "skippy", "binary": "/bin/skippy"}
+            help_text = ("--startup-timeout-secs --bind-addr --model-id --ctx-size --n-gpu-layers "
+                         "--model-path --generation-concurrency --speculative-strategy --debug "
+                         "--kv-pool-tokens --kv-cache-disk --kv-cache-disk-dir")
+            server = {
+                "id": "l3-auto-low-disk", "lanes": 4, "pool_tokens": 32768,
+                "skippy_flags": {"kv-cache-disk": "auto"},
+                "points": [
+                    {"id": "fill", "dataset": "mooncake", "trace_file": "ci/l3-mooncake-fill.jsonl",
+                     "block_size": 512, "concurrency": 4, "requests": 8, "warmup_requests": 0},
+                ],
+            }
+            shape = {"context_per_lane": 8192, "warmup_requests": 2, "servers": [server]}
+            inputs = {"repo": "org/m", "revision": "r1", "trained_context": 32768, "tokenizer_path": "/t"}
+            low_disk = Usage(100 * 1024**3, 85 * 1024**3, 15 * 1024**3)
+            with patch.dict(measure_fn.__globals__, WORK=work, start=lambda *a, **k: started.append(a)), \
+                    patch("shutil.disk_usage", return_value=low_disk):
+                with self.assertRaisesRegex(ValueError, "insufficient free disk space"):
+                    measure_fn(built, help_text, Path("/m.gguf"), inputs, "qwen35-4b", 0, server, shape, out)
+            self.assertEqual(started, [])
+
+    def test_measure_parses_and_enforces_l3_open_and_post_restart_manifests(self):
+        from collections import namedtuple
+        script = run_path(str(Path(__file__).resolve().parents[1] / "inference-performance.py"))
+        measure_fn = script["measure"]
+        Usage = namedtuple("Usage", ["total", "used", "free"])
+        plenty_disk = Usage(200 * 1024**3, 50 * 1024**3, 150 * 1024**3)
+
+        class FakeProc:
+            def poll(self):
+                return None
+
+        def run_case(boot_lines):
+            boot_iter = iter(boot_lines)
+
+            def fake_start(args, overrides, **kwargs):
+                line = next(boot_iter)
+                if line:
+                    kwargs["stdout"].write((line + "\n").encode("utf-8"))
+                    kwargs["stdout"].flush()
+                return FakeProc()
+
+            with TemporaryDirectory() as tmp:
+                work, out = Path(tmp) / "work", Path(tmp) / "out"
+                out.mkdir()
+                built = {"label": "candidate", "kind": "skippy", "binary": "/bin/skippy"}
+                help_text = ("--startup-timeout-secs --bind-addr --model-id --ctx-size --n-gpu-layers "
+                             "--model-path --generation-concurrency --speculative-strategy --debug "
+                             "--kv-pool-tokens --kv-cache-disk --kv-cache-disk-dir")
+                server = {
+                    "id": "l3-mooncake", "lanes": 4, "pool_tokens": 32768,
+                    "skippy_flags": {"kv-cache-disk": "auto"},
+                    "points": [
+                        {"id": "fill", "dataset": "mooncake", "trace_file": "ci/l3-mooncake-fill.jsonl",
+                         "block_size": 512, "concurrency": 4, "requests": 8, "warmup_requests": 0},
+                        {"id": "restart", "dataset": "mooncake", "trace_file": "ci/l3-mooncake-restart.jsonl",
+                         "block_size": 512, "concurrency": 4, "requests": 8,
+                         "restart_before": True, "warmup_requests": 0, "min_restorable_manifests": 4},
+                    ],
+                }
+                shape = {"context_per_lane": 8192, "warmup_requests": 2, "servers": [server]}
+                inputs = {"repo": "org/m", "revision": "r1", "trained_context": 32768, "tokenizer_path": "/t"}
+                with patch.dict(measure_fn.__globals__, WORK=work, start=fake_start, stop=lambda p: None,
+                                ready=lambda p, s: None, offload=lambda l, p: None,
+                                memory_figures=lambda l, p: {},
+                                run_point=lambda *a, **k: ({"output_tok_s": 75.0}, None)), \
+                        patch("shutil.disk_usage", return_value=plenty_disk):
+                    return measure_fn(built, help_text, Path("/m.gguf"), inputs, "qwen35-4b", 0,
+                                      server, shape, out)
+
+        boot1 = ("INFO Skippy L3 disk cache open stage_id=0 directory=/tmp/kv "
+                 "restorable_manifests=0 restorable_tokens=0 used_bytes=0 budget_bytes=10737418240")
+        boot2_ok = ("INFO Skippy L3 disk cache open stage_id=0 directory=/tmp/kv "
+                    "restorable_manifests=4 restorable_tokens=18432 used_bytes=280000000 budget_bytes=10737418240")
+        boot2_empty = ("INFO Skippy L3 disk cache open stage_id=0 directory=/tmp/kv "
+                       "restorable_manifests=0 restorable_tokens=0 used_bytes=0 budget_bytes=10737418240")
+        samples = run_case([boot1, boot2_ok])
+        self.assertEqual(samples[0]["l3_open"]["budget_bytes"], 10737418240)
+        self.assertEqual(samples[1]["l3_open"]["restorable_manifests"], 4)
+        self.assertEqual(samples[1]["l3_open"]["restorable_tokens"], 18432)
+
+        with self.assertRaisesRegex(ValueError, "no 'Skippy L3 disk cache open' event"):
+            run_case(["INFO server started without L3", boot2_ok])
+        with self.assertRaisesRegex(ValueError, "restorable_manifests"):
+            run_case([boot1, boot2_empty])
 
 
 class SplitFormationTests(unittest.TestCase):

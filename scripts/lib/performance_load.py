@@ -38,7 +38,10 @@ AIPERF = ["uv", "tool", "run", "--python", "3.12", "--constraints", "ci/aiperf-r
 DATASETS = {
     "agentx": {"corpus": "ci/inference-corpus.json", "bound": "duration_s", "smallest_tokens": 44048},
     "sharegpt": {"corpus": "ci/inference-chat-corpus.json", "bound": "requests", "smallest_tokens": None},
+    "mooncake": {"corpus": None, "bound": "requests", "smallest_tokens": None},
 }
+MOONCAKE_DEFAULT_BLOCK_SIZE = 512
+MOONCAKE_TURN_OVERHEAD_TOKENS = 32
 # AgentX's scenario holds a shorter run to be no submission; a comparison is not one.
 AGENTX_MINIMUM_S = 900
 # Output name -> (AIPerf export metric, statistic). Missing metrics stay null; the raw
@@ -94,7 +97,53 @@ def common_args(endpoint, point, coordinate, tokenizer_path, directory):
     ]
 
 
+def validate_mooncake_trace(path: Path, expected_requests: int, block_size: int, context: int):
+    """Verify a local Mooncake JSONL trace is well-formed and fits the served lane context."""
+    if not path.is_file():
+        raise ValueError(f"missing Mooncake trace file: {path}")
+    rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    if len(rows) < expected_requests:
+        raise ValueError(f"{path}: expected at least {expected_requests} rows, found {len(rows)}")
+    block_lengths = {}
+    for number, row in enumerate(rows[:expected_requests], 1):
+        if not isinstance(row, dict) or not row:
+            raise ValueError(f"{path}:{number}: row must be a nonempty object")
+        for key in ("input_length", "output_length"):
+            if type(row.get(key)) is not int or row[key] <= 0:
+                raise ValueError(f"{path}:{number}: positive integer {key} required")
+        length = row["input_length"]
+        if length + row["output_length"] + MOONCAKE_TURN_OVERHEAD_TOKENS > context:
+            raise ValueError(f"{path}:{number}: turn tokens exceed lane context {context}")
+        ids = row.get("hash_ids")
+        offsets = range(0, length, block_size)
+        if not isinstance(ids, list) or len(ids) != len(offsets):
+            raise ValueError(f"{path}:{number}: expected {len(offsets)} hash_ids for block_size={block_size}")
+        seen = set()
+        for block_id, offset in zip(ids, offsets):
+            if type(block_id) is not int or not 0 <= block_id < 2**64:
+                raise ValueError(f"{path}:{number}: hash_ids must be unsigned 64-bit integers")
+            size = min(block_size, length - offset)
+            previous = block_lengths.setdefault(block_id, size)
+            if previous != size:
+                raise ValueError(f"{path}:{number}: hash_id {block_id} mixes lengths {previous} and {size}")
+            if block_id in seen:
+                raise ValueError(f"{path}:{number}: duplicate hash_id {block_id}")
+            seen.add(block_id)
+
+
 def conversation_args(endpoint, point, coordinate, tokenizer_path, warmup, directory, context, corpus):
+    if point["dataset"] == "mooncake":
+        # AIPerf's mooncake_trace loader rejects --max-context-length; match inference_pr_trace.py.
+        block_size = point.get("block_size", MOONCAKE_DEFAULT_BLOCK_SIZE)
+        args = [
+            *common_args(endpoint, point, coordinate, tokenizer_path, directory),
+            "--custom-dataset-type", "mooncake_trace",
+            "--input-file", str(point["trace_file"]),
+            "--isl-block-size", str(block_size),
+            "--request-count", str(point["requests"]),
+            "--extra-inputs", "ignore_eos:true",
+        ]
+        return args + (["--warmup-request-count", str(warmup)] if warmup else [])
     args = [*common_args(endpoint, point, coordinate, tokenizer_path, directory),
             "--public-dataset", corpus["alias"]]
     if point["dataset"] == "agentx":
@@ -262,9 +311,19 @@ def run_point(endpoint, point, coordinate, tokenizer_path, warmup, directory: Pa
     finished. Where the server may not reject, that would report a broken point as a fast one,
     so a cut-short stream fails the point instead.
     """
-    failure, entry = None, dataset(point)
+    failure, entry, corpus = None, dataset(point), None
     if entry is None:
         args = profile_args(endpoint, point, coordinate, tokenizer_path, warmup, directory, rate)
+    elif entry["corpus"] is None:
+        trace_path = ROOT / safe_relative(point["trace_file"])
+        validate_mooncake_trace(
+            trace_path,
+            point["requests"],
+            point.get("block_size", MOONCAKE_DEFAULT_BLOCK_SIZE),
+            context,
+        )
+        directory.parent.mkdir(parents=True, exist_ok=True)
+        args = conversation_args(endpoint, point, coordinate, tokenizer_path, warmup, directory, context, None)
     else:
         corpus = read_json(Path(entry["corpus"]))
         directory.parent.mkdir(parents=True, exist_ok=True)
@@ -284,7 +343,7 @@ def run_point(endpoint, point, coordinate, tokenizer_path, warmup, directory: Pa
         failure = error
     finally:
         shutil.rmtree(short_tmp, ignore_errors=True)
-    if entry is not None:
+    if corpus is not None:
         verify_corpus(corpus, directory.parent, f'{point["id"]}-after')
     rejected = rejection(directory, point["requests"], sent_errors(server_log, offset)) if may_reject else None
     if rejected is not None:

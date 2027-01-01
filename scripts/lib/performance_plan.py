@@ -7,9 +7,10 @@ import shlex
 from pathlib import Path
 
 from .ci_artifacts import digest, read_json
-from .inference_inputs import fixture
+from .inference_inputs import fixture, safe_relative
 from .performance_backends import BACKENDS
-from .performance_load import AIPERF_VERSION, DATASETS, dataset, request_rate
+from .performance_load import (AIPERF_VERSION, DATASETS, MOONCAKE_DEFAULT_BLOCK_SIZE, dataset,
+                               request_rate, validate_mooncake_trace)
 
 ROOT = Path(__file__).resolve().parents[2]
 SCENARIO = ROOT / "ci/inference-performance.json"
@@ -101,6 +102,13 @@ def conversations_fit(key, trained, shape):
             if smallest is not None and context < smallest:
                 raise ValueError(f'{key} serves {context} tokens a lane, fewer than the shortest '
                                  f'{point["dataset"]} conversation ({smallest}): leave {server["id"]} out')
+            if point.get("dataset") == "mooncake":
+                validate_mooncake_trace(
+                    ROOT / safe_relative(point["trace_file"]),
+                    point["requests"],
+                    point.get("block_size", MOONCAKE_DEFAULT_BLOCK_SIZE),
+                    context,
+                )
 
 
 def request_tokens(point):
@@ -116,11 +124,16 @@ def _point_lifecycle(point, index):
             raise ValueError(f'{point["id"]}: restart_before cannot be set on a server\'s first point')
     if "warmup_requests" in point:
         count(point["warmup_requests"], f'{point["id"]} warmup_requests', 0)
+    if "min_restorable_manifests" in point:
+        if not point.get("restart_before"):
+            raise ValueError(f'{point["id"]}: min_restorable_manifests requires restart_before: true')
+        count(point["min_restorable_manifests"], f'{point["id"]} min_restorable_manifests')
 
 
 def generated_point(point, context, index=0):
     """A point of generated prompts: its request shape, which one lane must hold whole."""
-    if set(point) - {"request_rate", "prefix_pool_size", "restart_before", "warmup_requests"} != POINT_FIELDS:
+    allowed = {"request_rate", "prefix_pool_size", "restart_before", "warmup_requests", "min_restorable_manifests"}
+    if set(point) - allowed != POINT_FIELDS:
         raise ValueError("invalid or duplicate performance point")
     _point_lifecycle(point, index)
     if "request_rate" in point:
@@ -142,8 +155,12 @@ def conversation_point(point, context, pool, index=0):
     in flight: a failed request is then a fault on every arm, never a pool `llama-server`
     could not fit."""
     entry = DATASETS.get(point["dataset"]) if type(point["dataset"]) is str else None
-    optional = {"cache_bust", "restart_before", "warmup_requests"}
-    if entry is None or set(point) - optional != {"id", "dataset", "concurrency", entry["bound"]}:
+    optional = {"cache_bust", "restart_before", "warmup_requests", "min_restorable_manifests"}
+    required = {"id", "dataset", "concurrency", entry["bound"]} if entry is not None else set()
+    if entry is not None and point["dataset"] == "mooncake":
+        required |= {"trace_file"}
+        optional |= {"block_size"}
+    if entry is None or set(point) - optional != required:
         raise ValueError(f'{point["id"]}: a conversation point names one of {", ".join(DATASETS)} '
                          "and the bound it runs to")
     _point_lifecycle(point, index)
@@ -154,6 +171,14 @@ def conversation_point(point, context, pool, index=0):
     bound = count(point[entry["bound"]], f'{point["id"]} {entry["bound"]}')
     if entry["bound"] == "duration_s" and bound not in DURATION_S:
         raise ValueError(f'{point["id"]}: duration_s must be {DURATION_S.start} to {DURATION_S.stop - 1}')
+    if point["dataset"] == "mooncake":
+        if not isinstance(point["trace_file"], str) or not point["trace_file"]:
+            raise ValueError(f'{point["id"]}: trace_file must be a relative path')
+        block_size = count(
+            point.get("block_size", MOONCAKE_DEFAULT_BLOCK_SIZE),
+            f'{point["id"]} block_size',
+        )
+        validate_mooncake_trace(ROOT / safe_relative(point["trace_file"]), bound, block_size, context)
     if pool is not None and pool < concurrency * context:
         raise ValueError(f'{point["id"]}: the pool must hold a full lane for every conversation in flight')
 

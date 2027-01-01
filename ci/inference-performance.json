@@ -319,6 +319,26 @@
       ]
     },
     {
+      "id": "lanes4-pool32k-l3-mooncake-disk-off",
+      "lanes": 4,
+      "pool_tokens": 32768,
+      "skippy_flags": {"kv-cache-disk": "off"},
+      "points": [
+        {"id": "c4-depth4096-l3-mooncake-fill-disk-off", "dataset": "mooncake", "trace_file": "ci/l3-mooncake-fill.jsonl", "block_size": 512, "concurrency": 4, "requests": 8, "warmup_requests": 0},
+        {"id": "c4-depth4096-l3-mooncake-restart-disk-off", "dataset": "mooncake", "trace_file": "ci/l3-mooncake-restart.jsonl", "block_size": 512, "concurrency": 4, "requests": 8, "restart_before": true, "warmup_requests": 0, "min_restorable_manifests": 4}
+      ]
+    },
+    {
+      "id": "lanes4-pool32k-l3-mooncake-disk-auto",
+      "lanes": 4,
+      "pool_tokens": 32768,
+      "skippy_flags": {"kv-cache-disk": "auto"},
+      "points": [
+        {"id": "c4-depth4096-l3-mooncake-fill-disk-auto", "dataset": "mooncake", "trace_file": "ci/l3-mooncake-fill.jsonl", "block_size": 512, "concurrency": 4, "requests": 8, "warmup_requests": 0},
+        {"id": "c4-depth4096-l3-mooncake-restart-disk-auto", "dataset": "mooncake", "trace_file": "ci/l3-mooncake-restart.jsonl", "block_size": 512, "concurrency": 4, "requests": 8, "restart_before": true, "warmup_requests": 0, "min_restorable_manifests": 4}
+      ]
+    },
+    {
       "id": "lanes4-agentx-shared-disk-off",
       "lanes": 4,
       "pool_tokens": null,
