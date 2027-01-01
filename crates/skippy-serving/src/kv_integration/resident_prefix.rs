@@ -573,6 +573,27 @@ impl KvStageIntegration {
         })
     }
 
+    /// Evict only what the pool lacks for the next `upcoming_tokens` of an
+    /// embedded stage 0. A pool that stays short is left to native decode: the
+    /// demand counts cells promised to other requests, which may finish first.
+    pub(crate) fn evict_resident_prefix_for_stage0(
+        &self,
+        runtime: &mut crate::frontend::iteration_scheduler::GlobalRuntimeMutation<'_>,
+        session_id: &str,
+        upcoming_tokens: u64,
+    ) -> Result<ResidentPrefixEviction> {
+        if runtime.kv_pool_tokens() == 0 {
+            return self.evict_resident_prefix_for_tokens(runtime, session_id, upcoming_tokens);
+        }
+        let decision =
+            self.admit_resident_capacity(runtime, session_id, upcoming_tokens, 0, 0, None)?;
+        Ok(ResidentPrefixEviction {
+            target_tokens: decision.required_eviction_tokens,
+            evicted_entries: decision.evicted_entries,
+            evicted_tokens: decision.evicted_tokens,
+        })
+    }
+
     /// Admit the remaining prefill against physical KV occupancy. Nested
     /// checkpoints can share cells, so summing their logical depths does not
     /// establish that deleting those checkpoints actually released space.

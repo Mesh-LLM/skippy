@@ -1,0 +1,82 @@
+name: Windows tests
+
+# Clippy and the Rust tests on native Windows. They load the engine at run time,
+# so nothing here builds llama.cpp or needs a GPU. The Windows engine packages
+# belong to ci.yml.
+on:
+  pull_request:
+    paths:
+      - "crates/**"
+      - "tools/process-supervision/**"
+      - "**/Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      - ".cargo/**"
+      - "scripts/cargo-linker*"
+      - ".github/workflows/windows-tests.yml"
+  push:
+    branches: [main]
+    paths:
+      - "crates/**"
+      - "tools/process-supervision/**"
+      - "**/Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      - ".cargo/**"
+      - "scripts/cargo-linker*"
+      - ".github/workflows/windows-tests.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-tests-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+
+env:
+  CARGO_INCREMENTAL: '0'
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  # skippy-sys needs a prepared llama.cpp checkout, and skippy is built on it.
+  SCOPE: --locked --workspace --exclude skippy --exclude skippy-sys --no-default-features
+  ENGINE_AT_RUN_TIME: skippy-cli/dynamic-native-runtime,skippy-api/dynamic-native-runtime,llama-spec-bench/dynamic-native-runtime
+
+jobs:
+  windows:
+    name: Windows ${{ matrix.name }}
+    if: github.repository == 'Mesh-LLM/skippy'
+    runs-on: windows-2022
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Clippy
+            command: >-
+              cargo clippy $SCOPE --features $ENGINE_AT_RUN_TIME,skippy-quantize/dynamic-skippy-runtime
+              --all-targets -- -D warnings
+          # The tests of these packages need more than this job has: a native engine
+          # (runtime, serving, package-builder) or the llama.cpp sources (quantize).
+          # The Apple-only skippy-ane does not link its tests here: onig_sys wants
+          # the dynamic C runtime and esaxx-rs brings the static one.
+          - name: tests
+            command: >-
+              cargo test --no-fail-fast $SCOPE --features $ENGINE_AT_RUN_TIME
+              --exclude skippy-runtime --exclude skippy-serving
+              --exclude skippy-package-builder --exclude skippy-quantize
+              --exclude skippy-ane
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Restore Cargo downloads
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/cache
+            ~/.cargo/registry/index
+            ~/.cargo/git/db
+          key: windows-tests-cargo-${{ hashFiles('Cargo.lock') }}
+          restore-keys: windows-tests-cargo-
+      - name: Run
+        shell: bash
+        run: ${{ matrix.command }}

@@ -147,7 +147,7 @@ impl StageOpenAiBackend {
         let _resident_capacity_reservation = match self.kv.as_ref() {
             Some(kv) => kv
                 .reserve_resident_capacity(
-                    &ids.session_label,
+                    &self.mode.runtime_session_key(&ids),
                     // The resident allocator adds its own n_batch-sized free
                     // watermark for decode. Passing the outer reservation
                     // (prompt + decode headroom) would charge that headroom a

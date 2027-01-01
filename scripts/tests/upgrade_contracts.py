@@ -8,7 +8,9 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
+from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import patch
 
@@ -58,7 +60,7 @@ class Repair(unittest.TestCase):
                     "GOOSE_PROVIDER": "custom_llama-upgrade", "GOOSE_THINKING_EFFORT": "",
                     "SKIPPY_UPGRADE_REPAIR_COMMAND": '["goose","run","--text"]',
                 }), patch("lib.upgrade_repair.command", side_effect=agent), \
-                        patch("lib.upgrade_repair.time.sleep") as sleep:
+                        self.retry_sleep() as sleep:
                     if status == 500:
                         repair(root, root, session=session)
                     else:
@@ -81,7 +83,7 @@ class Repair(unittest.TestCase):
                 "GOOSE_PROVIDER": "custom_llama-upgrade", "GOOSE_THINKING_EFFORT": "",
                 "SKIPPY_UPGRADE_REPAIR_COMMAND": '["goose","run","--text"]',
             }), patch("lib.upgrade_repair._run_goose", return_value=False) as run, \
-                    patch("lib.upgrade_repair.time.sleep") as sleep:
+                    self.retry_sleep() as sleep:
                 with self.assertRaises(TimeoutError):
                     repair(root, root, session={"name": "upgrade-test", "started": True}, timeout=4)
                 run.assert_called_once()
@@ -226,6 +228,13 @@ class Repair(unittest.TestCase):
                 self.assertRegex(result["patch_queue_sha256"], r"^[0-9a-f]{64}$")
                 self.assertNotEqual(recipe.read_bytes(), before)
 
+    @contextmanager
+    def retry_sleep(self):
+        """Mock the sleep of the retry loop alone. Waiting for a Git child sleeps too."""
+        with patch("lib.upgrade_repair.time", wraps=time) as clock:
+            clock.sleep.return_value = None
+            yield clock.sleep
+
     def checkout(self, root):
         git(root, "init", "--initial-branch=main")
         (root / "llama_cpp").mkdir()
@@ -287,6 +296,45 @@ class RunnerTools(unittest.TestCase):
                 (llvm / "bin/clang").unlink()
                 with self.assertRaisesRegex(ValueError, "LLVM/Clang"):
                     runner.check()
+
+
+class PatchDates(unittest.TestCase):
+    def prepare(self, date_line, newline="\n"):
+        with tempfile.TemporaryDirectory() as tmp:
+            sandbox = Path(tmp)
+            upstream = sandbox / "upstream"
+            upstream.mkdir()
+            git(upstream, "init", "--initial-branch=main")
+            (upstream / "native.cpp").write_text("base\n")
+            base = PatchPreimages.commit(self, upstream, "upstream base")
+            (upstream / "native.cpp").write_text("patched\n")
+            mail = git(upstream, "format-patch", "-1", PatchPreimages.commit(self, upstream, "patch"), "--stdout")
+            lines = [date_line if line.startswith("Date: ") else line for line in mail.splitlines()]
+            patches = sandbox / "patches"
+            patches.mkdir()
+            (patches / "0001-fixture.patch").write_text(
+                newline.join(line for line in lines if line is not None) + newline, newline="")
+            pin = sandbox / "upstream.txt"
+            pin.write_text(base + "\n")
+            return subprocess.run(
+                ["bash", str(ROOT / "scripts/prepare-llama.sh"), "pinned"], capture_output=True, text=True,
+                env={**os.environ, "LLAMA_UPSTREAM_URL": str(upstream), "LLAMA_WORKDIR": str(sandbox / "native"),
+                     "LLAMA_PIN_FILE": str(pin), "LLAMA_PATCH_DIR": str(patches), "LLAMA_GIT_MAX_ATTEMPTS": "1"})
+
+    def test_patch_without_a_date_is_refused(self):
+        for date_line in (None, "Date: "):
+            with self.subTest(date_line=date_line):
+                result = self.prepare(date_line)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("llama patch has no Date header: ", result.stderr)
+
+    def test_date_headers_git_accepts_are_accepted(self):
+        stamp = "Tue, 29 Dec 2026 09:39:48 +1000"
+        for date_line, newline in ((f"Date: {stamp}", "\n"), (f"date: {stamp}", "\n"),
+                                   (f"Date:\t{stamp}", "\n"), (f"Date: {stamp}", "\r\n")):
+            with self.subTest(date_line=date_line, newline=newline):
+                result = self.prepare(date_line, newline)
+                self.assertEqual(result.returncode, 0, result.stderr)
 
 
 class PatchPreimages(unittest.TestCase):
