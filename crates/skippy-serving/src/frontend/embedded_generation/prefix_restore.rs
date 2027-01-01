@@ -1,28 +1,30 @@
 use super::*;
-use crate::frontend::generation::EmbeddedFusedFirstDecode;
+use crate::frontend::generation::{EmbeddedFusedFirstDecode, LaneReturnScope};
 use std::net::TcpStream;
 use std::sync::Arc;
 use std::time::Instant;
 
-pub(super) struct EmbeddedPrefixRestore {
+pub(super) struct EmbeddedPrefixRestore<'lane> {
     pub(super) allowed: bool,
     pub(super) chain_cache_restored: bool,
     pub(super) chain_restored_tokens: usize,
     pub(super) chain_cache_stats: StageReplyStats,
     pub(super) fused_first_decode: Option<EmbeddedFusedFirstDecode>,
+    pub(super) prediction_return_attempt: Option<PredictionReturnAttempt<'lane>>,
 }
 
 impl StageOpenAiBackend {
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn restore_embedded_prefix(
+    pub(super) fn restore_embedded_prefix<'lane>(
         &self,
         request: &EmbeddedStageZeroGeneration<'_>,
         session_key: &str,
         downstream: &mut TcpStream,
         prefill_tokens: &[i32],
         wire_sampling: Option<WireSamplingConfig>,
+        lane_scope: LaneReturnScope<'lane>,
         cache_stats: &mut GenerationCacheStats,
-    ) -> InferenceResult<EmbeddedPrefixRestore> {
+    ) -> InferenceResult<EmbeddedPrefixRestore<'lane>> {
         // A native MTP head keeps sidecar state that a restore cannot rebuild,
         // so native MTP prefills in full. A split DFlash draft also rides the
         // native MTP flag, but its final stage drafts again from the rows
@@ -33,6 +35,7 @@ impl StageOpenAiBackend {
         let mut chain_restored_tokens = 0usize;
         let mut chain_cache_stats = StageReplyStats::default();
         let mut fused_first_decode = None;
+        let mut prediction_return_attempt = None;
 
         if !allowed && self.kv.is_some() {
             let mut attrs = self.openai_attrs(request.ids);
@@ -85,14 +88,17 @@ impl StageOpenAiBackend {
                 cache_stats.status = "hit";
                 cache_stats.hit_kind = Some("chain_full_prompt_first_token");
                 fused_first_decode = Some(cached);
-            } else if let Some(fused) = self.try_restore_embedded_split_prefill_and_decode(
-                request,
-                session_key,
-                downstream,
-                prefill_tokens,
-                current,
-                wire_sampling,
-            )? {
+            } else if let Some((fused, attempt)) = self
+                .try_restore_embedded_split_prefill_and_decode(
+                    request,
+                    session_key,
+                    downstream,
+                    prefill_tokens,
+                    current,
+                    wire_sampling,
+                    lane_scope,
+                )?
+            {
                 chain_cache_restored = true;
                 chain_restored_tokens = prefill_tokens.len();
                 chain_cache_stats = fused.reply_stats;
@@ -102,6 +108,7 @@ impl StageOpenAiBackend {
                 cache_stats.status = "hit";
                 cache_stats.hit_kind = Some("chain_fused_exact_prefix");
                 fused_first_decode = Some(fused);
+                prediction_return_attempt = attempt;
             }
         }
 
@@ -139,6 +146,7 @@ impl StageOpenAiBackend {
             chain_restored_tokens,
             chain_cache_stats,
             fused_first_decode,
+            prediction_return_attempt,
         })
     }
 }

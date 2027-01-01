@@ -47,9 +47,7 @@ pub(super) struct VerifyWindowPipelineStats {
     depth: usize,
     runahead_max_tokens: usize,
     max_in_flight_tokens: usize,
-    direct_prediction_return: bool,
-    direct_prediction_return_upstream_opened: bool,
-    direct_prediction_return_reverse_fallback: bool,
+    direct_prediction_return: Option<DirectPredictionReturnPath>,
     opened_windows: usize,
     max_in_flight: usize,
     recovery_epochs: usize,
@@ -72,6 +70,27 @@ pub(super) struct VerifyWindowPipelineStats {
 }
 
 impl VerifyWindowPipelineStats {
+    #[must_use]
+    pub(super) const fn has_direct_prediction_return(&self) -> bool {
+        self.direct_prediction_return.is_some()
+    }
+
+    #[must_use]
+    pub(super) const fn direct_prediction_return_upstream_opened(&self) -> bool {
+        matches!(
+            self.direct_prediction_return,
+            Some(DirectPredictionReturnPath::UpstreamOpened)
+        )
+    }
+
+    #[must_use]
+    pub(super) const fn direct_prediction_return_reverse_fallback(&self) -> bool {
+        matches!(
+            self.direct_prediction_return,
+            Some(DirectPredictionReturnPath::ReverseFallback)
+        )
+    }
+
     pub(super) fn insert_response_timings(
         &self,
         timings: &mut BTreeMap<String, serde_json::Value>,
@@ -82,15 +101,15 @@ impl VerifyWindowPipelineStats {
         );
         timings.insert(
             "verify_window_direct_prediction_return".to_string(),
-            serde_json::json!(self.direct_prediction_return),
+            serde_json::json!(self.has_direct_prediction_return()),
         );
         timings.insert(
             "verify_window_direct_prediction_return_upstream_opened".to_string(),
-            serde_json::json!(self.direct_prediction_return_upstream_opened),
+            serde_json::json!(self.direct_prediction_return_upstream_opened()),
         );
         timings.insert(
             "verify_window_direct_prediction_return_reverse_fallback".to_string(),
-            serde_json::json!(self.direct_prediction_return_reverse_fallback),
+            serde_json::json!(self.direct_prediction_return_reverse_fallback()),
         );
         timings.insert(
             "verify_window_opened".to_string(),
@@ -198,6 +217,12 @@ fn fraction(numerator: f64, denominator: f64) -> f64 {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(in crate::frontend) enum DirectPredictionReturnPath {
+    UpstreamOpened,
+    ReverseFallback,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct VerifyWindow {
     pub(super) id: i32,
@@ -218,7 +243,11 @@ pub(super) struct VerifyWindowScheduler {
 }
 
 impl VerifyWindowScheduler {
-    pub(super) fn new(config: VerifyWindowPipelineConfig) -> Self {
+    #[must_use]
+    pub(super) fn new(
+        config: VerifyWindowPipelineConfig,
+        direct_prediction_return: Option<DirectPredictionReturnPath>,
+    ) -> Self {
         Self {
             config,
             next_id: 1,
@@ -227,6 +256,7 @@ impl VerifyWindowScheduler {
             stats: VerifyWindowPipelineStats {
                 depth: config.depth(),
                 runahead_max_tokens: config.runahead_max_tokens(),
+                direct_prediction_return,
                 ..VerifyWindowPipelineStats::default()
             },
             occupancy_ms_by_depth: vec![0.0; config.depth().saturating_add(1)],
@@ -234,6 +264,7 @@ impl VerifyWindowScheduler {
         }
     }
 
+    #[must_use]
     pub(super) fn has_capacity(&self) -> bool {
         if self.in_flight.len() >= self.config.depth() {
             return false;
@@ -244,6 +275,7 @@ impl VerifyWindowScheduler {
         true
     }
 
+    #[must_use]
     pub(super) fn depth(&self) -> usize {
         self.config.depth()
     }
@@ -253,6 +285,7 @@ impl VerifyWindowScheduler {
     /// fixed-depth mode, and unbounded when idle so a budget narrower than
     /// one window cannot stall a request: the hard bound applies from the
     /// second in-flight window on.
+    #[must_use]
     pub(super) fn admissible_window_tokens(&self) -> usize {
         if !self.config.is_runahead() || self.in_flight.is_empty() {
             return usize::MAX;
@@ -262,16 +295,12 @@ impl VerifyWindowScheduler {
             .saturating_sub(self.in_flight_tokens)
     }
 
+    #[must_use]
     pub(super) fn is_runahead(&self) -> bool {
         self.config.is_runahead()
     }
 
-    pub(super) fn mark_direct_prediction_return(&mut self, upstream_opened: bool) {
-        self.stats.direct_prediction_return = true;
-        self.stats.direct_prediction_return_upstream_opened = upstream_opened;
-        self.stats.direct_prediction_return_reverse_fallback = !upstream_opened;
-    }
-
+    #[must_use]
     pub(super) fn supports_pipelining(&self, width: usize) -> bool {
         self.config.depth() > 1 && width > 0
     }
@@ -295,11 +324,11 @@ impl VerifyWindowScheduler {
     ) {
         attrs.insert(
             attr_key::VERIFY_WINDOW_DIRECT_RETURN_UPSTREAM_OPENED.to_string(),
-            serde_json::json!(self.stats.direct_prediction_return_upstream_opened),
+            serde_json::json!(self.stats.direct_prediction_return_upstream_opened()),
         );
         attrs.insert(
             attr_key::VERIFY_WINDOW_DIRECT_RETURN_REVERSE_FALLBACK.to_string(),
-            serde_json::json!(self.stats.direct_prediction_return_reverse_fallback),
+            serde_json::json!(self.stats.direct_prediction_return_reverse_fallback()),
         );
         attrs.insert(
             "llama_stage.verify_window.horizon_refill_attempts".to_string(),
@@ -462,14 +491,22 @@ mod tests {
 
     #[test]
     fn records_preferred_and_reverse_direct_return_paths() {
-        let mut preferred = VerifyWindowScheduler::new(VerifyWindowPipelineConfig::new(2));
-        preferred.mark_direct_prediction_return(true);
-        assert!(preferred.stats().direct_prediction_return);
-        assert!(preferred.stats().direct_prediction_return_upstream_opened);
-        assert!(!preferred.stats().direct_prediction_return_reverse_fallback);
+        let preferred = VerifyWindowScheduler::new(
+            VerifyWindowPipelineConfig::new(2),
+            Some(DirectPredictionReturnPath::UpstreamOpened),
+        );
+        assert!(preferred.stats().has_direct_prediction_return());
+        assert!(preferred.stats().direct_prediction_return_upstream_opened());
+        assert!(
+            !preferred
+                .stats()
+                .direct_prediction_return_reverse_fallback()
+        );
 
-        let mut reverse = VerifyWindowScheduler::new(VerifyWindowPipelineConfig::new(2));
-        reverse.mark_direct_prediction_return(false);
+        let reverse = VerifyWindowScheduler::new(
+            VerifyWindowPipelineConfig::new(2),
+            Some(DirectPredictionReturnPath::ReverseFallback),
+        );
         let mut timings = BTreeMap::new();
         reverse.stats().insert_response_timings(&mut timings);
         assert_eq!(
@@ -485,7 +522,7 @@ mod tests {
     #[test]
     fn bounds_depth_and_requires_fifo_reply_ids() {
         let config = VerifyWindowPipelineConfig::new(2);
-        let mut scheduler = VerifyWindowScheduler::new(config);
+        let mut scheduler = VerifyWindowScheduler::new(config, None);
         let first = scheduler.open(10, 0, 1).unwrap();
         let second = scheduler.open(11, 1, 1).unwrap();
 
@@ -498,12 +535,12 @@ mod tests {
         assert_eq!(scheduler.stats().depth, 2);
         assert_eq!(scheduler.stats().opened_windows, 2);
         assert_eq!(scheduler.stats().max_in_flight, 2);
-        assert!(!scheduler.stats().direct_prediction_return);
+        assert!(!scheduler.stats().has_direct_prediction_return());
     }
 
     #[test]
     fn depth_nine_keeps_the_first_window_restorable() {
-        let mut scheduler = VerifyWindowScheduler::new(VerifyWindowPipelineConfig::new(9));
+        let mut scheduler = VerifyWindowScheduler::new(VerifyWindowPipelineConfig::new(9), None);
         let windows: Vec<_> = (0..9)
             .map(|step| scheduler.open(10 + step, step, 1).unwrap())
             .collect();
@@ -524,7 +561,7 @@ mod tests {
     #[test]
     fn discards_stale_windows_after_divergence() {
         let config = VerifyWindowPipelineConfig::new(3);
-        let mut scheduler = VerifyWindowScheduler::new(config);
+        let mut scheduler = VerifyWindowScheduler::new(config, None);
         scheduler.open(10, 0, 1).unwrap();
         scheduler.open(11, 1, 1).unwrap();
         scheduler.open(12, 2, 1).unwrap();
@@ -537,7 +574,7 @@ mod tests {
 
     #[test]
     fn stale_recovery_tracks_marked_and_completed_work_separately() {
-        let mut scheduler = VerifyWindowScheduler::new(VerifyWindowPipelineConfig::new(3));
+        let mut scheduler = VerifyWindowScheduler::new(VerifyWindowPipelineConfig::new(3), None);
         let first = scheduler.open(10, 0, 1).unwrap();
         let second = scheduler.open(11, 1, 1).unwrap();
         let third = scheduler.open(12, 2, 1).unwrap();
@@ -562,7 +599,7 @@ mod tests {
 
     #[test]
     fn configured_depth_is_the_fill_target() {
-        let mut scheduler = VerifyWindowScheduler::new(VerifyWindowPipelineConfig::new(8));
+        let mut scheduler = VerifyWindowScheduler::new(VerifyWindowPipelineConfig::new(8), None);
 
         assert!(scheduler.supports_pipelining(4));
         assert_eq!(scheduler.depth(), 8);
@@ -576,14 +613,14 @@ mod tests {
 
     #[test]
     fn pipeline_depth_one_never_admits_dependent_work() {
-        let scheduler = VerifyWindowScheduler::new(VerifyWindowPipelineConfig::new(1));
+        let scheduler = VerifyWindowScheduler::new(VerifyWindowPipelineConfig::new(1), None);
 
         assert!(!scheduler.supports_pipelining(2));
     }
 
     #[test]
     fn fixed_fill_counters_are_exposed_in_response_timings() {
-        let mut scheduler = VerifyWindowScheduler::new(VerifyWindowPipelineConfig::new(2));
+        let mut scheduler = VerifyWindowScheduler::new(VerifyWindowPipelineConfig::new(2), None);
         assert!(scheduler.supports_pipelining(2));
         scheduler.record_horizon_refill(7);
         scheduler.record_horizon_refill(0);
@@ -610,7 +647,7 @@ mod tests {
 
     #[test]
     fn occupancy_timings_measure_parallel_and_full_depth_time() {
-        let mut scheduler = VerifyWindowScheduler::new(VerifyWindowPipelineConfig::new(2));
+        let mut scheduler = VerifyWindowScheduler::new(VerifyWindowPipelineConfig::new(2), None);
         scheduler.occupancy_changed = Instant::now() - std::time::Duration::from_millis(2);
         let first = scheduler.open(10, 0, 1).unwrap();
         scheduler.occupancy_changed = Instant::now() - std::time::Duration::from_millis(3);
@@ -633,7 +670,7 @@ mod tests {
     #[test]
     fn runahead_budget_bounds_admission_by_tokens() {
         let mut scheduler =
-            VerifyWindowScheduler::new(VerifyWindowPipelineConfig::with_runahead(100));
+            VerifyWindowScheduler::new(VerifyWindowPipelineConfig::with_runahead(100), None);
         assert!(scheduler.supports_pipelining(4));
         assert_eq!(
             scheduler.depth(),
@@ -661,7 +698,7 @@ mod tests {
     #[test]
     fn runahead_window_count_stays_within_native_retention() {
         let mut scheduler =
-            VerifyWindowScheduler::new(VerifyWindowPipelineConfig::with_runahead(1_000_000));
+            VerifyWindowScheduler::new(VerifyWindowPipelineConfig::with_runahead(1_000_000), None);
         for step in 0..skippy_protocol::MAX_VERIFY_WINDOW_PIPELINE_DEPTH {
             scheduler.open(10 + step, step, 1).unwrap();
         }
@@ -682,7 +719,7 @@ mod tests {
     #[test]
     fn a_first_window_wider_than_the_whole_budget_still_opens_when_idle() {
         let mut scheduler =
-            VerifyWindowScheduler::new(VerifyWindowPipelineConfig::with_runahead(8));
+            VerifyWindowScheduler::new(VerifyWindowPipelineConfig::with_runahead(8), None);
         assert_eq!(scheduler.admissible_window_tokens(), usize::MAX);
         let first = scheduler.open(10, 0, 32).unwrap();
         // Over budget: nothing else may open until the head retires.

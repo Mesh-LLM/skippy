@@ -4,7 +4,9 @@ use std::net::TcpStream;
 
 use super::{exact_checkpoint_writes_through_l3, prefix_restore, *};
 use crate::binary_transport::forwarded_prefill_frames;
-use crate::frontend::generation::{EmbeddedFusedFirstDecode, PersistentStageLanePool};
+use crate::frontend::generation::{
+    EmbeddedFusedFirstDecode, LaneReturnScope, PersistentStageLanePool,
+};
 use crate::frontend::prefill::{
     PrefillChunkObservation, PrefillChunkPlanner, PrefillReplyCredits,
     drain_embedded_prefill_replies, prefill_chunk_end, representative_prefill_compute_sample,
@@ -49,18 +51,20 @@ struct EmbeddedPrefillMetrics {
     stage0_full_recorded: bool,
 }
 
-pub(super) struct CompletedPrefill {
+pub(super) struct CompletedPrefill<'lane> {
     pub(super) token_count: usize,
     pub(super) chain_cache_restored: bool,
     pub(super) fused_first_decode: Option<EmbeddedFusedFirstDecode>,
+    pub(super) prediction_return_attempt: Option<PredictionReturnAttempt<'lane>>,
 }
 
-pub(super) struct EmbeddedPrefill<'phase, 'request> {
+pub(super) struct EmbeddedPrefill<'phase, 'request, 'lane> {
     pub(super) backend: &'phase StageOpenAiBackend,
     pub(super) request: &'phase EmbeddedStageZeroGeneration<'request>,
     pub(super) session_key: &'phase str,
     pub(super) lane_pool: &'phase PersistentStageLanePool,
     pub(super) wire_sampling: &'phase Option<WireSamplingConfig>,
+    pub(super) lane_scope: LaneReturnScope<'lane>,
 }
 
 #[derive(Clone, Copy)]
@@ -82,13 +86,13 @@ struct ComputedPrefillChunk {
     chunk_stage0_compute_ms: f64,
 }
 
-impl EmbeddedPrefill<'_, '_> {
+impl<'lane> EmbeddedPrefill<'_, '_, 'lane> {
     pub(super) fn run(
         &self,
         downstream: &mut TcpStream,
         cache_stats: &mut GenerationCacheStats,
         lifecycle_cancelled: &mut bool,
-    ) -> InferenceResult<Option<CompletedPrefill>> {
+    ) -> InferenceResult<Option<CompletedPrefill<'lane>>> {
         let request = self.request;
         let lane_pool = self.lane_pool;
         let prefill_token_count = request.prompt_token_ids.len().saturating_sub(1);
@@ -104,7 +108,7 @@ impl EmbeddedPrefill<'_, '_> {
         if let Some(seed) = lane_pool.prefill_transport_seed() {
             prefill_planner.observe(seed);
         }
-        let fused_first_decode = if prefill_token_count > 0 {
+        let (fused_first_decode, restored_attempt) = if prefill_token_count > 0 {
             self.prefill_prompt(
                 downstream,
                 &request.prompt_token_ids[..prefill_token_count],
@@ -114,17 +118,26 @@ impl EmbeddedPrefill<'_, '_> {
                 lifecycle_cancelled,
             )?
         } else {
-            None
+            (None, None)
         };
         if *lifecycle_cancelled {
             return Ok(None);
         }
+        let prediction_return_attempt = match restored_attempt {
+            Some(attempt) => Some(attempt),
+            None => begin_prediction_return_attempt(request, self.lane_scope)?,
+        };
         self.report_prefill(prefill_token_count, prefill_timer, &metrics, cache_stats);
-        self.send_generation_config(downstream, &mut metrics)?;
+        let prediction_return_opened = prediction_return_attempt.as_ref().is_some_and(|attempt| {
+            attempt.path()
+                == crate::frontend::decode_scheduler::DirectPredictionReturnPath::UpstreamOpened
+        });
+        self.send_generation_config(downstream, &mut metrics, prediction_return_opened)?;
         Ok(Some(CompletedPrefill {
             token_count: prefill_token_count,
             chain_cache_restored: metrics.chain_cache_restored,
             fused_first_decode,
+            prediction_return_attempt,
         }))
     }
 
@@ -136,7 +149,10 @@ impl EmbeddedPrefill<'_, '_> {
         metrics: &mut EmbeddedPrefillMetrics,
         cache_stats: &mut GenerationCacheStats,
         lifecycle_cancelled: &mut bool,
-    ) -> InferenceResult<Option<EmbeddedFusedFirstDecode>> {
+    ) -> InferenceResult<(
+        Option<EmbeddedFusedFirstDecode>,
+        Option<PredictionReturnAttempt<'lane>>,
+    )> {
         let request = self.request;
         let session_key = self.session_key;
         let prefill_token_count = prefill_tokens.len();
@@ -153,12 +169,14 @@ impl EmbeddedPrefill<'_, '_> {
             chain_restored_tokens,
             chain_cache_stats,
             fused_first_decode: restored_first_decode,
+            prediction_return_attempt,
         } = self.backend.restore_embedded_prefix(
             request,
             session_key,
             downstream,
             prefill_tokens,
             self.wire_sampling.clone(),
+            self.lane_scope,
             cache_stats,
         )?;
         metrics.chain_cache_restored = chain_cache_restored;
@@ -191,7 +209,7 @@ impl EmbeddedPrefill<'_, '_> {
                 .is_some_and(skippy_inference_api::CancellationToken::is_cancelled)
             {
                 *lifecycle_cancelled = true;
-                return Ok(None);
+                return Ok((None, None));
             }
             let chunk_size = prefill_planner.chunk_size_for(chunk_index, prefill_token_count);
             let mut end = prefill_chunk_end(
@@ -246,7 +264,7 @@ impl EmbeddedPrefill<'_, '_> {
                 crate::kv_integration::ExactStateKvExport::AtSessionEnd,
             )?;
         }
-        Ok(restored_first_decode)
+        Ok((restored_first_decode, prediction_return_attempt))
     }
 
     fn compute_chunk(
@@ -548,6 +566,7 @@ impl EmbeddedPrefill<'_, '_> {
         &self,
         downstream: &mut TcpStream,
         metrics: &mut EmbeddedPrefillMetrics,
+        prediction_return_opened: bool,
     ) -> InferenceResult<()> {
         let request = self.request;
         if request
@@ -565,7 +584,7 @@ impl EmbeddedPrefill<'_, '_> {
             request.prompt_token_ids.len(),
             self.wire_sampling.clone(),
             request.chat_sampling_metadata,
-            request.prediction_return_opened(),
+            prediction_return_opened,
         )?;
         let config_write_timer = PhaseTimer::start();
         crate::frontend::backend::write_downstream_or_emit_forward_error(

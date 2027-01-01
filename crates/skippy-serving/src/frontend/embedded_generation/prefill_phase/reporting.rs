@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use super::*;
 use crate::frontend::generation::{ActivationWireStats, attrs_insert_prefill_chunk_policy};
 
-impl EmbeddedPrefill<'_, '_> {
+impl EmbeddedPrefill<'_, '_, '_> {
     pub(super) fn report_prefill(
         &self,
         prefill_token_count: usize,

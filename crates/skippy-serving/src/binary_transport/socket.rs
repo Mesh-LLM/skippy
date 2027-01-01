@@ -15,11 +15,55 @@ use super::ShutdownWatch;
 #[cfg(target_os = "macos")]
 use std::{net::Ipv4Addr, os::fd::AsRawFd, ptr};
 
-pub(crate) fn downstream_source_ip(config: &StageConfig) -> Result<Option<IpAddr>> {
-    let bind_addr = config
-        .bind_addr
-        .parse::<SocketAddr>()
-        .with_context(|| format!("parse stage bind_addr {}", config.bind_addr))?;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::binary_transport) enum SourceBindMode {
+    RouteSelected,
+    BindInterface,
+}
+
+impl SourceBindMode {
+    #[must_use]
+    pub(in crate::binary_transport) const fn label(self) -> &'static str {
+        match self {
+            Self::RouteSelected => "source-bound",
+            Self::BindInterface => "bound-interface",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SourceIpConfigError {
+    bind_addr: String,
+    source: std::net::AddrParseError,
+}
+
+impl std::fmt::Display for SourceIpConfigError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "parse stage bind_addr {}: {}",
+            self.bind_addr, self.source
+        )
+    }
+}
+
+impl std::error::Error for SourceIpConfigError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.source)
+    }
+}
+
+pub(crate) fn downstream_source_ip(
+    config: &StageConfig,
+) -> std::result::Result<Option<IpAddr>, SourceIpConfigError> {
+    let bind_addr =
+        config
+            .bind_addr
+            .parse::<SocketAddr>()
+            .map_err(|source| SourceIpConfigError {
+                bind_addr: config.bind_addr.clone(),
+                source,
+            })?;
     let ip = bind_addr.ip();
     if ip.is_unspecified() {
         Ok(None)
@@ -75,26 +119,28 @@ pub(crate) fn resolve_downstream_endpoint(
     }
     let addrs = endpoint
         .to_socket_addrs()
-        .with_context(|| format!("resolve downstream binary stage endpoint {endpoint}"))?
-        .collect::<Vec<_>>();
-    select_downstream_address(&addrs, source_ip).with_context(|| {
+        .with_context(|| format!("resolve downstream binary stage endpoint {endpoint}"))?;
+    select_downstream_address(addrs, source_ip).with_context(|| {
         format!("downstream binary stage endpoint resolved no addresses: {endpoint}")
     })
 }
 
-fn select_downstream_address(
-    addrs: &[SocketAddr],
+#[must_use]
+pub(in crate::binary_transport) fn select_downstream_address(
+    addrs: impl IntoIterator<Item = SocketAddr>,
     source_ip: Option<IpAddr>,
 ) -> Option<SocketAddr> {
-    source_ip
-        .and_then(|source_ip| {
-            addrs
-                .iter()
-                .find(|addr| addr.is_ipv4() == source_ip.is_ipv4())
-        })
-        .or_else(|| addrs.iter().find(|addr| addr.is_ipv4()))
-        .or_else(|| addrs.first())
-        .copied()
+    let prefer_ipv4 = source_ip.is_none_or(|ip| ip.is_ipv4());
+    let mut fallback = None;
+    for addr in addrs {
+        if addr.is_ipv4() == prefer_ipv4 {
+            return Some(addr);
+        }
+        if fallback.is_none() {
+            fallback = Some(addr);
+        }
+    }
+    fallback
 }
 
 pub(crate) fn resolve_downstream_endpoint_cancellable(
@@ -183,16 +229,22 @@ fn connect_downstream_socket_inner(
     type Connect = fn(SocketAddr, Option<IpAddr>, Duration) -> io::Result<TcpStream>;
     let immediate: [(&str, Connect); 3] = [
         ("route-selected", connect_route_selected_with_timeout),
-        ("bound-interface", |addr, ip, remaining| {
-            connect_bound_with_timeout(addr, ip, remaining, true)
-        }),
-        ("source-bound", |addr, ip, remaining| {
-            connect_bound_with_timeout(addr, ip, remaining, false)
-        }),
+        (
+            SourceBindMode::BindInterface.label(),
+            |addr, ip, remaining| {
+                connect_bound_with_timeout(addr, ip, remaining, SourceBindMode::BindInterface)
+            },
+        ),
+        (
+            SourceBindMode::RouteSelected.label(),
+            |addr, ip, remaining| {
+                connect_bound_with_timeout(addr, ip, remaining, SourceBindMode::RouteSelected)
+            },
+        ),
     ];
     let blocking: [(&str, Connect); 2] = [
         ("blocking-source-bound", |addr, ip, remaining| {
-            connect_blocking_with_timeout(addr, ip, remaining, false)
+            connect_blocking_with_timeout(addr, ip, remaining, SourceBindMode::RouteSelected)
         }),
         (
             "blocking-route-selected",
@@ -295,7 +347,7 @@ pub(super) fn connect_bound_with_timeout(
     downstream_addr: SocketAddr,
     source_ip: Option<IpAddr>,
     timeout: Duration,
-    bind_interface: bool,
+    bind_mode: SourceBindMode,
 ) -> io::Result<TcpStream> {
     let Some(source_ip) = source_ip else {
         return TcpStream::connect_timeout(&downstream_addr, timeout);
@@ -312,7 +364,7 @@ pub(super) fn connect_bound_with_timeout(
     };
     let socket = Socket::new(domain, Type::STREAM, Some(Protocol::TCP))?;
     socket.bind(&SockAddr::from(SocketAddr::new(source_ip, 0)))?;
-    if bind_interface {
+    if bind_mode == SourceBindMode::BindInterface {
         bind_socket_to_source_interface(&socket, source_ip)?;
     }
     socket.connect_timeout(&SockAddr::from(downstream_addr), timeout)?;
@@ -323,14 +375,14 @@ pub(super) fn connect_blocking_with_timeout(
     downstream_addr: SocketAddr,
     source_ip: Option<IpAddr>,
     timeout: Duration,
-    bind_interface: bool,
+    bind_mode: SourceBindMode,
 ) -> io::Result<TcpStream> {
     let (tx, rx) = mpsc::sync_channel(1);
     thread::spawn(move || {
         let _ = tx.send(connect_bound_blocking(
             downstream_addr,
             source_ip,
-            bind_interface,
+            bind_mode,
         ));
     });
     rx.recv_timeout(timeout)
@@ -340,7 +392,7 @@ pub(super) fn connect_blocking_with_timeout(
 pub(super) fn connect_bound_blocking(
     downstream_addr: SocketAddr,
     source_ip: Option<IpAddr>,
-    bind_interface: bool,
+    bind_mode: SourceBindMode,
 ) -> io::Result<TcpStream> {
     let Some(source_ip) = source_ip else {
         return TcpStream::connect(downstream_addr);
@@ -357,7 +409,7 @@ pub(super) fn connect_bound_blocking(
     };
     let socket = Socket::new(domain, Type::STREAM, Some(Protocol::TCP))?;
     socket.bind(&SockAddr::from(SocketAddr::new(source_ip, 0)))?;
-    if bind_interface {
+    if bind_mode == SourceBindMode::BindInterface {
         bind_socket_to_source_interface(&socket, source_ip)?;
     }
     socket.connect(&SockAddr::from(downstream_addr))?;
@@ -365,8 +417,8 @@ pub(super) fn connect_bound_blocking(
 }
 
 #[cfg(target_os = "macos")]
-pub(super) fn bind_socket_to_source_interface(
-    socket: &Socket,
+pub(in crate::binary_transport) fn bind_socket_to_source_interface(
+    socket: &impl AsRawFd,
     source_ip: IpAddr,
 ) -> io::Result<()> {
     let Some(interface_index) = interface_index_for_ip(source_ip)? else {
@@ -393,8 +445,8 @@ pub(super) fn bind_socket_to_source_interface(
 }
 
 #[cfg(not(target_os = "macos"))]
-pub(super) fn bind_socket_to_source_interface(
-    _socket: &Socket,
+pub(in crate::binary_transport) fn bind_socket_to_source_interface<T>(
+    _socket: &T,
     _source_ip: IpAddr,
 ) -> io::Result<()> {
     Ok(())
@@ -513,11 +565,11 @@ mod tests {
         let ipv6 = SocketAddr::new(IpAddr::V6(Ipv6Addr::LOCALHOST), 9337);
 
         assert_eq!(
-            select_downstream_address(&[ipv4, ipv6], Some(IpAddr::V6(Ipv6Addr::LOCALHOST))),
+            select_downstream_address([ipv4, ipv6], Some(IpAddr::V6(Ipv6Addr::LOCALHOST))),
             Some(ipv6)
         );
         assert_eq!(
-            select_downstream_address(&[ipv6, ipv4], Some(IpAddr::V4(Ipv4Addr::LOCALHOST))),
+            select_downstream_address([ipv6, ipv4], Some(IpAddr::V4(Ipv4Addr::LOCALHOST))),
             Some(ipv4)
         );
     }
@@ -527,9 +579,9 @@ mod tests {
         let ipv4 = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 9337);
         let ipv6 = SocketAddr::new(IpAddr::V6(Ipv6Addr::LOCALHOST), 9337);
 
-        assert_eq!(select_downstream_address(&[ipv6, ipv4], None), Some(ipv4));
+        assert_eq!(select_downstream_address([ipv6, ipv4], None), Some(ipv4));
         assert_eq!(
-            select_downstream_address(&[ipv4], Some(IpAddr::V6(Ipv6Addr::LOCALHOST))),
+            select_downstream_address([ipv4], Some(IpAddr::V6(Ipv6Addr::LOCALHOST))),
             Some(ipv4)
         );
     }

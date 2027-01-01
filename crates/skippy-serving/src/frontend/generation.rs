@@ -52,6 +52,7 @@ pub(crate) use http_request_span::openai_http_telemetry;
 #[cfg(test)]
 pub(in crate::frontend) use incremental_text::recorded_fixture;
 pub(in crate::frontend) use parsing::*;
+pub(crate) use persistent_lanes::LaneSlot;
 pub(in crate::frontend) use persistent_lanes::*;
 pub(in crate::frontend) use queue::*;
 pub(in crate::frontend) use service_estimate::*;
