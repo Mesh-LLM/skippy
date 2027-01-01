@@ -1221,6 +1221,41 @@ fn command_barrier_scope_and_deferred_queue_enforce_barriers_and_cap() {
             false,
         ),
         (
+            SchedulerCommand::ExecuteCacheAwareRuntime(
+                runtime_op(RuntimeOperationKind::Mutation),
+                Arc::from([1]),
+                0,
+                CacheSchedulingPolicy::Serialized,
+                Box::new(skippy_scheduler::CacheAffinity::default),
+            ),
+            CommandBarrierScope::GlobalMutation,
+            CoalesceDirective::StopCoalescing,
+            true,
+            true,
+        ),
+        (
+            SchedulerCommand::ExecuteCacheAwareRuntime(
+                runtime_op(RuntimeOperationKind::Draft),
+                Arc::from([1]),
+                0,
+                CacheSchedulingPolicy::Serialized,
+                Box::new(skippy_scheduler::CacheAffinity::default),
+            ),
+            CommandBarrierScope::ReadOnly,
+            CoalesceDirective::Continue,
+            false,
+            false,
+        ),
+        (
+            SchedulerCommand::ExecuteIteration(Box::new(super::super::tests::direct_iteration(
+                "lane-a", 1,
+            ))),
+            CommandBarrierScope::SessionExclusive("lane-a"),
+            CoalesceDirective::Continue,
+            true,
+            false,
+        ),
+        (
             SchedulerCommand::OffPrimaryPeerExited,
             CommandBarrierScope::ReadOnly,
             CoalesceDirective::Continue,
@@ -1424,6 +1459,159 @@ fn coalesce_verifications_runs_readonly_past_deferred_lane_mutation_and_keeps_id
     );
     assert_eq!(worker.deferred_commands.len(), 1);
     assert!(!worker.deferred_commands.has_global_mutation());
+}
+
+fn enter_off_primary_gather_window(worker: &SchedulerWorker) -> [DirectSession; 5] {
+    worker.direct_sessions.set_off_primary_telemetry(Some(
+        skippy_runtime::OffPrimaryTelemetry::new(Arc::new(|| {
+            Some(skippy_scheduler::OffPrimaryQueueEta {
+                earliest_remaining: Some(DEFAULT_OFF_PRIMARY_GATHER_CAP),
+                ..Default::default()
+            })
+        })),
+    ));
+    [
+        DirectSession::enter(&worker.direct_sessions, DirectRole::OffPrimarySpeculating),
+        DirectSession::enter(&worker.direct_sessions, DirectRole::OffPrimarySpeculating),
+        DirectSession::enter(&worker.direct_sessions, DirectRole::OffPrimarySpeculating),
+        DirectSession::enter(&worker.direct_sessions, DirectRole::OffPrimarySpeculating),
+        DirectSession::enter(&worker.direct_sessions, DirectRole::OffPrimaryDrafting),
+    ]
+}
+
+#[test]
+fn coalesce_verifications_defers_execute_iteration_behind_deferred_lane_barrier() {
+    let mut worker = worker();
+    let (send, receive) = std_mpsc::channel();
+    worker.commands = receive;
+    let _guards = enter_off_primary_gather_window(&worker);
+    worker.verifications.push_back(operation("lane-b", 4));
+    assert_eq!(
+        worker.verify_gather_plan().gather_window(),
+        DEFAULT_OFF_PRIMARY_GATHER_CAP
+    );
+
+    let lane_ran = Arc::new(AtomicBool::new(false));
+    let lane_flag = Arc::clone(&lane_ran);
+    send.send(SchedulerCommand::ExecuteLaneRuntime(
+        "lane-a".to_string(),
+        RuntimeOperation {
+            kind: RuntimeOperationKind::Mutation,
+            label: "lane-a-trim",
+            control: None,
+            fail: None,
+            run: Box::new(move |_| {
+                lane_flag.store(true, Ordering::Release);
+                RuntimeOperationMetrics::from_compute(Duration::ZERO)
+            }),
+        },
+    ))
+    .unwrap();
+    send.send(SchedulerCommand::ExecuteIteration(Box::new(
+        super::super::tests::direct_iteration("lane-a", 1),
+    )))
+    .unwrap();
+    send.send(SchedulerCommand::Verify(operation("lane-c", 4)))
+        .unwrap();
+
+    assert!(worker.coalesce_verifications());
+    assert!(
+        !lane_ran.load(Ordering::Acquire),
+        "lane mutation stays deferred until after verification batch"
+    );
+    assert!(
+        worker.direct_iterations.is_empty(),
+        "ExecuteIteration must stay deferred behind pending lane barrier"
+    );
+    assert_eq!(worker.deferred_commands.len(), 2);
+    assert_eq!(worker.verifications.len(), 1);
+
+    worker.drain_deferred_commands();
+    assert!(lane_ran.load(Ordering::Acquire));
+    assert_eq!(worker.direct_iterations.len(), 1);
+    assert_eq!(worker.direct_iterations[0].session_id, "lane-a");
+
+    let mut cancel_worker = self::worker();
+    let (cancel_send, cancel_receive) = std_mpsc::channel();
+    cancel_worker.commands = cancel_receive;
+    let _cancel_guards = enter_off_primary_gather_window(&cancel_worker);
+    cancel_worker
+        .verifications
+        .push_back(operation("lane-b", 4));
+    let _ = cancel_worker
+        .deferred_commands
+        .push(SchedulerCommand::Cancel("lane-a".to_string()));
+    cancel_send
+        .send(SchedulerCommand::ExecuteIteration(Box::new(
+            super::super::tests::direct_iteration("lane-a", 1),
+        )))
+        .unwrap();
+    assert!(cancel_worker.coalesce_verifications());
+    assert!(cancel_worker.direct_iterations.is_empty());
+    assert_eq!(cancel_worker.deferred_commands.len(), 2);
+}
+
+#[test]
+fn coalesce_verifications_defers_mutating_cache_aware_runtime_as_global_barrier() {
+    let mut worker = worker();
+    let (send, receive) = std_mpsc::channel();
+    worker.commands = receive;
+    let _guards = enter_off_primary_gather_window(&worker);
+    worker.verifications.push_back(operation("lane-a", 4));
+    assert_eq!(
+        worker.verify_gather_plan().gather_window(),
+        DEFAULT_OFF_PRIMARY_GATHER_CAP
+    );
+
+    let lane_ran = Arc::new(AtomicBool::new(false));
+    let lane_flag = Arc::clone(&lane_ran);
+    send.send(SchedulerCommand::ExecuteLaneRuntime(
+        "lane-c".to_string(),
+        RuntimeOperation {
+            kind: RuntimeOperationKind::Mutation,
+            label: "lane-c-trim",
+            control: None,
+            fail: None,
+            run: Box::new(move |_| {
+                lane_flag.store(true, Ordering::Release);
+                RuntimeOperationMetrics::from_compute(Duration::ZERO)
+            }),
+        },
+    ))
+    .unwrap();
+    send.send(SchedulerCommand::ExecuteCacheAwareRuntime(
+        RuntimeOperation {
+            kind: RuntimeOperationKind::Mutation,
+            label: "cache-prefill",
+            control: None,
+            fail: None,
+            run: Box::new(|_| RuntimeOperationMetrics::from_compute(Duration::ZERO)),
+        },
+        Arc::from([1, 2, 3]),
+        0,
+        CacheSchedulingPolicy::Serialized,
+        Box::new(skippy_scheduler::CacheAffinity::default),
+    ))
+    .unwrap();
+    send.send(SchedulerCommand::Verify(operation("lane-b", 4)))
+        .unwrap();
+
+    assert!(worker.coalesce_verifications());
+    assert!(
+        worker.cache_runtime_queue.is_empty(),
+        "mutating ExecuteCacheAwareRuntime must not bypass deferred barriers"
+    );
+    assert!(worker.deferred_commands.has_global_mutation());
+    assert_eq!(worker.deferred_commands.len(), 2);
+    assert_eq!(
+        worker.verifications.len(),
+        1,
+        "mutating ExecuteCacheAwareRuntime must stop coalescing subsequent verifications"
+    );
+
+    worker.drain_deferred_commands();
+    assert!(lane_ran.load(Ordering::Acquire));
+    assert!(!worker.cache_runtime_queue.is_empty());
 }
 
 #[test]

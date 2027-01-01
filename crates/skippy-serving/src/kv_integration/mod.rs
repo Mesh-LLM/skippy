@@ -33,6 +33,7 @@ mod exact_state;
 #[cfg(test)]
 pub(crate) use exact_state::resident_preference::tests as restore_fixture;
 pub(crate) mod scheduling;
+pub use pending_records::PENDING_RECORD_WAIT_ENV;
 pub use scheduling::{PREFILL_ADMISSION_ENV, prefill_admission_override};
 mod snapshot_validation;
 pub(crate) use exact_state::PreparedExactStateRestore;
@@ -44,6 +45,8 @@ mod l2_serving;
 mod l3_eviction;
 pub mod lifecycle;
 mod output_tokens;
+mod pending_records;
+mod record_backlog;
 mod record_worker;
 mod records;
 mod resident_offload;
@@ -212,6 +215,10 @@ pub struct KvStageIntegration {
     /// read only for this model.
     pub(crate) turn_persistence: TurnPersistenceTrigger,
     pub(crate) inflight_records: Arc<Mutex<BTreeSet<String>>>,
+    /// Exact-state records queued for the record worker and not yet settled.
+    pub(crate) pending_records: Arc<pending_records::PendingRecords>,
+    /// Whether a lookup waits for a pending record on its own token path.
+    pub(crate) pending_record_wait: skippy_protocol::PendingRecordWait,
     pub(crate) resident_config: ResidentCacheConfig,
     /// What finished requests may keep resident beyond the active sessions.
     pub(crate) retention: StageKvRetention,
@@ -356,6 +363,22 @@ pub(crate) struct PendingExactStateRecord {
         reason = "held for its Drop impl to release the admission slot when the record completes"
     )]
     pub(crate) admission_credit: crate::kv_integration::exact_state::ExactStateAdmissionCredit,
+}
+
+impl PendingExactStateRecord {
+    /// L3 rewarms own a fill claim. Only a capture or an L2 rewarm
+    /// holds the page's record claim.
+    fn record_claim(&self) -> Option<&str> {
+        self.l3_fill_claim
+            .is_none()
+            .then_some(self.page_id.as_str())
+    }
+}
+
+#[derive(Debug)]
+struct QueuedExactStateRecord {
+    registration: pending_records::Registration,
+    record: PendingExactStateRecord,
 }
 
 #[derive(Debug, Clone)]
@@ -514,17 +537,23 @@ pub(crate) enum ExactStateRecordAdmission {
 fn record_fits_queue(held: u64, bytes: u64, cap: u64) -> bool {
     held == 0 || held.saturating_add(bytes) <= cap
 }
+fn release_record_claim(inflight: &Mutex<BTreeSet<String>>, page_id: Option<&str>) {
+    if let Some(page_id) = page_id {
+        inflight
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(page_id);
+    }
+}
+
 fn finish_exact_state_record(
     inflight_records: &Mutex<BTreeSet<String>>,
     pending_count: &AtomicUsize,
     queue_bytes: &AtomicU64,
-    page_id: &str,
+    claim: Option<&str>,
     bytes: u64,
 ) {
-    inflight_records
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .remove(page_id);
+    release_record_claim(inflight_records, claim);
     pending_count.fetch_sub(1, std::sync::atomic::Ordering::Release);
     queue_bytes.fetch_sub(bytes, std::sync::atomic::Ordering::Release);
 }
@@ -536,6 +565,7 @@ fn finish_exact_state_record(
 /// the duration of one job.
 struct ExactStateWorkerHandles<'a> {
     inflight_records: &'a Mutex<BTreeSet<String>>,
+    pending_records: &'a pending_records::PendingRecords,
     dropped: &'a AtomicU64,
     pending_count: &'a AtomicUsize,
     queue_bytes: &'a AtomicU64,
@@ -546,7 +576,7 @@ struct ExactStateWorkerHandles<'a> {
 fn run_exact_state_record_job(
     handles: ExactStateWorkerHandles<'_>,
     observer: Option<&Arc<dyn KvLifecycleObserver>>,
-    pending: PendingExactStateRecord,
+    queued: QueuedExactStateRecord,
     work: impl FnOnce(PendingExactStateRecord) -> Result<()>,
 ) {
     let notify = |event: KvLifecycleEvent| {
@@ -554,8 +584,13 @@ fn run_exact_state_record_job(
             observer.observe(event);
         }
     };
-    let page_id = pending.page_id.clone();
+    let QueuedExactStateRecord {
+        registration,
+        record: pending,
+    } = queued;
+    let claim = pending.record_claim().map(str::to_owned);
     let bytes = pending.payload.byte_len();
+    let tokens = pending.token_ids.len();
     if !handles
         .worker_healthy
         .load(std::sync::atomic::Ordering::Acquire)
@@ -568,13 +603,18 @@ fn run_exact_state_record_job(
             handles.inflight_records,
             handles.pending_count,
             handles.queue_bytes,
-            &page_id,
+            claim.as_deref(),
             bytes,
         );
+        handles
+            .pending_records
+            .settle_record(registration, tokens, false);
         return;
     }
 
-    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(pending))) {
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(pending)));
+    let published = matches!(outcome, Ok(Ok(())));
+    match outcome {
         Ok(Ok(())) => notify(KvLifecycleEvent::ExactStateRecordCompleted),
         Ok(Err(_)) => {
             handles
@@ -599,9 +639,12 @@ fn run_exact_state_record_job(
         handles.inflight_records,
         handles.pending_count,
         handles.queue_bytes,
-        &page_id,
+        claim.as_deref(),
         bytes,
     );
+    handles
+        .pending_records
+        .settle_record(registration, tokens, published);
 }
 
 #[allow(
@@ -609,7 +652,7 @@ fn run_exact_state_record_job(
     reason = "enqueue helper threads channel, inflight set, counters, byte cap, health flag, and record"
 )]
 fn enqueue_exact_state_record(
-    sender: &SyncSender<PendingExactStateRecord>,
+    sender: &SyncSender<QueuedExactStateRecord>,
     inflight_records: &Mutex<BTreeSet<String>>,
     queued: &AtomicU64,
     dropped: &AtomicU64,
@@ -617,26 +660,20 @@ fn enqueue_exact_state_record(
     queue_bytes: &AtomicU64,
     queue_bytes_cap: u64,
     worker_healthy: &AtomicBool,
-    pending: PendingExactStateRecord,
+    pending: QueuedExactStateRecord,
 ) -> ExactStateRecordAdmission {
     if !worker_healthy.load(std::sync::atomic::Ordering::Acquire) {
-        inflight_records
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(&pending.page_id);
+        release_record_claim(inflight_records, pending.record.record_claim());
         dropped.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         return ExactStateRecordAdmission::WorkerStopped;
     }
-    let bytes = pending.payload.byte_len();
+    let bytes = pending.record.payload.byte_len();
     // Claim the bytes before the send so two producers cannot both see room.
     // Released on every non-queued path below, and by the worker on finish.
     let held = queue_bytes.fetch_add(bytes, std::sync::atomic::Ordering::AcqRel);
     if !record_fits_queue(held, bytes, queue_bytes_cap) {
         queue_bytes.fetch_sub(bytes, std::sync::atomic::Ordering::Release);
-        inflight_records
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(&pending.page_id);
+        release_record_claim(inflight_records, pending.record.record_claim());
         dropped.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         return ExactStateRecordAdmission::DroppedFull;
     }
@@ -649,20 +686,14 @@ fn enqueue_exact_state_record(
         Err(TrySendError::Full(pending)) => {
             pending_count.fetch_sub(1, std::sync::atomic::Ordering::Release);
             queue_bytes.fetch_sub(bytes, std::sync::atomic::Ordering::Release);
-            inflight_records
-                .lock()
-                .expect("kv inflight record lock poisoned")
-                .remove(&pending.page_id);
+            release_record_claim(inflight_records, pending.record.record_claim());
             dropped.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             ExactStateRecordAdmission::DroppedFull
         }
         Err(TrySendError::Disconnected(pending)) => {
             pending_count.fetch_sub(1, std::sync::atomic::Ordering::Release);
             queue_bytes.fetch_sub(bytes, std::sync::atomic::Ordering::Release);
-            inflight_records
-                .lock()
-                .expect("kv inflight record lock poisoned")
-                .remove(&pending.page_id);
+            release_record_claim(inflight_records, pending.record.record_claim());
             dropped.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             ExactStateRecordAdmission::WorkerStopped
         }
@@ -823,10 +854,7 @@ impl KvStageIntegration {
     }
 
     pub fn finish_record(&self, page_id: &str) {
-        self.inflight_records
-            .lock()
-            .expect("kv inflight record lock poisoned")
-            .remove(page_id);
+        release_record_claim(&self.inflight_records, Some(page_id));
     }
 
     /// Test-only completion boundary for detached exact-state capture tasks:
@@ -1020,9 +1048,14 @@ impl KvStageIntegration {
         &self,
         pending: PendingExactStateRecord,
     ) -> ExactStateRecordAdmission {
+        // Registered before the send, so the worker cannot settle the record
+        // before a lookup can see it is pending.
+        let registration = self
+            .pending_records
+            .register(&pending.namespace, &pending.token_ids);
         let admission = self.exact_state_record_worker.with_sender(|sender| {
             let Some(sender) = sender else {
-                self.finish_record(&pending.page_id);
+                release_record_claim(&self.inflight_records, pending.record_claim());
                 self.exact_state_records_dropped
                     .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 return ExactStateRecordAdmission::WorkerStopped;
@@ -1036,13 +1069,17 @@ impl KvStageIntegration {
                 &self.exact_state_record_queue_bytes,
                 EXACT_STATE_RECORD_QUEUE_BYTES,
                 &self.exact_state_record_worker_healthy,
-                pending,
+                QueuedExactStateRecord {
+                    registration,
+                    record: pending,
+                },
             )
         });
         if matches!(
             admission,
             ExactStateRecordAdmission::DroppedFull | ExactStateRecordAdmission::WorkerStopped
         ) {
+            self.pending_records.settle(registration);
             self.notify_kv_lifecycle(KvLifecycleEvent::ExactStateRecordFailed);
         }
         admission
@@ -1577,8 +1614,8 @@ mod exact_state_record_queue_tests {
     fn pending(
         page_id: &str,
         admission_credit: ExactStateAdmissionCredit,
-    ) -> PendingExactStateRecord {
-        PendingExactStateRecord {
+    ) -> super::QueuedExactStateRecord {
+        let record = PendingExactStateRecord {
             page_id: page_id.to_string(),
             payload: ExactStatePayload::full_state(vec![1]),
             extra: ExactStateExtra::default(),
@@ -1590,18 +1627,23 @@ mod exact_state_record_queue_tests {
             l2_promotion_digest: None,
             l3_cost: None,
             admission_credit,
+        };
+        let registration = super::pending_records::PendingRecords::default()
+            .register(&record.namespace, &record.token_ids);
+        super::QueuedExactStateRecord {
+            registration,
+            record,
         }
     }
 
-    fn pending_with_bytes(page_id: &str, bytes: usize) -> PendingExactStateRecord {
+    fn pending_with_bytes(page_id: &str, bytes: usize) -> super::QueuedExactStateRecord {
         let (total, best_effort) = budget();
-        PendingExactStateRecord {
-            payload: ExactStatePayload::full_state(vec![1; bytes]),
-            ..pending(
-                page_id,
-                credit(&total, &best_effort, CaptureAdmission::BestEffort),
-            )
-        }
+        let mut queued = pending(
+            page_id,
+            credit(&total, &best_effort, CaptureAdmission::BestEffort),
+        );
+        queued.record.payload = ExactStatePayload::full_state(vec![1; bytes]);
+        queued
     }
 
     const CAP: u64 = 1024;
@@ -1780,6 +1822,7 @@ mod exact_state_record_queue_tests {
         run_exact_state_record_job(
             ExactStateWorkerHandles {
                 inflight_records: &inflight,
+                pending_records: &super::pending_records::PendingRecords::default(),
                 dropped: &dropped,
                 pending_count: &pending_count,
                 queue_bytes: &queue_bytes,
@@ -1939,8 +1982,16 @@ mod exact_state_record_queue_tests {
 
         let worker = std::thread::spawn(move || {
             let pending = receiver.recv().unwrap();
-            assert!(worker_inflight.lock().unwrap().contains(&pending.page_id));
-            worker_inflight.lock().unwrap().remove(&pending.page_id);
+            assert!(
+                worker_inflight
+                    .lock()
+                    .unwrap()
+                    .contains(&pending.record.page_id)
+            );
+            worker_inflight
+                .lock()
+                .unwrap()
+                .remove(&pending.record.page_id);
             worker_pending_count.fetch_sub(1, Ordering::Relaxed);
             // `pending` (and its credit) drops when this closure returns.
         });
@@ -1972,6 +2023,7 @@ mod exact_state_record_queue_tests {
         run_exact_state_record_job(
             ExactStateWorkerHandles {
                 inflight_records: &inflight,
+                pending_records: &super::pending_records::PendingRecords::default(),
                 dropped: &dropped,
                 pending_count: &pending_count,
                 queue_bytes: &queue_bytes,
@@ -2013,6 +2065,7 @@ mod exact_state_record_queue_tests {
         run_exact_state_record_job(
             ExactStateWorkerHandles {
                 inflight_records: &inflight,
+                pending_records: &super::pending_records::PendingRecords::default(),
                 dropped: &dropped,
                 pending_count: &pending_count,
                 queue_bytes: &queue_bytes,
@@ -2055,6 +2108,7 @@ mod exact_state_record_queue_tests {
         run_exact_state_record_job(
             ExactStateWorkerHandles {
                 inflight_records: &inflight,
+                pending_records: &super::pending_records::PendingRecords::default(),
                 dropped: &dropped,
                 pending_count: &pending_count,
                 queue_bytes: &queue_bytes,
