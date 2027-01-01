@@ -663,6 +663,8 @@ fn a_damaged_cache_entry_is_named_on_stderr() {
     }
     for (command, succeeds) in [
         (&["runtime", "list"][..], true),
+        // The catalog is out of reach here, and the damage is named even so.
+        (&["runtime", "list", "--available"], false),
         (&["doctor"], true),
         (&["runtime", "install"], false),
     ] {

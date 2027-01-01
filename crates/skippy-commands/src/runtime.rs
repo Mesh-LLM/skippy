@@ -111,6 +111,9 @@ async fn list(
         });
     }
 
+    // Before the catalog, which may be out of reach. The candidates do not say
+    // which entries the resolver left out.
+    report_damaged(options, &cache.damaged(release)?)?;
     let mut manifest_options = NativeRuntimeManifestOptions::new(release, catalog(release));
     manifest_options.manifest_path = manifest;
     manifest_options.bundle_dirs = options.bundle_dirs.clone();
