@@ -126,6 +126,15 @@ embedding-serving-clippy:
 embedding-serving-check:
     @cargo check --locked --offline -p skippy-serving --features dynamic-native-runtime
 
+embedding-api-clippy:
+    @cargo clippy --locked --offline -p skippy-api --features dynamic-native-runtime --all-targets -- --no-deps -D warnings
+
+embedding-api-check:
+    @cargo check --locked --offline -p skippy-api --features dynamic-native-runtime
+
+embedding-api-test:
+    @cargo test --locked --offline -p skippy-api --features dynamic-native-runtime
+
 [positional-arguments]
 embedding-consumer-check *args:
     @python3 scripts/embedding-consumer.py check "$@"

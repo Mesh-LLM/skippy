@@ -26,15 +26,21 @@ cleanup() {
 trap cleanup EXIT
 
 progress 2 'preparing pinned inputs'
-printf '%s' "${SKIPPY_HILLCLIMB_PASSAGES_GZIP_BASE64:?missing passages}" \
-    | base64 -D | gzip -dc > "$work_dir/passages.json"
+if [[ -n "${SKIPPY_HILLCLIMB_PASSAGES_PATH:-}" ]]; then
+    cp "$SKIPPY_HILLCLIMB_PASSAGES_PATH" "$work_dir/passages.json"
+else
+    printf '%s' "${SKIPPY_HILLCLIMB_PASSAGES_GZIP_BASE64:?missing passages}" \
+        | base64 -D | gzip -dc > "$work_dir/passages.json"
+fi
 printf '%s  %s\n' \
     'c2af922b7f3b90dd5418e6d8f964e46c41dbca57586938f168a4b5e45be7fa1f' \
     "$work_dir/passages.json" | shasum -a 256 -c -
-model="$work_dir/granite-embedding-small-english-r2.Q4_K_M.gguf"
-curl --fail --location --retry 3 --silent --show-error \
-    'https://huggingface.co/generalinference/granite-embedding-small-english-r2-GGUF/resolve/af326a10e703ae0527b45f12629548d472eaf4bd/granite-embedding-small-english-r2.Q4_K_M.gguf' \
-    --output "$model"
+model="${SKIPPY_HILLCLIMB_MODEL_PATH:-$work_dir/granite-embedding-small-english-r2.Q4_K_M.gguf}"
+if [[ -z "${SKIPPY_HILLCLIMB_MODEL_PATH:-}" ]]; then
+    curl --fail --location --retry 3 --silent --show-error \
+        'https://huggingface.co/generalinference/granite-embedding-small-english-r2-GGUF/resolve/af326a10e703ae0527b45f12629548d472eaf4bd/granite-embedding-small-english-r2.Q4_K_M.gguf' \
+        --output "$model"
+fi
 printf '%s  %s\n' \
     '9e77bd613a94f8ff76c489320eb617a1375853bda1880cebbfb618a9fc47d644' \
     "$model" | shasum -a 256 -c -
