@@ -489,6 +489,9 @@ class ReleaseContract(unittest.TestCase):
         self.env["GIT_CONFIG_GLOBAL"] = os.devnull
         self.env["GITHUB_OUTPUT"] = str(parent / "outputs")
         self.env["GITHUB_RUN_ID"] = "123"
+        self.env["GITHUB_REPOSITORY_ID"] = "1234567"
+        self.env["GITHUB_REPOSITORY_OWNER_ID"] = "7654321"
+        self.env["RUNNER_ENVIRONMENT"] = "github-hosted"
         self.git("init", "--initial-branch=main")
         self.git("init", "--bare", str(parent / "remote"))
         self.git("remote", "add", "origin", str(parent / "remote"))
@@ -658,6 +661,14 @@ class ReleaseContract(unittest.TestCase):
         )
         return json.loads(predicate_path.read_text(encoding="utf-8"))
 
+    def test_provenance_requires_github_identity(self):
+        for name in ("GITHUB_REPOSITORY_ID", "GITHUB_REPOSITORY_OWNER_ID", "RUNNER_ENVIRONMENT"):
+            with self.subTest(name=name), patch.dict(self.env, {name: ""}):
+                with self.assertRaises(subprocess.CalledProcessError) as failure:
+                    self._generate_predicate(self.base, triggering_sha=self.base)
+                self.assertIn(name, failure.exception.stderr)
+                self.assertFalse((self.root / "slsa-predicate-1.json").exists())
+
     def test_provenance_predicate_binds_candidate_sha_before_promotion(self):
         # Workflow order: stage candidate -> generate predicate -> promote.
         # First attempt: main advances before promotion, so promotion is refused.
@@ -667,6 +678,12 @@ class ReleaseContract(unittest.TestCase):
             first_candidate, triggering_sha=self.base, run_attempt="1"
         )
         first_deps = first_predicate["buildDefinition"]["resolvedDependencies"]
+        self.assertEqual(first_predicate["buildDefinition"]["internalParameters"]["github"], {
+            "event_name": "workflow_dispatch",
+            "repository_id": "1234567",
+            "repository_owner_id": "7654321",
+            "runner_environment": "github-hosted",
+        })
         self.assertEqual(first_deps[0]["digest"]["gitCommit"], first_candidate)
         self.assertEqual(
             first_deps[0]["uri"],
