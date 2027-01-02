@@ -1095,24 +1095,12 @@ fn cancelled_split_multimodal_decode_skips_stop_ack_and_replaces_lane() {
     let _peer = server.join().expect("mock downstream server");
 }
 
-#[test]
-fn cancelled_split_multimodal_prefill_forward_retires_and_replaces_lane() {
-    use crate::frontend::generation::{
-        GenerationTokenLimit, InferenceCacheHints, InferenceGenerationIds,
-        PreparedGenerationPrompt, SplitMultimodalGeneration,
-    };
+/// A stage 0 without a model, and its lanes to the mock stage of `config`.
+fn modelless_split_backend(
+    config: &StageConfig,
+) -> (StageOpenAiBackend, Arc<PersistentStageLanePool>) {
     use crate::runtime_state::RuntimeState;
-    use skippy_inference_api::{CancellationToken, InferenceErrorKind};
-    use skippy_protocol::binary::{WireMessageKind, read_stage_message, send_ready};
-    use skippy_runtime::{
-        ACTIVATION_MAX_PARTS, ActivationDesc, ActivationFrame, ActivationPartDesc,
-        MediaPrefillFrame,
-    };
-    use std::io::Read;
-    use std::sync::mpsc;
-    use std::time::{Duration, Instant};
-
-    let (listener, config) = crate::frontend::tests::split_cancellation_peer();
+    use std::time::Duration;
 
     let telemetry = Telemetry::new(
         None,
@@ -1122,58 +1110,24 @@ fn cancelled_split_multimodal_prefill_forward_retires_and_replaces_lane() {
     );
     let runtime = Arc::new(Mutex::new(RuntimeState::new_modelless_for_test(1)));
     let iteration_scheduler =
-        IterationScheduler::new(runtime.clone(), &config, 1, true, None, telemetry.clone())
+        IterationScheduler::new(runtime.clone(), config, 1, true, None, telemetry.clone())
             .expect("create iteration scheduler");
     let runtime_lane_admission = runtime.lock().unwrap().lane_admission();
     let model = LoadedModel::from_runtime(&runtime);
 
-    let (replacement_tx, replacement_rx) = mpsc::sync_channel(1);
-    let server = std::thread::spawn(move || {
-        let (mut first, _) = listener.accept().expect("accept initial lane");
-        first
-            .set_read_timeout(Some(Duration::from_secs(10)))
-            .expect("set read timeout");
-        send_ready(&mut first).expect("send ready on initial lane");
-        let mut marker = [0u8; 4];
-        first.read_exact(&mut marker).expect("read lane marker");
-        assert_eq!(&marker, b"SPLN");
-
-        let config_msg =
-            read_stage_message(&mut first, 0).expect("receive multimodal GenerationConfig");
-        assert_eq!(config_msg.kind, WireMessageKind::ConfigureGeneration);
-
-        let mut unexpected = [0u8; 16];
-        let bytes_read = first
-            .read(&mut unexpected)
-            .expect("cancelled prefill lane must close without chunks or Stop");
-        assert_eq!(bytes_read, 0);
-
-        let (mut replacement, _) = listener.accept().expect("accept replacement lane");
-        replacement
-            .set_read_timeout(Some(Duration::from_secs(10)))
-            .expect("set replacement read timeout");
-        send_ready(&mut replacement).expect("send ready on replacement lane");
-        replacement
-            .read_exact(&mut marker)
-            .expect("read replacement lane marker");
-        assert_eq!(&marker, b"SPLN");
-        replacement_tx.send(()).expect("signal replacement ready");
-        replacement
-    });
-
-    let lane_pool = PersistentStageLanePool::new(&config, 1, 2, telemetry.clone())
+    let lane_pool = PersistentStageLanePool::new(config, 1, 2, telemetry.clone())
         .expect("create lane pool")
         .expect("lane pool configured");
     let backend = StageOpenAiBackend {
         runtime_lane_admission,
         speculation_governor: None,
         runahead_governor: None,
-        runtime: runtime.clone(),
+        runtime,
         model,
         workload: Default::default(),
         telemetry,
         config: config.clone(),
-        model_id: "mm-prefill-cancel-test".to_string(),
+        model_id: "mm-prefill-test".to_string(),
         default_max_tokens: 16,
         request_defaults: EmbeddedOpenAiRequestDefaults::default().into(),
         thinking: None,
@@ -1213,6 +1167,62 @@ fn cancelled_split_multimodal_prefill_forward_retires_and_replaces_lane() {
         )),
         decision_calibration: None,
     };
+    (backend, lane_pool)
+}
+
+#[test]
+fn cancelled_split_multimodal_prefill_forward_retires_and_replaces_lane() {
+    use crate::frontend::generation::{
+        GenerationTokenLimit, InferenceCacheHints, InferenceGenerationIds,
+        PreparedGenerationPrompt, SplitMultimodalGeneration,
+    };
+    use skippy_inference_api::{CancellationToken, InferenceErrorKind};
+    use skippy_protocol::binary::{WireMessageKind, read_stage_message, send_ready};
+    use skippy_runtime::{
+        ACTIVATION_MAX_PARTS, ActivationDesc, ActivationFrame, ActivationPartDesc,
+        MediaPrefillFrame,
+    };
+    use std::io::Read;
+    use std::sync::mpsc;
+    use std::time::{Duration, Instant};
+
+    let (listener, config) = crate::frontend::tests::split_cancellation_peer();
+
+    let (replacement_tx, replacement_rx) = mpsc::sync_channel(1);
+    let server = std::thread::spawn(move || {
+        let (mut first, _) = listener.accept().expect("accept initial lane");
+        first
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .expect("set read timeout");
+        send_ready(&mut first).expect("send ready on initial lane");
+        let mut marker = [0u8; 4];
+        first.read_exact(&mut marker).expect("read lane marker");
+        assert_eq!(&marker, b"SPLN");
+
+        let config_msg =
+            read_stage_message(&mut first, 0).expect("receive multimodal GenerationConfig");
+        assert_eq!(config_msg.kind, WireMessageKind::ConfigureGeneration);
+
+        let mut unexpected = [0u8; 16];
+        let bytes_read = first
+            .read(&mut unexpected)
+            .expect("cancelled prefill lane must close without chunks or Stop");
+        assert_eq!(bytes_read, 0);
+
+        let (mut replacement, _) = listener.accept().expect("accept replacement lane");
+        replacement
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .expect("set replacement read timeout");
+        send_ready(&mut replacement).expect("send ready on replacement lane");
+        replacement
+            .read_exact(&mut marker)
+            .expect("read replacement lane marker");
+        assert_eq!(&marker, b"SPLN");
+        replacement_tx.send(()).expect("signal replacement ready");
+        replacement
+    });
+
+    let (backend, lane_pool) = modelless_split_backend(&config);
 
     let ids =
         InferenceGenerationIds::new_with_trust(InferenceCacheHints::default(), None, false, None);
@@ -1268,7 +1278,7 @@ fn cancelled_split_multimodal_prefill_forward_retires_and_replaces_lane() {
 
     let started = Instant::now();
     let forward_result =
-        backend.forward_split_media_prefill(&request, &prefill, &None, &mut lane.stream);
+        backend.forward_split_media_prefill(&request, &prefill, &None, None, &mut lane.stream);
     let cancelled = forward_result
         .as_ref()
         .is_err_and(|err| err.kind() == InferenceErrorKind::Cancelled);
@@ -1301,4 +1311,114 @@ fn cancelled_split_multimodal_prefill_forward_retires_and_replaces_lane() {
     assert_ne!(replacement.serial(), retired_lane_serial);
     drop(replacement);
     let _peer = server.join().expect("mock downstream server");
+}
+
+#[test]
+fn split_image_prefill_takes_its_first_token_from_the_direct_return() {
+    use crate::binary_transport::{
+        PredictionReturnKey, PredictionReturnListener, RequestId, WireSessionId,
+    };
+    use crate::frontend::generation::{
+        GenerationTokenLimit, InferenceCacheHints, InferenceGenerationIds,
+        PreparedGenerationPrompt, SplitMultimodalGeneration,
+    };
+    use skippy_protocol::binary::{
+        StageStateHeader, StageWireMessage, WireMessageKind, read_stage_message, send_ready,
+        send_reply_ack, send_reply_predicted_with_stats,
+    };
+    use skippy_runtime::{MediaPrefillChunkFrame, MediaPrefillFrame};
+    use std::io::Read;
+    use std::net::{TcpListener, TcpStream};
+
+    let (listener, config) = crate::frontend::tests::split_cancellation_peer();
+    let ids =
+        InferenceGenerationIds::new_with_trust(InferenceCacheHints::default(), None, false, None);
+    let returns = PredictionReturnListener::start_unlistening().expect("start prediction returns");
+    let receiver = returns
+        .hub()
+        .register(PredictionReturnKey::new(
+            RequestId::new(ids.request_id),
+            WireSessionId::new(ids.session_id),
+        ))
+        .expect("register the request");
+    let return_listener = TcpListener::bind("127.0.0.1:0").expect("bind the direct return");
+    let mut final_stage_return =
+        TcpStream::connect(return_listener.local_addr().unwrap()).expect("open the direct return");
+    let (stage0_return, _) = return_listener.accept().expect("accept the direct return");
+    let open = StageWireMessage {
+        kind: WireMessageKind::PredictionReturnOpen,
+        pos_start: 0,
+        token_count: 0,
+        state: StageStateHeader::new(WireMessageKind::PredictionReturnOpen),
+        request_id: ids.request_id,
+        session_id: ids.session_id,
+        sampling: None,
+        chat_sampling_metadata: None,
+        tokens: Vec::new(),
+        positions: Vec::new(),
+        activation: Vec::new(),
+        readout_tokens: Vec::new(),
+        raw_bytes: Vec::new(),
+        trace_context: None,
+    };
+    let hub = returns.hub();
+    let return_thread =
+        std::thread::spawn(move || hub.handle_return_connection(open, stage0_return));
+
+    let final_stage = std::thread::spawn(move || {
+        let (mut lane, _) = listener.accept().expect("accept the lane");
+        send_ready(&mut lane).expect("send ready");
+        let mut marker = [0u8; 4];
+        lane.read_exact(&mut marker).expect("read the lane marker");
+        let configure = read_stage_message(&mut lane, 2).expect("read the generation config");
+        assert_eq!(configure.kind, WireMessageKind::ConfigureGeneration);
+        send_reply_ack(&mut lane).expect("acknowledge the generation config");
+        let prefill = read_stage_message(&mut lane, 2).expect("read the image");
+        assert_eq!(prefill.kind, WireMessageKind::PrefillFinalEmbd);
+        send_reply_predicted_with_stats(&mut final_stage_return, 42, Default::default())
+            .expect("send the first token");
+        (lane, final_stage_return)
+    });
+
+    let (backend, lane_pool) = modelless_split_backend(&config);
+    let request = SplitMultimodalGeneration {
+        prompt: PreparedGenerationPrompt::text("describe".to_string()),
+        max_tokens: GenerationTokenLimit::Explicit(4),
+        stop: None,
+        sampling: skippy_runtime::SamplingConfig::default(),
+        cancellation: None,
+        ids,
+        config,
+        activation_width: 2,
+        downstream_wire_condition: WireCondition::new(0.0, None).unwrap(),
+        lane_pool: lane_pool.clone(),
+        prediction_returns: None,
+        emulation_active: false,
+    };
+    let mut output = crate::test_activation::f32_frame(1, &[1.0, 2.0]);
+    output.desc.producer_stage_index = 0;
+    let prefill = MediaPrefillFrame {
+        token_count: 1,
+        position: 1,
+        positions: vec![0],
+        output: output.clone(),
+        chunks: vec![MediaPrefillChunkFrame {
+            token_count: 1,
+            tokens: Vec::new(),
+            positions: vec![0],
+            output,
+        }],
+    };
+    let mut lane = lane_pool.checkout(&request.ids).expect("checkout lane");
+
+    let reply = backend
+        .forward_split_media_prefill(&request, &prefill, &None, Some(&receiver), &mut lane.stream)
+        .expect("the first token arrives on the direct return");
+
+    assert_eq!(reply.predicted, 42);
+    drop(final_stage.join().expect("mock final stage"));
+    return_thread
+        .join()
+        .expect("direct return thread")
+        .expect("serve the direct return");
 }
