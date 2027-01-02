@@ -63,6 +63,7 @@ fn multimodal_smoke_fixture() -> Result<Option<MultimodalSmokeFixture>> {
             image_path.display()
         );
     }
+    skippy_runtime::test_support::require_native_runtime();
     let layer_end = model_layer_count(&model_path)?;
     let activation_width = env_i32(MM_ACTIVATION_WIDTH_ENV)?
         .map(Ok)
@@ -438,6 +439,44 @@ async fn real_multimodal_local_smoke_when_fixture_is_set() -> Result<()> {
     Ok(())
 }
 
+/// A constrained answer stays constrained when the request carries an image.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn real_multimodal_local_follows_the_grammar_when_fixture_is_set() -> Result<()> {
+    let Some(fixture) = multimodal_smoke_fixture()? else {
+        return Ok(());
+    };
+    let config = multimodal_stage_config(
+        &fixture,
+        "stage-0",
+        0,
+        0,
+        fixture.layer_end,
+        available_loopback_addr()?,
+    );
+    let backend = support::local_openai_backend(config, "mm-smoke")?;
+
+    // No image leads to this value, so only the grammar can produce it.
+    let schema = json!({
+        "type": "object",
+        "properties": {"label": {"type": "string", "enum": ["zebra-17"]}},
+        "required": ["label"],
+        "additionalProperties": false
+    });
+    let mut request = multimodal_chat_request(&fixture)?;
+    request.response_format = Some(serde_json::from_value(json!({
+        "type": "json_schema",
+        "json_schema": {"name": "label", "strict": true, "schema": schema}
+    }))?);
+    let response = backend.chat_completion(request).await?;
+    let content = response.choices[0].message.content.as_deref();
+    assert_eq!(
+        serde_json::from_str::<Value>(content.unwrap_or_default()).ok(),
+        Some(json!({"label": "zebra-17"})),
+        "{response:?}"
+    );
+    Ok(())
+}
+
 fn check_native_off_effort(backend: &StageOpenAiBackend) -> Result<()> {
     let reader = crate::runtime_state::panic_recovery::lock_runtime(&backend.runtime)
         .model
@@ -744,6 +783,54 @@ fn message_content_to_generation_text_inserts_media_markers() {
     assert_eq!(text, "what is this?\n<__media__>");
     assert_eq!(media.len(), 1);
     assert_eq!(media[0].bytes, b"hello");
+}
+
+#[test]
+fn tool_emulation_keeps_the_media_of_every_rewritten_message() {
+    let image =
+        json!({"type": "image_url", "image_url": {"url": "data:image/png;base64,aGVsbG8="}});
+    let text = |text: &str| json!({"type": "text", "text": text});
+    let messages: Vec<skippy_inference_api::generation::GenerationMessage> =
+        serde_json::from_value(json!([
+            {"role": "system", "content": [text("Be brief."), image]},
+            {"role": "user", "content": [text("compare"), image, text("with"), image]},
+            {"role": "assistant", "content": [image], "tool_calls": [
+                {"type": "function", "function": {"name": "screenshot", "arguments": "{}"}}
+            ]},
+            {"role": "tool", "content": [image, text("done")]}
+        ]))
+        .unwrap();
+
+    let rewritten = tool_emulation::rewrite_history_for_emulation(&messages, "TOOLS");
+    let call = json!({"name": "screenshot", "arguments": {}});
+    let mut media = Vec::new();
+    let rendered = rewritten
+        .iter()
+        .map(|message| {
+            let value = chat_message_generation_value(message, "<__media__>", &mut media).unwrap();
+            (value["role"].clone(), value["content"].clone())
+        })
+        .collect::<Vec<_>>();
+
+    assert_eq!(
+        rendered,
+        [
+            (
+                json!("system"),
+                json!("TOOLS\n\n# Task context\n\nBe brief.\n<__media__>")
+            ),
+            (
+                json!("user"),
+                json!("compare\n<__media__>\nwith\n<__media__>")
+            ),
+            (
+                json!("assistant"),
+                json!(format!("<__media__>\nTOOL_CALL {call}"))
+            ),
+            (json!("user"), json!("Tool result:\n<__media__>\ndone")),
+        ]
+    );
+    assert_eq!(media.len(), 5);
 }
 
 #[test]

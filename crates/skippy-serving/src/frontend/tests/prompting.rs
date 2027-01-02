@@ -590,6 +590,33 @@ fn named_tool_choice_restricts_top_level_tool_names() {
 }
 
 #[test]
+fn neither_form_of_none_returns_a_tool_call() {
+    let call = json!({"tool_calls": [
+        {"type": "function", "function": {"name": "lookup", "arguments": "{}"}}
+    ]});
+    for (choice, expected) in [
+        (json!("auto"), true),
+        (json!("none"), false),
+        (json!({"type": "none"}), false),
+    ] {
+        let request: GenerationRequest = serde_json::from_value::<ChatCompletionRequest>(json!({
+            "model": "test",
+            "messages": [{"role": "user", "content": "hi"}],
+            "tools": [{"type": "function", "function": {"name": "lookup"}}],
+            "tool_choice": choice,
+        }))
+        .unwrap()
+        .into();
+        assert_eq!(tool_calls_requested(&request), expected, "{choice}");
+        assert_eq!(
+            parsed_tool_calls_from_message_json(&call.to_string(), &request).is_some(),
+            expected,
+            "{choice}"
+        );
+    }
+}
+
+#[test]
 fn unnamed_tool_choice_keeps_all_offered_tools() {
     let tools = json!([
         {"type": "function", "function": {"name": "lookup"}},

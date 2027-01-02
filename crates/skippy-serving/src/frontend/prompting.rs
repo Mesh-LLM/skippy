@@ -8,6 +8,8 @@ use crate::frontend::generation::parsed_chat_message_from_json;
 use crate::frontend::generation::request_allowed_tool_names;
 use crate::frontend::generation::run_blocking_generation_worker;
 use crate::frontend::generation::tool_calls_requested;
+use crate::frontend::generation::tool_choice_is_none;
+use crate::frontend::request::has_requested_tools;
 use crate::frontend::tool_declaration;
 use crate::frontend::tool_emulation;
 use crate::frontend::util::{openai_backend_error, openai_text_error};
@@ -16,6 +18,7 @@ use serde_json::Value;
 use skippy_inference_api::ChatMessage;
 use skippy_inference_api::GenerationHookSignals;
 use skippy_inference_api::InferenceError;
+use skippy_inference_api::InferenceErrorKind;
 use skippy_inference_api::InferenceRequestContext;
 use skippy_inference_api::InferenceResult;
 use skippy_inference_api::PrefillHookSignals;
@@ -151,25 +154,29 @@ impl StageOpenAiBackend {
         let native_tools = RenderedToolInputs::for_request(request, &options)?;
 
         // Native path: render with tools and use the template's own metadata.
-        let native = self.render_chat_prompt(request, &options, &marker, None, &native_tools)?;
+        let native = self.render_chat_prompt(request, &options, &marker, None, &native_tools);
         let shape =
             crate::generation_stats::RequestShape::of_chat(request, tool_calls_requested(request));
 
-        // If the request carries tools but the template does not support native
-        // tool calling, re-render with server-side tool-call emulation: strip
-        // tools, inject a text-convention instruction, and rewrite history so
-        // the template never sees tool roles. Tool-capable templates keep the
-        // native prompt unchanged.
-        if tool_calls_requested(request)
-            && tool_emulation::should_emulate_tool_calls(&native.metadata_json)
-            && let Some(tools) = request.tools.as_ref()
-            && let Some(instruction) = tool_emulation::build_emulation_instruction(tools)
+        // If the conversation uses tools but the template does not support
+        // native tool calling, re-render with server-side tool-call emulation:
+        // strip tools, inject a text-convention instruction, and rewrite
+        // history so the template never sees tool roles. Tool-capable
+        // templates keep the native prompt unchanged.
+        if let Some(instruction) =
+            self.emulation_instruction(request, &options, &marker, &native, &native_tools)
         {
-            let rewritten =
-                tool_emulation::rewrite_history_for_emulation(&request.messages, &instruction);
             let no_tools = RenderedToolInputs::without_tools(&options);
-            let emulated =
-                self.render_chat_prompt(request, &options, &marker, Some(&rewritten), &no_tools)?;
+            let (rewritten, emulated) = match self.render_emulated_prompt(
+                request,
+                &options,
+                &marker,
+                &instruction,
+                &no_tools,
+            ) {
+                Ok(rendered) => rendered,
+                Err(error) => return Err(native.err().unwrap_or(error)),
+            };
             let (recurrent_cache_prefix_text, recurrent_system_prefix_text) = if self
                 .renders_recurrent_checkpoints(&options, &emulated)
             {
@@ -196,6 +203,7 @@ impl StageOpenAiBackend {
             });
         }
 
+        let native = native?;
         let (recurrent_cache_prefix_text, recurrent_system_prefix_text) =
             if self.renders_recurrent_checkpoints(&options, &native) {
                 (
@@ -219,6 +227,116 @@ impl StageOpenAiBackend {
             recurrent_system_prefix_text,
             shape,
         })
+    }
+
+    /// The instruction for rendering `request` under tool-call emulation, or
+    /// `None` to use the native rendering, or its error, as it is.
+    ///
+    /// A template without tool support may reject the `tool` messages of an
+    /// earlier call instead of leaving them out, so the native rendering of a
+    /// conversation that uses tools can fail where its first turn did not.
+    fn emulation_instruction(
+        &self,
+        request: &GenerationRequest,
+        options: &ChatTemplateOptions,
+        marker: &str,
+        native: &InferenceResult<RenderedChatPrompt>,
+        native_tools: &RenderedToolInputs,
+    ) -> Option<String> {
+        let tools_requested = tool_calls_requested(request);
+        let emulates = match native {
+            Ok(native) => {
+                tools_requested && tool_emulation::should_emulate_tool_calls(&native.metadata_json)
+            }
+            // Other kinds report the request itself, such as a rejected
+            // attachment, and no rewriting of its messages answers them.
+            Err(error) => {
+                error.kind() == InferenceErrorKind::ServiceUnavailable
+                    && (tools_requested || tool_emulation::has_tool_history(&request.messages))
+                    && (tool_emulation::force_emulation_enabled()
+                        || self.template_lacks_tool_support(request, options, marker, native_tools))
+            }
+        };
+        if !emulates {
+            return None;
+        }
+        if tools_requested {
+            tool_emulation::build_emulation_instruction(request.tools.as_ref()?)
+        } else {
+            Some(tool_emulation::PAST_TOOL_CALLS_INSTRUCTION.to_string())
+        }
+    }
+
+    /// Whether the template is known to lack tool support, read from one user
+    /// message and the tools of the request when the conversation itself does
+    /// not render. Otherwise the request keeps the error of the template, which
+    /// names what it rejects. A template that rejects this rendering too says
+    /// nothing about its tool support.
+    fn template_lacks_tool_support(
+        &self,
+        request: &GenerationRequest,
+        options: &ChatTemplateOptions,
+        marker: &str,
+        native_tools: &RenderedToolInputs,
+    ) -> bool {
+        let messages = [ChatMessage {
+            role: "user".to_string(),
+            content: Some(MessageContent::Text("hi".to_string())),
+            extra: BTreeMap::new(),
+        }];
+        // The choice may be to call none, which hides the support. Any other
+        // stays, so that an invalid one is still what the request reports.
+        let tool_choice_json = native_tools.tool_choice_json.clone().filter(|_| {
+            !request
+                .tool_choice
+                .as_ref()
+                .is_some_and(tool_choice_is_none)
+        });
+        let tools = if request.tools.as_ref().is_some_and(has_requested_tools) {
+            RenderedToolInputs {
+                tools_json: native_tools.tools_json.clone(),
+                chat_template_kwargs: native_tools.chat_template_kwargs.clone(),
+                tool_choice_json,
+            }
+        } else {
+            RenderedToolInputs {
+                tools_json: Some(tool_emulation::SUPPORT_PROBE_TOOLS.to_string()),
+                tool_choice_json,
+                ..RenderedToolInputs::without_tools(options)
+            }
+        };
+        self.render_chat_prompt(request, options, marker, Some(&messages), &tools)
+            .is_ok_and(|rendered| {
+                !tool_emulation::template_supports_native_tool_calls(&rendered.metadata_json)
+            })
+    }
+
+    /// Renders the conversation with its tool calls and results as text, and
+    /// returns the messages of that rendering with it. When the template
+    /// rejects them, user messages that follow each other are joined and the
+    /// rendering is tried once more.
+    fn render_emulated_prompt(
+        &self,
+        request: &GenerationRequest,
+        options: &ChatTemplateOptions,
+        marker: &str,
+        instruction: &str,
+        no_tools: &RenderedToolInputs,
+    ) -> InferenceResult<(Vec<ChatMessage>, RenderedChatPrompt)> {
+        let mut messages =
+            tool_emulation::rewrite_history_for_emulation(&request.messages, instruction);
+        let first =
+            match self.render_chat_prompt(request, options, marker, Some(&messages), no_tools) {
+                Ok(rendered) => return Ok((messages, rendered)),
+                Err(error) => error,
+            };
+        if !tool_emulation::join_consecutive_user_messages(&mut messages) {
+            return Err(first);
+        }
+        match self.render_chat_prompt(request, options, marker, Some(&messages), no_tools) {
+            Ok(rendered) => Ok((messages, rendered)),
+            Err(_) => Err(first),
+        }
     }
 
     /// Recurrent checkpoints resume at rendered message boundaries, so a
@@ -282,32 +400,34 @@ impl StageOpenAiBackend {
             .iter()
             .map(|message| chat_message_generation_value(message, marker, &mut media))
             .collect::<InferenceResult<Vec<_>>>()?;
-        let messages_json = serde_json::to_string(&template_messages).map_err(|error| {
-            InferenceError::invalid_request(format!("serialize messages: {error}"))
-        })?;
         // Short-lock reader pattern: clone the immutable reader and run the
         // template FFI on it, so template rendering never waits behind
         // decode's hold of the runtime mutex (and vice versa).
         let reader = self.model_reader();
-        let result = reader
-            .apply_chat_template_json(
-                &messages_json,
-                ChatTemplateJsonOptions {
-                    add_assistant: options.add_assistant,
-                    enable_thinking: options.enable_thinking,
-                    reasoning_format: options.reasoning_format,
-                    chat_template_kwargs: tool_inputs.chat_template_kwargs.clone(),
-                    tools_json: tool_inputs.tools_json.clone(),
-                    tool_choice_json: tool_inputs.tool_choice_json.clone(),
-                    parallel_tool_calls: request.parallel_tool_calls.unwrap_or(true),
-                    chat_template: options.chat_template.clone(),
-                    use_jinja: options.use_jinja,
-                    grammar: options.grammar.clone(),
-                    json_schema: options.json_schema.clone(),
-                    skip_chat_parsing: options.skip_chat_parsing,
-                },
-            )
-            .map_err(openai_backend_error)?;
+        let result = render_with_null_content_retry(template_messages, |messages| {
+            let messages_json = serde_json::to_string(messages).map_err(|error| {
+                InferenceError::invalid_request(format!("serialize messages: {error}"))
+            })?;
+            reader
+                .apply_chat_template_json(
+                    &messages_json,
+                    ChatTemplateJsonOptions {
+                        add_assistant: options.add_assistant,
+                        enable_thinking: options.enable_thinking,
+                        reasoning_format: options.reasoning_format,
+                        chat_template_kwargs: tool_inputs.chat_template_kwargs.clone(),
+                        tools_json: tool_inputs.tools_json.clone(),
+                        tool_choice_json: tool_inputs.tool_choice_json.clone(),
+                        parallel_tool_calls: request.parallel_tool_calls.unwrap_or(true),
+                        chat_template: options.chat_template.clone(),
+                        use_jinja: options.use_jinja,
+                        grammar: options.grammar.clone(),
+                        json_schema: options.json_schema.clone(),
+                        skip_chat_parsing: options.skip_chat_parsing,
+                    },
+                )
+                .map_err(openai_backend_error)
+        })?;
         crate::grammar_bounds::check_chat_metadata_grammar(&result.metadata_json)
             .map_err(InferenceError::invalid_request)?;
         Ok(RenderedChatPrompt {
@@ -529,6 +649,34 @@ pub(super) fn parse_emulated_chat_output(
         reasoning_content: None,
         tool_calls,
     })
+}
+
+/// Renders `messages`, and once more with `""` in place of each null `content`
+/// when the first render fails. An assistant message that only calls tools has
+/// a null `content`, and some templates read it as text. The others see it
+/// unchanged, since a template may tell null from an empty string. When both
+/// renders fail, the error is the one for the messages as sent.
+pub(super) fn render_with_null_content_retry<T>(
+    mut messages: Vec<Value>,
+    mut render: impl FnMut(&[Value]) -> InferenceResult<T>,
+) -> InferenceResult<T> {
+    let first = match render(&messages) {
+        Ok(rendered) => return Ok(rendered),
+        Err(error) => error,
+    };
+    let mut replaced = false;
+    for content in messages
+        .iter_mut()
+        .filter_map(|message| message.get_mut("content"))
+        .filter(|content| content.is_null())
+    {
+        *content = Value::String(String::new());
+        replaced = true;
+    }
+    if !replaced {
+        return Err(first);
+    }
+    render(&messages).map_err(|_| first)
 }
 
 /// The text a `prefill_assistant` request asks the model to continue: the
