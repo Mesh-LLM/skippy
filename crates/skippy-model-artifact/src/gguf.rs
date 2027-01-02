@@ -1,4 +1,4 @@
-use std::io::{BufReader, Read, Seek};
+use std::io::{BufRead, BufReader, Read, Seek};
 use std::path::Path;
 
 mod compact_meta;
@@ -141,12 +141,14 @@ fn read_bounded_len(f: &mut GgufReader, max: u64, label: &str) -> std::io::Resul
 
 fn read_gguf_string(f: &mut GgufReader) -> std::io::Result<String> {
     let buf = read_gguf_bytes(f, "string")?;
-    String::from_utf8(buf).map_err(|_| {
-        std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            "invalid UTF-8 in GGUF string",
-        )
-    })
+    String::from_utf8(buf).map_err(|_| invalid_gguf_utf8())
+}
+
+fn invalid_gguf_utf8() -> std::io::Error {
+    std::io::Error::new(
+        std::io::ErrorKind::InvalidData,
+        "invalid UTF-8 in GGUF string",
+    )
 }
 
 fn read_gguf_bytes(f: &mut GgufReader, label: &str) -> std::io::Result<Vec<u8>> {
@@ -157,33 +159,31 @@ fn read_gguf_bytes(f: &mut GgufReader, label: &str) -> std::io::Result<Vec<u8>> 
 }
 
 fn skip_gguf_value(f: &mut GgufReader, typ: GgufType) -> std::io::Result<()> {
-    skip_gguf_value_with_depth(f, typ, 0)
+    skip_gguf_value_counting(f, typ).map(|_| ())
 }
 
-/// Skips a value and returns its element count when it is an array, without
-/// reading the elements.
+/// Skips a value and returns its element count when it is an array.
 fn skip_gguf_value_counting(f: &mut GgufReader, typ: GgufType) -> std::io::Result<Option<usize>> {
-    if typ != GgufType::Array {
-        skip_gguf_value(f, typ)?;
-        return Ok(None);
-    }
-    let elem_type = GgufType::from_u32(read_u32(f)?)
-        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidData, "bad array type"))?;
-    let count = read_bounded_len(f, MAX_GGUF_ARRAY_ELEMENTS, "array")?;
-    for _ in 0..count {
-        skip_gguf_value_with_depth(f, elem_type, 1)?;
-    }
-    Ok(Some(count))
+    skip_gguf_value_with_depth(f, typ, 0)
 }
 
 fn skip_gguf_value_with_depth(
     f: &mut GgufReader,
     typ: GgufType,
     depth: u32,
-) -> std::io::Result<()> {
+) -> std::io::Result<Option<usize>> {
     match typ {
         GgufType::String => {
-            let _ = read_gguf_string(f)?;
+            let len = read_bounded_len(f, MAX_GGUF_STRING_BYTES, "string")?;
+            if let Some(bytes) = f.buffer().get(..len) {
+                std::str::from_utf8(bytes).map_err(|_| invalid_gguf_utf8())?;
+                f.consume(len);
+            } else {
+                // A UTF-8 code point can straddle a buffer boundary.
+                let mut bytes = vec![0; len];
+                f.read_exact(&mut bytes)?;
+                std::str::from_utf8(&bytes).map_err(|_| invalid_gguf_utf8())?;
+            }
         }
         GgufType::Array => {
             if depth >= MAX_GGUF_ARRAY_DEPTH {
@@ -196,17 +196,36 @@ fn skip_gguf_value_with_depth(
                 std::io::Error::new(std::io::ErrorKind::InvalidData, "bad array type")
             })?;
             let count = read_bounded_len(f, MAX_GGUF_ARRAY_ELEMENTS, "array")?;
-            for _ in 0..count {
-                skip_gguf_value_with_depth(f, elem_type, depth + 1)?;
+            if let Some(width) = elem_type.fixed_size() {
+                let bytes = count.checked_mul(width).ok_or_else(|| {
+                    std::io::Error::new(std::io::ErrorKind::InvalidData, "GGUF array too large")
+                })?;
+                skip_fixed_bytes(f, bytes)?;
+            } else {
+                for _ in 0..count {
+                    skip_gguf_value_with_depth(f, elem_type, depth + 1)?;
+                }
             }
+            return Ok(Some(count));
         }
         other => {
-            let size = other.fixed_size().unwrap_or(0);
-            // A plain seek would drop the buffer on every skipped element.
-            f.seek_relative(size as i64)?;
+            skip_fixed_bytes(f, other.fixed_size().expect("fixed-width GGUF value"))?;
         }
     }
-    Ok(())
+    Ok(None)
+}
+
+fn skip_fixed_bytes(f: &mut GgufReader, bytes: usize) -> std::io::Result<()> {
+    if bytes <= f.buffer().len() {
+        f.consume(bytes);
+        return Ok(());
+    }
+    // Seeking past EOF succeeds. Read the last byte to detect a truncated final KV.
+    let offset = i64::try_from(bytes - 1).map_err(|_| {
+        std::io::Error::new(std::io::ErrorKind::InvalidData, "GGUF value too large")
+    })?;
+    f.seek_relative(offset)?;
+    f.read_exact(&mut [0])
 }
 
 fn read_gguf_value_as_u32(f: &mut GgufReader, typ: GgufType) -> std::io::Result<Option<u32>> {
@@ -1308,6 +1327,73 @@ mod tests {
         bytes.extend_from_slice(&16u64.to_le_bytes());
         bytes.extend_from_slice(&(GgufType::Uint8 as u32).to_le_bytes());
         bytes.extend_from_slice(&offset.to_le_bytes());
+    }
+
+    #[test]
+    fn skipped_arrays_preserve_following_fields_and_outer_count() {
+        let mut bytes = Vec::new();
+        push_array_header(&mut bytes, GgufType::Array, 2);
+        push_array_header(&mut bytes, GgufType::Float32, 0);
+        push_array_header(&mut bytes, GgufType::Uint64, 4096);
+        bytes.resize(bytes.len() + 4096 * 8, 0);
+        bytes.extend_from_slice(&42u32.to_le_bytes());
+
+        let path = write_bytes("skippy-model-artifact-gguf-nested", &bytes);
+        let mut file = BufReader::new(std::fs::File::open(&path).unwrap());
+        assert_eq!(
+            skip_gguf_value_counting(&mut file, GgufType::Array).unwrap(),
+            Some(2)
+        );
+        assert_eq!(read_u32(&mut file).unwrap(), 42);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn skipped_fixed_array_requires_the_final_byte() {
+        let mut bytes = Vec::new();
+        push_array_header(&mut bytes, GgufType::Float32, 4096);
+        bytes.resize(bytes.len() + 4096 * 4 - 1, 0);
+
+        let path = write_bytes("skippy-model-artifact-gguf-truncated", &bytes);
+        let mut file = BufReader::new(std::fs::File::open(&path).unwrap());
+        let err = skip_gguf_value(&mut file, GgufType::Array).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::UnexpectedEof);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn skipped_fixed_scalar_requires_the_final_byte() {
+        let path = write_bytes("skippy-model-artifact-gguf-scalar", &[0; 3]);
+        let mut file = BufReader::new(std::fs::File::open(&path).unwrap());
+        let err = skip_gguf_value(&mut file, GgufType::Float32).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::UnexpectedEof);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn skipped_strings_validate_utf8_across_buffer_boundaries() {
+        let mut bytes = Vec::new();
+        push_array_header(&mut bytes, GgufType::String, 1);
+        push_gguf_string(&mut bytes, "é");
+        bytes.extend_from_slice(&42u32.to_le_bytes());
+
+        let valid = write_bytes("skippy-model-artifact-gguf-utf8", &bytes);
+        bytes[21] = 0xff;
+        let invalid = write_bytes("skippy-model-artifact-gguf-invalid-utf8", &bytes);
+        // The two-byte character starts at byte 20.
+        for capacity in [21, 64] {
+            let mut file = BufReader::with_capacity(capacity, std::fs::File::open(&valid).unwrap());
+            skip_gguf_value(&mut file, GgufType::Array).unwrap();
+            assert_eq!(read_u32(&mut file).unwrap(), 42);
+
+            let mut file =
+                BufReader::with_capacity(capacity, std::fs::File::open(&invalid).unwrap());
+            let err = skip_gguf_value(&mut file, GgufType::Array).unwrap_err();
+            assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+            assert!(err.to_string().contains("invalid UTF-8"));
+        }
+        let _ = std::fs::remove_file(valid);
+        let _ = std::fs::remove_file(invalid);
     }
 
     #[test]
