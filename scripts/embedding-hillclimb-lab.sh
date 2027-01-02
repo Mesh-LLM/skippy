@@ -3,6 +3,10 @@
 set -euo pipefail
 
 repo_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# The lab runner's nested workspace path can exceed sccache's Unix socket
+# limit. Keep both native and Cargo compilation independent of that socket.
+export LLAMA_STAGE_USE_SCCACHE=0
+export RUSTC_WRAPPER=
 work_dir="${TMPDIR:-/tmp}/skippy-embedding-hillclimb-${JIANYANG_RUN_ID:-local}"
 mkdir -p "$work_dir"
 control_dir="${SKIPPY_HILLCLIMB_CONTROL_DIR:-$work_dir/control}"
