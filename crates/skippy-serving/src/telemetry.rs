@@ -313,6 +313,10 @@ impl Telemetry {
             None
         };
         let stderr = stderr_sink::StderrTraceSink::enabled(capacity, stats.clone());
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "legacy env knob; migrate to RuntimeConfig/StageConfig"
+        )]
         let metrics = (level == TelemetryLevel::Debug)
             .then(|| {
                 resource_metrics::OtlpMetricsSink::configured(

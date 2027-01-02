@@ -1,3 +1,8 @@
+#![allow(
+    clippy::disallowed_methods,
+    reason = "CLI binary reads HF token and config env vars"
+)]
+
 use std::collections::{BTreeSet, HashMap};
 use std::time::Duration;
 
@@ -23,6 +28,10 @@ const RUNTIME_MODEL_FIT_HEADROOM_NUMERATOR: u64 = 11;
 const RUNTIME_MODEL_FIT_HEADROOM_DENOMINATOR: u64 = 10;
 
 #[derive(Debug, Clone)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "legacy bool flags; replace with enum or typestate"
+)]
 struct Args {
     author: String,
     search: String,

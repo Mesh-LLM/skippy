@@ -189,6 +189,10 @@ impl PackageIntegrityOptions {
         } else {
             Self::manifest_only()
         };
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "legacy env knob; migrate to RuntimeConfig/StageConfig"
+        )]
         if let Some(cache_dir) = std::env::var_os("SKIPPY_PACKAGE_VERIFY_CACHE_DIR") {
             options.cache_dir = Some(PathBuf::from(cache_dir));
         }
@@ -1193,6 +1197,10 @@ fn materialized_path(
     manifest_sha256: &str,
     parts: &[PackagePart],
 ) -> PathBuf {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "legacy env knob; migrate to RuntimeConfig/StageConfig"
+    )]
     let root = std::env::var_os("SKIPPY_MATERIALIZED_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| std::env::temp_dir().join("skippy-runtime/materialized"));
@@ -1254,6 +1262,10 @@ fn abi_version_supported(version: &str) -> Result<bool> {
     Ok(major == skippy_ffi::ABI_VERSION_MAJOR && minor <= skippy_ffi::ABI_VERSION_MINOR)
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "legacy env knob; migrate to RuntimeConfig/StageConfig"
+)]
 fn env_flag(name: &str) -> bool {
     std::env::var_os(name).is_some_and(|value| {
         let value = value.to_string_lossy();

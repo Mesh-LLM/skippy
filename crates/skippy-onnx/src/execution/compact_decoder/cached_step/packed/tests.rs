@@ -381,7 +381,10 @@ fn compare_programs(
     Ok(pairs)
 }
 
-#[allow(clippy::too_many_arguments)] // The test supplies model assets and fixture controls explicitly.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "test helper takes model assets and fixture controls explicitly"
+)]
 fn linked_replay(
     backend: &direct_ane::Backend,
     decoder: Program,

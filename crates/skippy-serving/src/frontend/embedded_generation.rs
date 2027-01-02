@@ -163,7 +163,10 @@ impl StageOpenAiBackend {
         Ok(cache_stats)
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "embedded settlement threads lane ownership, lifecycle, progress, receipts, and cache stats"
+    )]
     fn settle_embedded_generation(
         &self,
         request: &EmbeddedStageZeroGeneration<'_>,

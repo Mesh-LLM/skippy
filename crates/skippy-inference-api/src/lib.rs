@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 pub mod anthropic;
 pub mod audio;
 pub mod backend;

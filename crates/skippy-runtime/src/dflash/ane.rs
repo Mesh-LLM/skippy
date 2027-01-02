@@ -32,13 +32,20 @@ use super::{
 use crate::native::StageModelInner;
 use crate::write_native_log_note;
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "legacy env knob; migrate to RuntimeConfig/StageConfig"
+)]
 pub(super) fn requested(options: &DFlashDraftOptions, draft_path: &Path) -> bool {
     options.device.as_deref() == Some("ANE")
         || std::env::var_os("SKIPPY_DFLASH_ANE_MODEL").is_some()
         || super::has_mlmodelc_extension(draft_path)
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "internal ANE draft opener binding target handles and config"
+)]
 pub(super) fn open_ane_draft(
     target_ctx: *mut Opaque,
     target_model: *const Opaque,
@@ -66,6 +73,10 @@ pub(super) fn open_ane_draft(
     let lanes = usize::try_from(config.lane_count.max(1)).context("lane count exceeds usize")?;
     let lanes_i32 = i32::try_from(lanes).context("lane count exceeds i32")?;
 
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "legacy env knob; migrate to RuntimeConfig/StageConfig"
+    )]
     let ane = if super::has_mlmodelc_extension(draft_path) {
         let embeddings = std::env::var_os("SKIPPY_DFLASH_ANE_EMBEDDINGS");
         AneDraft::from_compiled(
@@ -258,6 +269,10 @@ fn duration_to_us(duration: Duration) -> u64 {
     u64::try_from(duration.as_micros()).unwrap_or(u64::MAX)
 }
 
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "legacy bool flags; replace with enum or typestate"
+)]
 pub(super) struct PreparedAneDraft {
     pub(super) ane: Arc<AneDraft>,
     pub(super) supported_batch_lanes: Vec<usize>,

@@ -34,7 +34,10 @@ struct LocalDecodeMetrics {
 }
 
 impl StageOpenAiBackend {
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "multimodal generation threads prompt, limits, sampling, hooks, cancellation, and callback"
+    )]
     pub(in crate::frontend) fn generate_multimodal_text(
         &self,
         prompt: PreparedGenerationPrompt,

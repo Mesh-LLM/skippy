@@ -15,7 +15,10 @@ pub const ACTIVATION_PART_OPTIONAL: u32 =
 pub type TensorInfo = bindings::skippy::skippy_tensor_info;
 pub type ActivationPartDesc = bindings::skippy::skippy_activation_part_desc;
 
-#[allow(clippy::derivable_impls)]
+#[allow(
+    clippy::derivable_impls,
+    reason = "explicit Default impl for bindgen-generated FFI type"
+)]
 impl Default for ActivationPartDesc {
     fn default() -> Self {
         Self {
@@ -35,7 +38,10 @@ impl Default for ActivationPartDesc {
 pub type ActivationDesc = bindings::skippy::skippy_activation_desc;
 pub type ActivationBoundaryDesc = bindings::skippy::skippy_activation_boundary_desc;
 
-#[allow(clippy::derivable_impls)]
+#[allow(
+    clippy::derivable_impls,
+    reason = "explicit Default impl for bindgen-generated FFI type"
+)]
 impl Default for ActivationBoundaryDesc {
     fn default() -> Self {
         Self {

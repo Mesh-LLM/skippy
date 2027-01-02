@@ -29,7 +29,10 @@ impl LifecycleState {
         !matches!(self, LifecycleState::Active)
     }
 
-    #[allow(dead_code)]
+    #[allow(
+        dead_code,
+        reason = "public lifecycle state helper used by downstream consumers"
+    )]
     pub fn as_str(&self) -> &'static str {
         match self {
             LifecycleState::Active => "active",
@@ -108,13 +111,19 @@ impl LifecycleGuard {
     }
 
     /// Returns a guard initialized to `Active`.
-    #[allow(dead_code)]
+    #[allow(
+        dead_code,
+        reason = "public lifecycle guard constructor used by downstream consumers"
+    )]
     pub fn active() -> Self {
         Self::new(LifecycleState::Active)
     }
 
     /// Return the current lifecycle state.
-    #[allow(dead_code)]
+    #[allow(
+        dead_code,
+        reason = "public lifecycle state accessor used by downstream consumers"
+    )]
     pub fn state(&self) -> LifecycleState {
         LifecycleState::from_u8(self.current.load(Ordering::Acquire))
     }

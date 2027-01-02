@@ -1,4 +1,5 @@
 #![cfg(feature = "onnx")]
+#![allow(clippy::disallowed_methods, reason = "tests inspect/restore env")]
 
 use std::path::Path;
 

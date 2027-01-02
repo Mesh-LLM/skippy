@@ -56,7 +56,10 @@ pub fn compile_package(package: &Path, destination: &Path) -> Result<()> {
         let url = NSURL::fileURLWithPath_isDirectory(&NSString::from_str(path), true);
         // SAFETY: `url` retains a file URL backed by an existing package for the
         // duration of this call. The system owns the returned temporary URL.
-        #[allow(deprecated)]
+        #[allow(
+            deprecated,
+            reason = "Core ML synchronous compileModelAtURL_error binding"
+        )]
         let compiled = unsafe { MLModel::compileModelAtURL_error(&url) }.map_err(|error| {
             anyhow::anyhow!(
                 "Core ML package compilation failed: {}",

@@ -20,6 +20,8 @@
 //! gets a loud, named failure for a misconfigured opt-in, not a silent
 //! pass. Only the top-level gate-unset path is required to stay green,
 //! since that is the path an ordinary `cargo test` run takes.
+#![allow(clippy::disallowed_methods, reason = "tests inspect/restore env")]
+#![allow(unsafe_code, reason = "tests inspect/restore env or call FFI")]
 
 use std::env;
 use std::path::PathBuf;

@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 pub mod attr {
     pub const RUN_ID: &str = "skippy.run_id";
     pub const NODE_ID: &str = "skippy.node_id";

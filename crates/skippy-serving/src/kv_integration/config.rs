@@ -18,8 +18,9 @@ use skippy_runtime::{ModelStateKind, RuntimeKvPageDesc};
 use super::{
     EXACT_STATE_RECORD_CAPACITY, EXACT_STATE_RECORD_QUEUE_BYTES, ExactStateAdmissionBudget,
     ExactStateByteLimits, KvLifecycleEvent, KvLifecycleObserver, KvStageIntegration,
-    PendingExactStateRecord, RadixExactEntry, ResidentSequencePool, SchedulerL3EvictionRanker,
-    StageKvMode, StagePrefixCachePayload, output_tokens::OutputTokenCache,
+    PendingExactStateRecord, RadixExactEntry, ReceiptCapture, ResidentSequencePool,
+    SchedulerL3EvictionRanker, StageKvMode, StagePrefixCachePayload,
+    output_tokens::OutputTokenCache,
 };
 
 use super::cache_payload::{durable_cache_payload, effective_cache_payload};
@@ -334,6 +335,10 @@ impl KvStageIntegration {
         )
     }
 
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "legacy env knobs; migrate to RuntimeConfig/StageConfig"
+    )]
     fn from_loaded_model_with_l3(
         config: &StageConfig,
         model_state_kind: Option<ModelStateKind>,
@@ -384,8 +389,11 @@ impl KvStageIntegration {
                 )
             });
         let mut checkpoint_policy = SparseCheckpointPolicy::from_cache(&cache_config);
-        let prefill_admission =
-            super::scheduling::stage_prefill_admission(config, cache_config.prefill_admission);
+        let prefill_admission = super::scheduling::stage_prefill_admission(
+            config,
+            cache_config.prefill_admission,
+            std::env::var(super::PREFILL_ADMISSION_ENV).ok().as_deref(),
+        );
         let resident_checkpoint_max_bytes = resident_policy::checkpoint_budget(&cache_config);
         let activation_config = ResidentCacheConfig::from_stage(config, &cache_config);
         let mut resident_config = activation_config;
@@ -457,7 +465,7 @@ impl KvStageIntegration {
             loaded_memory_cache: memory_cache,
             durable_payload,
             correctness_mode: false,
-            receipts_active: false,
+            receipt_capture: ReceiptCapture::Disabled,
             trust_local_writes: true,
             checkpoint_policy,
             shared_checkpoint_align: shared_checkpoint_align(config),
@@ -466,7 +474,10 @@ impl KvStageIntegration {
             turn_persistence: cache_config.turn_persistence(),
             inflight_records,
             pending_records,
-            pending_record_wait: super::pending_records::stage_pending_record_wait(
+            pending_record_wait: super::pending_records::resolve_pending_record_wait(
+                std::env::var(super::PENDING_RECORD_WAIT_ENV)
+                    .ok()
+                    .as_deref(),
                 cache_config.pending_record_wait,
             ),
             resident_config,
@@ -615,9 +626,17 @@ fn apply_model_disk_budget(
 }
 
 fn l3_manager_from_env(config: &StageConfig) -> Result<Option<L3CacheManager>> {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "legacy env knob; migrate to RuntimeConfig/StageConfig"
+    )]
     let Ok(root) = std::env::var("SKIPPY_L3_DIR") else {
         return Ok(None);
     };
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "legacy env knob; migrate to RuntimeConfig/StageConfig"
+    )]
     let budget_bytes = std::env::var("SKIPPY_L3_BUDGET_BYTES")
         .ok()
         .and_then(|value| value.parse::<u64>().ok());
@@ -1125,6 +1144,10 @@ fn shared_checkpoint_align(config: &StageConfig) -> NonZeroU64 {
     }
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "legacy env knob; migrate to RuntimeConfig/StageConfig"
+)]
 pub(super) fn effective_cache_config(config: &StageConfig) -> Option<StageKvCacheConfig> {
     // An explicit environment kill-switch beats the planned stage config so
     // benches and incident response can turn the prefix cache off without

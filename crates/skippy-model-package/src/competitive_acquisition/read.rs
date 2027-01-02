@@ -27,6 +27,7 @@ pub(super) fn open(path: &Path, max: u64, credential: bool) -> Result<File> {
             bail!("opened regular input refused");
         }
         // SAFETY: geteuid has no arguments and only reports the current effective owner.
+        #[expect(unsafe_code, reason = "checks effective UID via libc::geteuid")]
         if credential
             && (opened.uid() != unsafe { libc::geteuid() }
                 || opened.permissions().mode() & 0o077 != 0)

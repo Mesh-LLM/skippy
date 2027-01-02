@@ -1,3 +1,12 @@
+#![allow(
+    unsafe_code,
+    reason = "integration test loads dynamic native runtime library"
+)]
+#![allow(
+    clippy::disallowed_methods,
+    reason = "integration test reads opt-in gate and runtime bundle env vars"
+)]
+
 use std::env;
 use std::ffi::OsStr;
 

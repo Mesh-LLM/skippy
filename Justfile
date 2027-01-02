@@ -128,8 +128,12 @@ embedding-consumer-qualify *args:
 
 lint: llama-prepare
     @python3 scripts/check-graph-input-reuse.py
+    @python3 scripts/check-native-recipe.py
     @cargo fmt --all --check
     @CARGO_BUILD_WARNINGS=deny cargo clippy --workspace --all-targets -- -D warnings
+    @CARGO_BUILD_WARNINGS=deny cargo clippy --workspace --all-targets --no-default-features -- -D warnings
+    # Workspace feature unification re-enables skippy-scheduler/runtime through skippy-coordinator and skippy-serving.
+    @CARGO_BUILD_WARNINGS=deny cargo clippy -p skippy-scheduler --no-default-features --all-targets -- -D warnings
 
 # Dependency advisories (needs cargo-deny).
 deny:

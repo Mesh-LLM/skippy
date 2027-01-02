@@ -18,6 +18,11 @@
 //! ABI layout. Hand-written code in this crate keeps only safe wrappers,
 //! opaque-handle ownership, dynamic-library symbol loading, and ergonomic
 //! re-exports (see `lib.rs` and the sibling modules).
+#![allow(
+    clippy::allow_attributes_without_reason,
+    clippy::struct_excessive_bools,
+    reason = "bindgen-generated FFI bindings"
+)]
 
 pub mod llama;
 pub mod mtmd;

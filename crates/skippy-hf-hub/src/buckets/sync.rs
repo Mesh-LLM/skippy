@@ -40,6 +40,10 @@ pub enum BucketSyncDirection {
 /// Internal options struct used by [`HFBucket::sync`]'s helper functions. Public callers go
 /// through the bon-generated `sync()` builder instead.
 #[derive(Clone)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "legacy bool flags; replace with enum or typestate"
+)]
 pub(crate) struct BucketSyncParams {
     pub local_path: PathBuf,
     pub direction: BucketSyncDirection,

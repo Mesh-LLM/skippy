@@ -113,6 +113,10 @@ impl Drop for LocalExecutionTurn<'_> {
 /// Compiled only with the `fault-injection` feature: production builds carry
 /// no hook.
 #[cfg(feature = "fault-injection")]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "fault-injection feature reads stall trigger path from env"
+)]
 pub(crate) fn injected_stall(stage_id: &str) {
     const ENV: &str = "SKIPPY_FAULT_STALL_STAGE_FILE";
     let Some(path) = std::env::var_os(ENV) else {

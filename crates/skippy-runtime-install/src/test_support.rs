@@ -18,6 +18,7 @@ use crate::NATIVE_RUNTIME_BUNDLE_DIR_ENV;
 /// Re-runs `test` (a path from `module_path!()`, crate name included) in a
 /// child process without the bundle variable, and returns whether it did, in
 /// which case the caller should return. Without the variable it returns `false` at once.
+#[allow(clippy::disallowed_methods, reason = "test helper inspects bundle env")]
 pub fn rerun_without_bundle_env(test: &str) -> bool {
     if std::env::var_os(NATIVE_RUNTIME_BUNDLE_DIR_ENV).is_none() {
         return false;

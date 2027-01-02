@@ -64,6 +64,7 @@ impl SafetensorFile {
         // SAFETY: the file is opened read-only and Skippy never mutates or truncates checkpoint
         // files while a SafetensorFile exists. The mapping is owned by this object and therefore
         // outlives every tensor slice exposed through its methods.
+        #[expect(unsafe_code, reason = "read-only mmap of safetensors checkpoint")]
         let mapping = unsafe { MmapOptions::new().map(&file) }
             .with_context(|| format!("mmap {}", path.display()))?;
         let parsed = SafeTensors::deserialize(&mapping)

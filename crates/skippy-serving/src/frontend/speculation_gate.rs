@@ -501,6 +501,10 @@ pub(crate) fn resolve_speculation_gate_enabled(env_value: Option<&str>, configur
     }
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "legacy env knob; migrate to RuntimeConfig/StageConfig"
+)]
 pub(crate) fn speculation_gate_enabled(settings: SpeculationGateSettings) -> bool {
     resolve_speculation_gate_enabled(
         std::env::var(SPECULATION_GATE_ENV).ok().as_deref(),

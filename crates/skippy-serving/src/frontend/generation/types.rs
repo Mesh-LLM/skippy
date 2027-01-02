@@ -122,7 +122,10 @@ pub(in crate::frontend) struct StageOpenAiBackend {
 }
 
 #[derive(Clone)]
-#[allow(clippy::large_enum_variant)]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "backend mode is allocated once per server and held behind Arc"
+)]
 pub(in crate::frontend) enum InferenceBackendMode {
     LocalRuntime,
     EmbeddedStageZero {

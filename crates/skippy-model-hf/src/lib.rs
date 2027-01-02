@@ -1,3 +1,9 @@
+#![allow(
+    clippy::disallowed_methods,
+    reason = "HF model store reads token, cache, and catalog env vars at the boundary"
+)]
+#![cfg_attr(test, allow(unsafe_code, reason = "tests mutate process env"))]
+
 pub mod blocking;
 mod cache_paths;
 pub mod capabilities;

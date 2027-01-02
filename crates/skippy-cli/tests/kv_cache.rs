@@ -1,3 +1,7 @@
+#![allow(
+    clippy::disallowed_methods,
+    reason = "integration test reads fixture env"
+)]
 //! Exercise the public cache operator commands across real process boundaries.
 
 use std::{

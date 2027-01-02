@@ -170,7 +170,7 @@ impl KvStageIntegration {
             locations: vec![None; identities.len()],
             shapes: vec![None; identities.len()],
         };
-        if self.receipts_active
+        if self.receipt_capture == ReceiptCapture::Active
             || self.l3.is_none()
             || !self.should_lookup()
             || self.exact_state_payload().is_none()

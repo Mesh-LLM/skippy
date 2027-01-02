@@ -225,7 +225,10 @@ impl ActiveSpan {
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "internal span constructor threads parent frame, metadata, and payload"
+    )]
     fn start_under(
         parent: &Frame,
         tracer: Option<&Tracer>,

@@ -97,7 +97,7 @@ pub unsafe fn mtmd_helper_image_get_decoder_pos(
 
 /// # Safety
 /// `lctx` must be a live llama context borrowed from the loaded runtime.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, reason = "mirrors upstream mtmd C ABI")]
 pub unsafe fn mtmd_helper_eval_chunks(
     ctx: *mut MtmdContext,
     lctx: *mut Opaque,
@@ -124,7 +124,7 @@ pub unsafe fn mtmd_helper_eval_chunks(
 
 /// # Safety
 /// `lctx` must be a live llama context borrowed from the loaded runtime.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, reason = "mirrors upstream mtmd C ABI")]
 pub unsafe fn mtmd_helper_eval_chunk_single(
     ctx: *mut MtmdContext,
     lctx: *mut Opaque,
@@ -151,7 +151,7 @@ pub unsafe fn mtmd_helper_eval_chunk_single(
 
 /// # Safety
 /// `lctx` must be a live llama context borrowed from the loaded runtime.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, reason = "mirrors upstream mtmd C ABI")]
 pub unsafe fn mtmd_helper_eval_chunk_single_with_callback(
     ctx: *mut MtmdContext,
     lctx: *mut Opaque,

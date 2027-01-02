@@ -1,3 +1,8 @@
+#![allow(
+    clippy::disallowed_methods,
+    reason = "correctness CLI binary reads harness/runtime env"
+)]
+
 mod cli;
 mod glm_dsa_trace;
 mod native_mtp_openai;
@@ -21,6 +26,10 @@ use crate::{
     },
 };
 
+#[expect(
+    unsafe_code,
+    reason = "single-threaded startup env setup before Tokio runtime"
+)]
 fn prepare_model_download_directories() {
     let prepared = match skippy_model_hf::prepare_download_directories() {
         Ok(prepared) => prepared,

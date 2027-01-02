@@ -604,7 +604,10 @@ fn validate_record_geometry(record: Record<'_>) -> Result<()> {
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "internal archive geometry validation helper"
+)]
 fn record_coverage(
     kind: RecordKind,
     output_offset: usize,

@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 //! Shared native runtime manifest, resolution, and cache policy.
 
 mod cache;

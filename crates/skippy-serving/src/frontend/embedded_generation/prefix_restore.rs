@@ -14,7 +14,10 @@ pub(super) struct EmbeddedPrefixRestore<'lane> {
 }
 
 impl StageOpenAiBackend {
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "prefix restore needs the request, session, stream, tokens, sampling, lane scope, and cache stats"
+    )]
     pub(super) fn restore_embedded_prefix<'lane>(
         &self,
         request: &EmbeddedStageZeroGeneration<'_>,

@@ -968,6 +968,10 @@ struct RequestState {
     retain_runtime: bool,
 }
 
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "legacy bool flags; replace with enum or typestate"
+)]
 struct SchedulerWorker {
     local_execution: crate::local_execution::LocalExecutionClock,
     #[cfg(feature = "fault-injection")]
@@ -1026,20 +1030,36 @@ fn resolve_speculative_scheduler_policies(
     skippy_protocol::SharedDraftPolicy,
     skippy_protocol::AdaptiveBlockMode,
 ) {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "legacy env knob; migrate to RuntimeConfig/StageConfig"
+    )]
     let safe_mode = config.speculative_policy.safe_mode.map_or_else(
         || scheduler_safe_mode_from_value(env::var(SAFE_MODE_ENV).ok().as_deref()),
         skippy_protocol::SchedulerSafeMode::is_safe,
     );
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "legacy env knob; migrate to RuntimeConfig/StageConfig"
+    )]
     let shared_verify = config.speculative_policy.shared_verify.unwrap_or_else(|| {
         skippy_protocol::SharedVerifyPolicy::from_env_value(
             env::var("SKIPPY_SHARED_VERIFY").ok().as_deref(),
         )
     });
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "legacy env knob; migrate to RuntimeConfig/StageConfig"
+    )]
     let shared_draft = config.speculative_policy.shared_draft.unwrap_or_else(|| {
         skippy_protocol::SharedDraftPolicy::from_env_value(
             env::var("SKIPPY_SHARED_DRAFT").ok().as_deref(),
         )
     });
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "legacy env knob; migrate to RuntimeConfig/StageConfig"
+    )]
     let adaptive_block_mode = config
         .speculative_policy
         .adaptive_block_mode
@@ -1298,6 +1318,10 @@ impl IterationScheduler {
         let step_cost = Some(step_planner.publish_cost());
         let uses_step_planner = step_planner.plans_batches();
         let step_planner = Some(step_planner);
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "legacy env knob; migrate to RuntimeConfig/StageConfig"
+        )]
         let pipeline_decode_groups = resolve_pipeline_decode_groups(
             env::var(PIPELINE_DECODE_GROUPS_ENV).ok().as_deref(),
             planned_pipeline_decode_groups,
@@ -1700,7 +1724,10 @@ impl IterationScheduler {
     /// Submit one iteration. Every chunk of a prompt passes the same
     /// [`IterationWork::Prompt`], so the batch policy can order prompts.
     #[cfg(test)]
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "test helper forwards direct iteration submission arguments"
+    )]
     pub(super) fn execute_iteration_on(
         &self,
         channel: &DirectIterationChannel,
@@ -1727,7 +1754,10 @@ impl IterationScheduler {
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "direct iteration entry point threads channel, tokens, positions, sampling, and metadata"
+    )]
     pub(super) fn execute_iteration_with_meta(
         &self,
         channel: &DirectIterationChannel,
@@ -1756,7 +1786,10 @@ impl IterationScheduler {
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "direct iteration entry point threads channel, tokens, metadata, and pre-execute hook"
+    )]
     pub(super) fn execute_iteration_with_meta_and_before_execute(
         &self,
         channel: &DirectIterationChannel,
@@ -1790,7 +1823,10 @@ impl IterationScheduler {
     }
 
     #[cfg(test)]
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "test helper forwards direct iteration arguments with pre-execute hook"
+    )]
     pub(super) fn execute_iteration_on_with_before_execute(
         &self,
         channel: &DirectIterationChannel,
@@ -1822,7 +1858,10 @@ impl IterationScheduler {
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "frame iteration entry point threads session, tokens, activation frame, and reservation"
+    )]
     pub(crate) fn execute_frame_iteration(
         &self,
         session_id: &str,
@@ -1991,7 +2030,10 @@ impl IterationScheduler {
     }
 
     /// Submit one direct iteration with its admission, cancellation and runtime metadata.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "direct iteration dispatcher threads channel, tokens, sampling, frame, and admission state"
+    )]
     fn execute_direct_iteration(
         &self,
         channel: &DirectIterationChannel,

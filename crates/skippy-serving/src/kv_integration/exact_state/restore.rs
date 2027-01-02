@@ -78,7 +78,7 @@ impl KvStageIntegration {
     ) -> Result<Option<ImportedExactState>> {
         // Serialized exact-state imports load KV cells outside the receipt
         // recorder and cannot be opened for a receipt.
-        if self.receipts_active || runtime.receipts().is_some() {
+        if self.receipt_capture == ReceiptCapture::Active || runtime.receipts().is_some() {
             prepared.ready = None;
             return Ok(None);
         }

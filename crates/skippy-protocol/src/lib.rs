@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 /// Compatibility namespace for tokenizer contracts.
 ///
 /// New consumers should depend on `skippy-tokenizer` directly. Keeping this

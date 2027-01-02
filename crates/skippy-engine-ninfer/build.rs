@@ -1,6 +1,11 @@
 //! Embeds the staged NInfer PTX image in Linux `ninfer-cuda` builds after
 //! verifying it against the producer's digest and source-recipe receipt.
 
+#![allow(
+    clippy::disallowed_methods,
+    reason = "build script reads Cargo/build env"
+)]
+
 mod ninfer_ptx;
 
 use std::{env, fs, path::PathBuf};

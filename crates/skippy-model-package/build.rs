@@ -1,3 +1,8 @@
+#![allow(
+    clippy::disallowed_methods,
+    reason = "build script reads Cargo/build env"
+)]
+
 use sha2::{Digest, Sha256};
 use std::{fs, path::Path};
 

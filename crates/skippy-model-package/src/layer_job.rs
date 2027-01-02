@@ -2,10 +2,22 @@
 //! Artifact uploads may have removed local shards; this is not byte/tensor certification.
 // Their callers outside tests (the CLI and the front doors) are Unix-only;
 // they still build and test everywhere.
-#[cfg_attr(not(unix), allow(dead_code))]
+#[cfg_attr(
+    not(unix),
+    allow(
+        dead_code,
+        reason = "CLI and front-door callers are Unix-only; built everywhere for tests"
+    )
+)]
 mod card;
 mod license;
-#[cfg_attr(not(unix), allow(dead_code))]
+#[cfg_attr(
+    not(unix),
+    allow(
+        dead_code,
+        reason = "CLI and front-door callers are Unix-only; built everywhere for tests"
+    )
+)]
 mod workspace;
 pub use license::License;
 #[cfg(unix)]

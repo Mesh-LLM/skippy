@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 //! A model-bound tokenizer capability for in-process Skippy consumers.
 //!
 //! This crate intentionally contains only the stable contract. Runtime

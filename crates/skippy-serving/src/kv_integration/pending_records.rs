@@ -37,15 +37,6 @@ pub(crate) fn resolve_pending_record_wait(
         .unwrap_or(configured)
 }
 
-/// The stage's pending-record wait: the `SKIPPY_KV_PENDING_RECORD_WAIT`
-/// override, else the configured one.
-pub(crate) fn stage_pending_record_wait(configured: PendingRecordWait) -> PendingRecordWait {
-    resolve_pending_record_wait(
-        std::env::var(PENDING_RECORD_WAIT_ENV).ok().as_deref(),
-        configured,
-    )
-}
-
 /// A rewarm and a capture can share a page while publishing different prefixes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Registration(u64);

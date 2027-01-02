@@ -1,3 +1,12 @@
+#![allow(
+    unsafe_code,
+    reason = "tests manage child process groups and POSIX FIFOs"
+)]
+#![allow(
+    clippy::disallowed_methods,
+    reason = "integration tests inspect environment for child process setup"
+)]
+
 #[path = "../src/snapshot_promotion/fixtures.rs"]
 mod fixtures;
 #[path = "../src/snapshot_promotion/hub_fixture.rs"]
@@ -359,7 +368,10 @@ fn embedded_native_helper_survives_build_workspace_cleanup() {
 mod publisher_helper;
 
 // Only the Unix-only fixtures run bash scripts or prepend to `PATH`.
-#[cfg_attr(not(unix), allow(dead_code))]
+#[cfg_attr(
+    not(unix),
+    allow(dead_code, reason = "Unix-only fixture helpers are unused on non-Unix")
+)]
 #[path = "snapshot_promotion_cli/child_env.rs"]
 mod child_env;
 

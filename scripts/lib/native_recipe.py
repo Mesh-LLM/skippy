@@ -6,8 +6,8 @@ from .ci_artifacts import write_json
 from .upgrade_source import PIN
 
 
-def write_native_recipe(checkout):
-    """Retain source identity for packaged embedding APIs without an architecture allowlist."""
+def compute_native_recipe(checkout):
+    """Compute the portable native source recipe dict for a checkout."""
     directory = checkout / "llama_cpp/patches"
     patches = [(path.name, path) for path in sorted(directory.glob("*.patch"))]
     for subdir in ("model_support", "generated"):
@@ -23,7 +23,12 @@ def write_native_recipe(checkout):
         for value in (name.encode("utf-8"), path.read_bytes()):
             digest.update(len(value).to_bytes(8, "little"))
             digest.update(value)
-    write_json(checkout / "crates/skippy-api/src/native-recipe.json", {
+    return {
         "llama_upstream_sha": (checkout / PIN).read_text().strip(),
         "patch_queue_sha256": digest.hexdigest(),
-    })
+    }
+
+
+def write_native_recipe(checkout):
+    """Retain source identity for packaged embedding APIs without an architecture allowlist."""
+    write_json(checkout / "crates/skippy-api/src/native-recipe.json", compute_native_recipe(checkout))

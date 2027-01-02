@@ -1641,9 +1641,17 @@ impl AneDraft {
         pool_config: AnePoolConfig,
         #[cfg(feature = "ane-scheduler")] scheduler: Arc<AneScheduler>,
     ) -> Result<Option<Self>> {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "legacy env knob; migrate to RuntimeConfig/StageConfig"
+        )]
         let Some(model) = std::env::var_os("SKIPPY_DFLASH_ANE_MODEL") else {
             return Ok(None);
         };
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "legacy env knob; migrate to RuntimeConfig/StageConfig"
+        )]
         let embeddings = std::env::var_os("SKIPPY_DFLASH_ANE_EMBEDDINGS");
         Self::open_with_options(
             Path::new(&model),

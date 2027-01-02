@@ -171,6 +171,10 @@ impl AneGrant {
     }
 
     /// Reborrows an underlying [`OffloadGrant<AppleNeuralEngine>`] as an [`AneGrant`].
+    #[expect(
+        unsafe_code,
+        reason = "repr(transparent) ref cast over OffloadGrant<AppleNeuralEngine>"
+    )]
     pub fn from_offload_ref(grant: &OffloadGrant<AppleNeuralEngine>) -> &Self {
         // SAFETY: `AneGrant` is `#[repr(transparent)]` over `OffloadGrant<AppleNeuralEngine>`,
         // so both types share identical layout, alignment, and lifetime invariants.

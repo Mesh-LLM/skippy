@@ -120,6 +120,7 @@ pub enum StageTransport {
 }
 
 #[derive(Parser)]
+#[allow(clippy::struct_excessive_bools, reason = "clap CLI flags")]
 pub struct ServeCommandArgs {
     /// Emit a native allocation and layer-placement receipt before readiness for one eagerly loaded llama model with JSONL output.
     #[arg(long)]
@@ -150,6 +151,7 @@ pub struct ServeCommandArgs {
 }
 
 #[derive(clap::Args)]
+#[allow(clippy::struct_excessive_bools, reason = "clap CLI flags")]
 pub struct ServeBinaryArgs {
     #[arg(skip)]
     pub settings: crate::serve_settings::ServeSettings,

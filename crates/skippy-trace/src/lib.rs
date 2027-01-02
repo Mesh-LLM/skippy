@@ -1,3 +1,7 @@
+#![allow(
+    clippy::disallowed_methods,
+    reason = "telemetry crate reads sink and trace-level env"
+)]
 //! Backend-agnostic distributed tracing primitives, W3C Trace Context
 //! propagation, strongly-typed OpenTelemetry GenAI spans, and pluggable sinks.
 

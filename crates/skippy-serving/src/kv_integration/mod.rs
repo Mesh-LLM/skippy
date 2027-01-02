@@ -178,6 +178,13 @@ pub(crate) struct ExactStateByteLimits {
     pub(crate) hard_is_explicit: bool,
 }
 
+/// Serialized exact-state imports bypass the receipt recorder.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ReceiptCapture {
+    Disabled,
+    Active,
+}
+
 #[derive(Clone)]
 pub struct KvStageIntegration {
     pub(crate) mode: StageKvMode,
@@ -192,9 +199,7 @@ pub struct KvStageIntegration {
     /// separate from `payload` because resident KV is native and borrow-only.
     pub(crate) durable_payload: Option<StagePrefixCachePayload>,
     pub(crate) correctness_mode: bool,
-    /// When true, inference receipts are active on this stage so serialized
-    /// exact-state lookups (which cannot be opened for a receipt) are skipped.
-    pub(crate) receipts_active: bool,
+    receipt_capture: ReceiptCapture,
     pub(crate) trust_local_writes: bool,
     pub(crate) checkpoint_policy: SparseCheckpointPolicy,
     /// The grid the shared-prefix checkpoint moves down to; one token leaves it
@@ -353,7 +358,10 @@ pub(crate) struct PendingExactStateRecord {
     /// Owns the admission slot for this payload; released when the record is
     /// dropped after the worker stores (or fails) it. Never read directly:
     /// the Drop impl of the credit performs the release.
-    #[allow(dead_code)]
+    #[allow(
+        dead_code,
+        reason = "held for its Drop impl to release the admission slot when the record completes"
+    )]
     pub(crate) admission_credit: crate::kv_integration::exact_state::ExactStateAdmissionCredit,
 }
 
@@ -639,7 +647,10 @@ fn run_exact_state_record_job(
         .settle_record(registration, tokens, published);
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "enqueue helper threads channel, inflight set, counters, byte cap, health flag, and record"
+)]
 fn enqueue_exact_state_record(
     sender: &SyncSender<QueuedExactStateRecord>,
     inflight_records: &Mutex<BTreeSet<String>>,

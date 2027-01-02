@@ -14,14 +14,20 @@ pub(crate) const GLM_DSA_DENSE_MASK_MAX_BYTES: u64 = 256 * 1024 * 1024;
 
 #[derive(Debug, Deserialize)]
 pub(crate) struct PackageGeneration<S = serde_json::Value> {
-    #[allow(dead_code)]
+    #[allow(
+        dead_code,
+        reason = "deserialized manifest field retained for schema validation"
+    )]
     #[serde(default)]
     pub(crate) request_defaults: Option<skippy_package_format::GenerationRequestDefaults>,
     #[serde(default)]
     pub(crate) policy: Option<PackageGenerationPolicy>,
     #[serde(default)]
     pub(crate) thresholds: Option<PackageGenerationThresholds>,
-    #[allow(dead_code)]
+    #[allow(
+        dead_code,
+        reason = "deserialized manifest field retained for schema validation"
+    )]
     pub(crate) speculative_decoding: Option<S>,
 }
 

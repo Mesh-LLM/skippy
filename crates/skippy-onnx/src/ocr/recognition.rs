@@ -89,7 +89,10 @@ struct RecognitionWorker {
 }
 
 impl Recognizers {
-    #[allow(dead_code)]
+    #[allow(
+        dead_code,
+        reason = "convenience entrypoint retained for callers using default scheduler"
+    )]
     pub fn load(
         model_dir: &Path,
         metadata: &serde_json::Value,

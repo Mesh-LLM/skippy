@@ -1,4 +1,6 @@
 //! Shared model preparation for standalone and embedded Skippy serving.
+#![allow(unsafe_code, reason = "native C ABI FFI boundary")]
+
 pub mod ane;
 pub mod family_policy;
 pub mod hardware;

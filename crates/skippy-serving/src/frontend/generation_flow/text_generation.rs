@@ -48,7 +48,10 @@ impl StageOpenAiBackend {
         })
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "text generation threads prepared prompt, budget stats, sampling, hooks, cancellation, and callback"
+    )]
     pub(in crate::frontend) fn generate_text(
         &self,
         prompt: PreparedGenerationPrompt,

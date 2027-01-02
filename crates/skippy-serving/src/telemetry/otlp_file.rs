@@ -36,6 +36,10 @@ static SINK: OnceLock<Option<OtlpFileSink>> = OnceLock::new();
 /// The process-wide sink named by `SKIPPY_TELEMETRY_OTLP_FILE`, opened once.
 pub(super) fn configured() -> Option<&'static OtlpFileSink> {
     SINK.get_or_init(|| {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "legacy env knob; migrate to RuntimeConfig/StageConfig"
+        )]
         let path = path_from_value(std::env::var_os(PATH_ENV))?;
         OtlpFileSink::open(&path)
             .inspect_err(|error| {

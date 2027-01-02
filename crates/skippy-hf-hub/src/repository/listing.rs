@@ -273,7 +273,13 @@ impl<T: RepoType> HFRepository<T> {
     ///
     /// Only wasm dispatches here, but it stays compiled everywhere so the native test suite
     /// can cover it — CI never executes wasm tests.
-    #[cfg_attr(not(target_family = "wasm"), allow(dead_code))]
+    #[cfg_attr(
+        not(target_family = "wasm"),
+        allow(
+            dead_code,
+            reason = "compiled on native targets for test coverage; runtime dispatch is wasm-only"
+        )
+    )]
     async fn file_metadata_via_paths_info(
         &self,
         filename: String,

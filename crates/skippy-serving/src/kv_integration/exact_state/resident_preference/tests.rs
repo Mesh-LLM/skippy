@@ -819,7 +819,7 @@ fn receipts_skip_exact_state_staging_and_restore() {
     record_ram(&kv, &identity, 4);
 
     // Preparing while receipts are active does not read or stage L3 payloads.
-    kv.receipts_active = true;
+    kv.receipt_capture = ReceiptCapture::Active;
     let l3 = kv.l3.as_ref().unwrap();
     let before = l3.activity().bytes_read;
     let mut prepared = kv.prepare_local_restore(std::slice::from_ref(&identity));
@@ -836,7 +836,7 @@ fn receipts_skip_exact_state_staging_and_restore() {
 
     // Even if a restore was staged before receipts were checked, an active
     // stage receipt recorder refuses the import and drops the staged claim.
-    kv.receipts_active = false;
+    kv.receipt_capture = ReceiptCapture::Disabled;
     let mut staged = kv.prepare_local_restore(std::slice::from_ref(&identity));
     assert_eq!(staged.staged_tokens(), Some(8));
     assert_eq!(kv.inflight_fills.lock().unwrap().len(), 1);

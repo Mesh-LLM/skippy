@@ -142,7 +142,7 @@ impl<'a> ForwardedStageMessageView<'a> {
 
     /// Convert into an `Arc`-backed shared payload without re-copying the
     /// encoded activation buffer when handing off to `AsyncForwarder`.
-    #[allow(dead_code)]
+    #[allow(dead_code, reason = "retained for zero-copy handoff to AsyncForwarder")]
     pub(crate) fn into_shared(self) -> SharedStageMessage {
         SharedStageMessage {
             kind: self.kind,
