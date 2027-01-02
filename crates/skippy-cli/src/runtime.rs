@@ -1,9 +1,8 @@
 use crate::cli::NativeRuntimeArgs;
-#[cfg(feature = "dynamic-native-runtime")]
-use anyhow::Context;
 use anyhow::Result;
 use skippy_api::native_runtime::NativeRuntimeOptions;
 use skippy_commands::runtime::RuntimeRunOptions;
+use skippy_runtime_install::{HostRuntimeProfile, InstalledNativeRuntime, NativeRuntimeLoadPlan};
 #[cfg(feature = "dynamic-native-runtime")]
 use std::sync::Arc;
 
@@ -20,8 +19,16 @@ pub fn resolve_options(args: NativeRuntimeArgs) -> Result<NativeRuntimeOptions> 
         .release
         .as_deref()
         .unwrap_or(skippy_runtime_install::runtime_release_version());
-    options.bundle_dirs =
-        skippy_runtime_install::discover_native_runtime_bundle_dirs(&options.bundle_dirs, release)?;
+    let bundles =
+        skippy_runtime_install::discover_native_runtime_bundles(&options.bundle_dirs, release)?;
+    for bundle in &bundles.skipped {
+        skippy_commands::console::status(&format!(
+            "⚠️  {} is damaged and was left out: {}",
+            bundle.path.display(),
+            bundle.reason
+        ))?;
+    }
+    options.bundle_dirs = bundles.dirs;
     Ok(options)
 }
 
@@ -37,10 +44,29 @@ pub fn command_options(options: &NativeRuntimeOptions) -> RuntimeRunOptions {
     }
 }
 
+/// The runtime these options select. Names the damaged cache entries first,
+/// whether or not another runtime takes their place.
+pub fn local_runtime(
+    options: &NativeRuntimeOptions,
+    profile: &HostRuntimeProfile,
+) -> Result<InstalledNativeRuntime> {
+    let local = skippy_api::native_runtime::local_native_runtime_on(options, profile)?;
+    skippy_commands::runtime::report_damaged(&command_options(options), &local.skipped)?;
+    local.selected
+}
+
+fn local_plan(
+    options: &NativeRuntimeOptions,
+    profile: &HostRuntimeProfile,
+) -> Result<NativeRuntimeLoadPlan> {
+    local_runtime(options, profile)?.load_plan()
+}
+
 pub fn doctor(options: &NativeRuntimeOptions, device_inventory: bool) -> Result<()> {
     let hardware = skippy_api::hardware::physical_hardware();
     let profile = skippy_runtime_install::host_runtime_profile();
-    let runtime = skippy_api::native_runtime::local_native_runtime_plan_on(options, &profile);
+    // An unreadable cache is part of the report below.
+    let runtime = local_plan(options, &profile);
     let runtime_summary = runtime.as_ref().ok().map(|plan| {
         serde_json::json!({
             "id": plan.native_runtime_id,
@@ -115,7 +141,7 @@ pub fn doctor(options: &NativeRuntimeOptions, device_inventory: bool) -> Result<
 #[cfg(feature = "dynamic-native-runtime")]
 pub async fn prepare_native_runtime(options: &NativeRuntimeOptions, automatic: bool) -> Result<()> {
     let profile = skippy_runtime_install::host_runtime_profile();
-    let local = skippy_api::native_runtime::local_native_runtime_plan_on(options, &profile);
+    let local = local_plan(options, &profile);
     if local.is_err() && automatic {
         use skippy_runtime_install::{
             NativeRuntimeInstallOptions, RuntimeSelection, install_native_runtime,
@@ -139,11 +165,12 @@ pub async fn prepare_native_runtime(options: &NativeRuntimeOptions, automatic: b
             }
         }));
         skippy_commands::console::status("🔎 Selecting a compatible native runtime")?;
-        install_native_runtime(install).await.with_context(|| {
-            format!(
-                "could not install a released runtime for this Skippy build (ABI {}); private releases require `gh release download --repo Mesh-LLM/skippy` with an authorized GitHub login, then extract a runtime and pass --runtime-bundle; run `just build` for a matching local runtime",
+        install_native_runtime(install).await.map_err(|error| {
+            let what = format!(
+                "could not install a released runtime for this Skippy build (ABI {}); pass --runtime-bundle to use a local one, or run `just build` to make it",
                 skippy_runtime_install::current_skippy_abi_version()
-            )
+            );
+            skippy_commands::runtime::explain_install_error(error, &what)
         })?;
     }
     skippy_api::native_runtime::load_local_native_runtime_on(options, &profile)?;

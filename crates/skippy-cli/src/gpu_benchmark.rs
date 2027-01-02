@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use anyhow::{Result, bail};
-use skippy_api::native_runtime::{NativeRuntimeOptions, local_native_runtime_install};
+use skippy_api::native_runtime::NativeRuntimeOptions;
 use skippy_gpu_bench::{
     BenchmarkBackend, Cancellation, MeasurementRequest, NativeMeasurementRunner,
 };
@@ -11,7 +11,8 @@ pub async fn run(options: &NativeRuntimeOptions, timeout_secs: u64) -> Result<()
     if !(1..=86_400).contains(&timeout_secs) {
         bail!("GPU benchmark timeout must be between 1 and 86400 seconds");
     }
-    let runtime = local_native_runtime_install(options)?;
+    let runtime =
+        crate::runtime::local_runtime(options, &skippy_runtime_install::host_runtime_profile())?;
     let backend = match &runtime.manifest.runtime.backend.kind {
         NativeRuntimeFlavor::Metal => BenchmarkBackend::Metal,
         NativeRuntimeFlavor::Cuda => BenchmarkBackend::Cuda,

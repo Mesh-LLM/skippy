@@ -252,6 +252,17 @@ impl NativeRuntimeCache {
     /// never abort runtime resolution while a valid runtime is present or
     /// installable.
     pub fn installed_lenient(&self) -> Result<LenientInstalledScan> {
+        self.scan(None)
+    }
+
+    /// The entries of one release that cannot be used, with the reason. This
+    /// hashes the files of the others: a caller that already has a scan uses
+    /// its `skipped` instead.
+    pub fn damaged(&self, release_version: &str) -> Result<Vec<SkippedNativeRuntime>> {
+        Ok(self.scan(Some(release_version))?.skipped)
+    }
+
+    fn scan(&self, release_version: Option<&str>) -> Result<LenientInstalledScan> {
         let mut scan = LenientInstalledScan::default();
         if !self.root.exists() {
             return Ok(scan);
@@ -262,6 +273,9 @@ impl NativeRuntimeCache {
             let Ok(version_entry) = version_entry else {
                 continue;
             };
+            if release_version.is_some_and(|wanted| version_entry.file_name() != wanted) {
+                continue;
+            }
             let version_path = version_entry.path();
             let version_is_dir = match version_entry.file_type() {
                 Ok(file_type) => file_type.is_dir(),
@@ -351,7 +365,8 @@ impl NativeRuntimeCache {
         Ok(scan)
     }
 
-    /// Returns strictly validated runtimes for one Skippy version.
+    /// Returns the valid runtimes for one Skippy version. A damaged one is left
+    /// out: it must not stop the others from being used or installed.
     ///
     /// TODO(Mesh-LLM/mesh-llm#1162): Remove this resolver-specific
     /// compatibility boundary once the oldest supported upgrade path no longer
@@ -361,7 +376,7 @@ impl NativeRuntimeCache {
         &self,
         release_version: &str,
     ) -> Result<Vec<InstalledNativeRuntime>> {
-        installed_in_version_dir(&self.root.join(release_version))
+        Ok(self.scan(Some(release_version))?.runtimes)
     }
 
     pub fn find_installed(
@@ -780,6 +795,33 @@ mod tests {
             },
         };
         manifest.write_to_dir(dir).unwrap();
+    }
+
+    #[test]
+    fn a_damaged_runtime_is_named_and_does_not_hide_the_others() {
+        let temp = tempfile::tempdir().unwrap();
+        let cache = NativeRuntimeCache::new(temp.path().join("cache"));
+        for id in ["runtime-a", "runtime-b"] {
+            write_runtime(&cache.runtime_dir("0.68.0", id), "0.68.0", id);
+        }
+        // What an antivirus leaves when it puts a library in quarantine.
+        let damaged = cache.runtime_dir("0.68.0", "runtime-a");
+        fs::remove_dir_all(damaged.join("lib")).unwrap();
+
+        let readable = cache.installed_for_version("0.68.0").unwrap();
+        assert_eq!(readable.len(), 1);
+        assert_eq!(readable[0].native_runtime_id, "runtime-b");
+
+        let lists = [
+            cache.damaged("0.68.0").unwrap(),
+            cache.installed_lenient().unwrap().skipped,
+        ];
+        for reported in lists {
+            assert_eq!(reported.len(), 1);
+            assert_eq!(reported[0].path, damaged);
+            assert!(!reported[0].reason.is_empty());
+        }
+        assert!(cache.damaged("0.67.0").unwrap().is_empty());
     }
 
     #[test]

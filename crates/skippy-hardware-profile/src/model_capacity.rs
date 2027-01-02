@@ -19,7 +19,7 @@ pub fn local_model_fit_budget_bytes() -> u64 {
         nvidia_capacity()
             .or_else(|| rocm_capacity(ram))
             .or_else(intel_capacity)
-            .or_else(platform_adapter_capacity)
+            .or_else(|| platform_adapter_capacity(ram))
             .filter(|bytes| *bytes > 0)
             .unwrap_or_else(|| ram.saturating_mul(9) / 10)
     }
@@ -173,16 +173,31 @@ fn intel_memory_bytes(value: &serde_json::Value) -> u64 {
 }
 
 #[cfg(target_os = "windows")]
-fn platform_adapter_capacity() -> Option<u64> {
-    let bytes = windows::read_windows_video_controllers()
-        .iter()
-        .map(|(_, bytes)| bytes)
-        .sum();
-    (bytes > 0).then_some(bytes)
+fn platform_adapter_capacity(ram: u64) -> Option<u64> {
+    adapter_capacity(&windows::read_windows_video_controllers(), ram)
 }
 #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-fn platform_adapter_capacity() -> Option<u64> {
+fn platform_adapter_capacity(_ram: u64) -> Option<u64> {
     None
+}
+
+/// Memory that the display adapters of a Windows host can use, or `None`
+/// without a GPU. An integrated GPU reports a small dedicated part and works
+/// in RAM, of which Windows lends it up to half. The 2 GiB limit and the 90 %
+/// are those of `rocm_unified_capacity`; an old discrete card at or below it is
+/// taken for an integrated one.
+#[cfg(any(target_os = "windows", test))]
+fn adapter_capacity(adapters: &[(String, u64)], ram: u64) -> Option<u64> {
+    const INTEGRATED_DEDICATED_MAX: u64 = 2 * 1024 * 1024 * 1024;
+    let largest = adapters.iter().map(|(_, bytes)| *bytes).max()?;
+    let dedicated: u64 = adapters.iter().map(|(_, bytes)| bytes).sum();
+    match largest {
+        0 => None,
+        1..=INTEGRATED_DEDICATED_MAX => {
+            Some(dedicated.saturating_add(ram / 2).saturating_mul(9) / 10)
+        }
+        _ => Some(dedicated),
+    }
 }
 #[cfg(any(target_os = "windows", test))]
 mod windows;
@@ -246,6 +261,27 @@ mod tests {
             rocm_unified_capacity(&[8 << 30], &[16 << 30], 32 << 30),
             None
         );
+    }
+    #[test]
+    fn an_integrated_gpu_is_budgeted_with_the_ram_it_can_borrow() {
+        const RAM: u64 = 16 << 30;
+        let adapter = |name: &str, mib: u64| (name.to_string(), mib << 20);
+        let integrated = adapter("AMD Radeon 780M Graphics", 512);
+        let virtual_display = adapter("Virtual Display Adapter", 0);
+        assert_eq!(
+            adapter_capacity(&[virtual_display.clone(), integrated.clone()], RAM),
+            Some(((512 << 20) + RAM / 2) * 9 / 10)
+        );
+
+        let discrete = adapter("AMD Radeon RX 7800 XT", 16_368);
+        assert_eq!(
+            adapter_capacity(&[integrated, discrete], RAM),
+            Some((16_368 + 512) << 20)
+        );
+
+        // No GPU: the caller falls back to the RAM.
+        assert_eq!(adapter_capacity(&[virtual_display], RAM), None);
+        assert_eq!(adapter_capacity(&[], RAM), None);
     }
     #[test]
     fn intel_discovery_reads_nested_string_and_numeric_capacities() {

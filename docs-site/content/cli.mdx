@@ -234,6 +234,18 @@ hardware](/running-models/runtime-and-hardware/) for runtime selection.
 | `remove ID` | Remove a cached runtime by exact ID. Use `--release RELEASE` to override the selected release. |
 | `prune` | Remove older cached runtime releases while keeping the active and previous releases. Use `--active-only` to keep just the active release, or `--release RELEASE` to select the active release. |
 
+A damaged runtime, for example after an antivirus removed one of its files, is
+left out and named on stderr, or in a `status` event with `--output jsonl`.
+Commands that load a runtime then use another compatible one. `runtime install`
+replaces a damaged runtime only with one of the same rank, so it fails rather
+than fall back from CUDA to CPU.
+
+To install a damaged runtime from the cache again, first delete it as the warning
+says, with the `runtime remove` command that it shows or by hand. Repair or replace
+a damaged bundle next to the `skippy` program at the path in the warning. A damaged
+directory given with `--runtime-bundle` or `SKIPPY_NATIVE_RUNTIME_BUNDLE_DIR` is an
+error.
+
 ## `serve-managed` and `manage`
 
 On Unix, `serve-managed` exposes an inference listener and a private local

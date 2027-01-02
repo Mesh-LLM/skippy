@@ -2,7 +2,7 @@ use crate::{
     HostCudaProfile, HostRuntimeProfile, NativeRuntimeArtifact, NativeRuntimeBackendKind,
     NativeRuntimeCache, NativeRuntimeReleaseManifest,
 };
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 use std::{cmp::Ordering, path::PathBuf};
 
@@ -330,9 +330,9 @@ impl NativeRuntimeResolver {
             .filter(|candidate| candidate.compatible && candidate.rank == best.rank)
             .collect::<Vec<_>>();
         tied.sort_by(|left, right| compare_candidates(right, left, &self.profile));
-        let mut sourced = tied
+        let mut sourced = self
+            .sources_of(tied)
             .into_iter()
-            .map(|candidate| Ok((candidate, self.source_for_artifact(&candidate.artifact)?)))
             .collect::<Result<Vec<_>>>()?;
         let full_coverage_source_obtainable = sourced.iter().any(|(candidate, source)| {
             cuda_gpu_coverage(candidate, &self.profile) == Some(true)
@@ -365,6 +365,30 @@ impl NativeRuntimeResolver {
             })
             .unwrap_or(0);
         Ok(Some(sourced.swap_remove(index)))
+    }
+
+    /// Where each candidate comes from. One whose installed copy is damaged is
+    /// left out when another can be used; otherwise its error is kept.
+    fn sources_of<'a>(
+        &self,
+        candidates: Vec<&'a CandidateEvaluation>,
+    ) -> Vec<Result<(&'a CandidateEvaluation, NativeRuntimeSource)>> {
+        let mut sources = candidates
+            .into_iter()
+            .map(|candidate| Ok((candidate, self.source_for_artifact(&candidate.artifact)?)))
+            .collect::<Vec<_>>();
+        let usable = |(candidate, source): &(&CandidateEvaluation, NativeRuntimeSource)| {
+            source_is_obtainable(
+                &candidate.artifact,
+                source,
+                self.allow_download,
+                self.verification_policy,
+            )
+        };
+        if sources.iter().flatten().any(usable) {
+            sources.retain(Result::is_ok);
+        }
+        sources
     }
 
     pub fn evaluate(&self, selection: &RuntimeSelection) -> Result<Vec<CandidateEvaluation>> {
@@ -424,10 +448,20 @@ impl NativeRuntimeResolver {
                 return Ok(NativeRuntimeSource::Bundle { path: dir.clone() });
             }
         }
-        let installed = self.cache.find_installed(
-            artifact.release_version_or(&self.release_version),
-            artifact.native_runtime_id(),
-        )?;
+        let id = artifact.native_runtime_id();
+        let release = artifact.release_version_or(&self.release_version);
+        let damaged = || {
+            format!("installed native runtime {id} is damaged: remove it, then install it again")
+        };
+        let installed = self
+            .cache
+            .find_installed(release, id)
+            .with_context(damaged)?;
+        // An entry that lost its manifest still blocks a new install.
+        let entry = self.cache.runtime_dir(release, id);
+        if entry.exists() && !entry.join(crate::NATIVE_RUNTIME_MANIFEST_FILE).exists() {
+            return Err(anyhow!("manifest.json is missing")).with_context(damaged);
+        }
         if let Some(installed) = installed
             && installed.manifest.runtime.same_runtime_contract(artifact)
         {
@@ -2481,6 +2515,100 @@ mod tests {
             resolution.source,
             NativeRuntimeSource::Installed { .. }
         ));
+    }
+
+    #[test]
+    fn a_damaged_runtime_gives_way_to_an_equally_ranked_one() {
+        let temp = tempfile::tempdir().unwrap();
+        let cache = NativeRuntimeCache::new(temp.path().join("cache"));
+        let mut manifest = cuda12_and_13_catalog(0);
+        for artifact in &manifest.artifacts {
+            let mut built = artifact.clone();
+            built.url = None;
+            let path = temp.path().join("built").join(&built.id);
+            write_bundle_runtime(&path, built);
+            cache.install_from_dir(&path).unwrap();
+        }
+        let resolver = |manifest: &NativeRuntimeReleaseManifest| {
+            NativeRuntimeResolver::new(
+                manifest.release_version.clone(),
+                cuda12_and_13_host(),
+                manifest.clone(),
+                cache.clone(),
+            )
+        };
+        let preferred = resolver(&manifest)
+            .resolve(&RuntimeSelection::Recommended)
+            .unwrap()
+            .selected
+            .id;
+        let damaged = cache.runtime_dir(&manifest.release_version, &preferred);
+        std::fs::write(damaged.join("manifest.json"), "{").unwrap();
+
+        let resolution = resolver(&manifest)
+            .resolve(&RuntimeSelection::Recommended)
+            .unwrap();
+        assert_ne!(resolution.selected.id, preferred);
+        assert!(matches!(
+            resolution.source,
+            NativeRuntimeSource::Installed { .. }
+        ));
+
+        // With nothing else to use, the damage is the answer.
+        manifest
+            .artifacts
+            .retain(|artifact| artifact.id == preferred);
+        cache
+            .remove(&manifest.release_version, &resolution.selected.id)
+            .unwrap();
+        let error = resolver(&manifest)
+            .resolve(&RuntimeSelection::Recommended)
+            .unwrap_err();
+        assert!(format!("{error:#}").contains("is damaged"), "{error:#}");
+    }
+
+    #[test]
+    fn an_entry_without_a_manifest_gives_way_to_an_equally_ranked_download() {
+        let temp = tempfile::tempdir().unwrap();
+        let cache = NativeRuntimeCache::new(temp.path());
+        let mut manifest = cuda12_and_13_catalog(0);
+        for artifact in &mut manifest.artifacts {
+            artifact.url = Some(format!("https://example.com/{}.tar.gz", artifact.id));
+        }
+        let resolve = |manifest: &NativeRuntimeReleaseManifest, allow_download| {
+            NativeRuntimeResolver::new(
+                manifest.release_version.clone(),
+                cuda12_and_13_host(),
+                manifest.clone(),
+                cache.clone(),
+            )
+            .with_downloads_allowed(allow_download)
+            .resolve(&RuntimeSelection::Recommended)
+        };
+        let preferred = resolve(&manifest, true).unwrap().selected.id;
+        let damaged = cache.runtime_dir(&manifest.release_version, &preferred);
+        std::fs::create_dir_all(damaged.join("lib")).unwrap();
+
+        let resolution = resolve(&manifest, true).unwrap();
+        assert_ne!(resolution.selected.id, preferred);
+        assert!(matches!(
+            resolution.source,
+            NativeRuntimeSource::Download { .. }
+        ));
+
+        // A download that is not allowed cannot replace it.
+        let error = resolve(&manifest, false).unwrap_err();
+        assert!(format!("{error:#}").contains("is damaged"), "{error:#}");
+
+        // Downloading it again would end in a cache collision.
+        manifest
+            .artifacts
+            .retain(|artifact| artifact.id == preferred);
+        let error = resolve(&manifest, true).unwrap_err();
+        assert!(
+            format!("{error:#}").contains("manifest.json is missing"),
+            "{error:#}"
+        );
     }
 
     #[test]

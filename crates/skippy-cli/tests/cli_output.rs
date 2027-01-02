@@ -624,3 +624,168 @@ fn runtime_install_accepts_recommended_or_explicit_selection() {
     let help = String::from_utf8_lossy(&output.stdout);
     assert!(help.contains("[RUNTIME]"), "{help}");
 }
+
+#[test]
+fn a_runtime_install_without_network_reports_the_download() {
+    let temp = tempfile::tempdir().unwrap();
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_skippy"))
+        .env_remove("SKIPPY_NATIVE_RUNTIME_BUNDLE_DIR")
+        .env(
+            "SKIPPY_NATIVE_RUNTIME_MANIFEST_URL",
+            "http://127.0.0.1:1/manifest.json",
+        )
+        .args(["--output", "human", "--runtime-release", "999.999.999-test"])
+        .arg("--runtime-cache")
+        .arg(temp.path())
+        .args(["runtime", "install"])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        error.contains("could not install a native runtime"),
+        "{error}"
+    );
+    assert!(error.contains("127.0.0.1:1/manifest.json"), "{error}");
+    // Releases are public, so a GitHub login is not the way out.
+    assert!(!error.contains("gh release download"), "{error}");
+}
+
+#[test]
+fn a_damaged_cache_entry_is_named_on_stderr() {
+    let dir = tempfile::tempdir().unwrap();
+    let cache = dir.path().join("my cache");
+    let release = "999.999.999-test";
+    for id in ["damaged-runtime", "damaged one", "damaged$(id)", "-damaged"] {
+        let entry = cache.join(release).join(id);
+        std::fs::create_dir_all(&entry).unwrap();
+        std::fs::write(entry.join("manifest.json"), "{").unwrap();
+    }
+    for (command, succeeds) in [
+        (&["runtime", "list"][..], true),
+        // The catalog is out of reach here, and the damage is named even so.
+        (&["runtime", "list", "--available"], false),
+        (&["doctor"], true),
+        (&["runtime", "install"], false),
+    ] {
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_skippy"))
+            .env_remove("SKIPPY_NATIVE_RUNTIME_BUNDLE_DIR")
+            .env(
+                "SKIPPY_NATIVE_RUNTIME_MANIFEST_URL",
+                "http://127.0.0.1:1/manifest.json",
+            )
+            .args(["--runtime-release", release, "--runtime-cache"])
+            .arg(&cache)
+            .args(command)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.success(), succeeds, "{output:?}");
+        let warnings = String::from_utf8_lossy(&output.stderr);
+        for id in ["damaged-runtime", "\"damaged one\""] {
+            let delete = format!(
+                "skippy --runtime-cache \"{}\" runtime remove {id} --release {release}\n",
+                cache.display()
+            );
+            assert!(warnings.contains(&delete), "{warnings}");
+        }
+        // No command is given for a name that a shell would not leave as it is.
+        for id in ["damaged$(id)", "-damaged"] {
+            let entry = cache.join(release).join(id);
+            let named = format!("{} is damaged", entry.display());
+            assert_eq!(warnings.matches(&named).count(), 1, "{warnings}");
+            assert!(
+                !warnings.contains(&format!("runtime remove {id}")),
+                "{warnings}"
+            );
+        }
+        assert_eq!(warnings.matches("remove that directory").count(), 2);
+        // Programs that read stdout get the same JSON as before.
+        if succeeds {
+            let report = String::from_utf8(output.stdout).unwrap();
+            serde_json::from_str::<serde_json::Value>(&report).unwrap();
+            assert!(!report.contains("damaged-runtime"), "{report}");
+        }
+    }
+}
+
+/// Another runtime takes the place of the damaged one, so nothing fails: only
+/// this message says that the choice was not the usual one.
+#[test]
+fn a_damaged_cache_entry_is_named_when_another_runtime_is_used() {
+    let dir = tempfile::tempdir().unwrap();
+    let release = "999.999.999-test";
+    write_cpu_runtime(&dir.path().join(release).join("standalone-test-runtime"));
+    for release in [release, "999.999.998-test"] {
+        let damaged = dir.path().join(release).join("damaged-runtime");
+        write_cpu_runtime(&damaged);
+        std::fs::remove_dir_all(damaged.join("lib")).unwrap();
+    }
+    let commands: &[&[&str]] = &[
+        &["doctor"],
+        &["gpu-benchmark"],
+        #[cfg(feature = "dynamic-native-runtime")]
+        &["serve", "--config", "/nonexistent/skippy-stage.json"],
+    ];
+    for command in commands {
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_skippy"))
+            .env_remove("SKIPPY_NATIVE_RUNTIME_BUNDLE_DIR")
+            .args(["--output", "human", "--runtime-release", release])
+            .arg("--runtime-cache")
+            .arg(dir.path())
+            .args(*command)
+            .output()
+            .unwrap();
+        let warnings = String::from_utf8_lossy(&output.stderr);
+        // Once, and without the entries of a release that is not in use.
+        assert_eq!(warnings.matches("is damaged").count(), 1, "{warnings}");
+        assert!(
+            warnings.contains("runtime remove damaged-runtime --release 999.999.999-test"),
+            "{warnings}"
+        );
+        // The healthy one was selected.
+        let selected = [&output.stdout[..], &output.stderr].concat();
+        let selected = String::from_utf8_lossy(&selected);
+        assert!(
+            selected.contains("standalone-test-runtime") || selected.contains("GPU benchmark"),
+            "{selected}"
+        );
+    }
+}
+
+#[test]
+fn a_damaged_bundle_next_to_the_program_is_named_and_left_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let skippy = dir
+        .path()
+        .join(format!("skippy{}", std::env::consts::EXE_SUFFIX));
+    std::fs::copy(env!("CARGO_BIN_EXE_skippy"), &skippy).unwrap();
+    let bundle = dir.path().join("native-runtimes/damaged-bundle");
+    std::fs::create_dir_all(&bundle).unwrap();
+    std::fs::write(bundle.join("manifest.json"), "{").unwrap();
+    let mut command = std::process::Command::new(&skippy);
+    command
+        .env_remove("SKIPPY_NATIVE_RUNTIME_BUNDLE_DIR")
+        .arg("--runtime-cache")
+        .arg(dir.path().join("empty"))
+        .args(["runtime", "list"]);
+    // A process that another test forks during the copy holds the program open
+    // for writing until it execs, and Linux refuses to start it meanwhile.
+    let mut attempts = 0;
+    let output = loop {
+        match command.output() {
+            Err(error)
+                if error.kind() == std::io::ErrorKind::ExecutableFileBusy && attempts < 100 =>
+            {
+                attempts += 1;
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            output => break output.unwrap(),
+        }
+    };
+    assert!(output.status.success(), "{output:?}");
+    let listed: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(listed, serde_json::json!([]));
+    let warnings = String::from_utf8_lossy(&output.stderr);
+    assert!(warnings.contains("damaged-bundle"), "{warnings}");
+    assert!(warnings.contains("left out"), "{warnings}");
+}
