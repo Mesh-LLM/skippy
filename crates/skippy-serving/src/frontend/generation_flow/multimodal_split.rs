@@ -1,11 +1,13 @@
 //! Multimodal stage-zero prefill, downstream decode, and lane settlement.
 
+use super::multimodal_local::{MediaRoom, tokenize_media_with_room};
 use super::*;
 use crate::binary_transport::PredictionReturnReceiver;
 use crate::frontend::embedded_generation::{
     ScopedPredictionReturn, register_scoped_prediction_return,
 };
 use crate::frontend::generation::PersistentStageLane;
+use crate::frontend::prefix_cache::AnswerRoom;
 use skippy_protocol::binary::{StageReply, StageSamplingConfig, StageWireMessage};
 use skippy_runtime::MediaPrefillFrame;
 use std::net::TcpStream;
@@ -95,11 +97,8 @@ impl StageOpenAiBackend {
             let prediction_return = scoped_prediction_return
                 .as_ref()
                 .map(ScopedPredictionReturn::receiver);
-            let prefill = self.prefill_split_media(&request, &session_key)?;
+            let (prefill, max_tokens) = self.prefill_split_media(&request, &session_key)?;
             prompt_tokens = prefill.token_count;
-            let max_tokens = request
-                .max_tokens
-                .resolve(prefill.position as usize, self.ctx_size)?;
             let wire_sampling = wire_sampling_config(&request.sampling);
             receipt.observation = self.generation_receipt.as_ref().map(|config| {
                 config.observation(
@@ -185,7 +184,7 @@ impl StageOpenAiBackend {
         &self,
         request: &SplitMultimodalGeneration<'_>,
         session_key: &str,
-    ) -> InferenceResult<MediaPrefillFrame> {
+    ) -> InferenceResult<(MediaPrefillFrame, u32)> {
         if request
             .cancellation
             .is_some_and(skippy_inference_api::CancellationToken::is_cancelled)
@@ -193,31 +192,59 @@ impl StageOpenAiBackend {
             return Err(InferenceError::cancelled("request cancelled"));
         }
         let prefill_timer = PhaseTimer::start();
-        let scheduler_session_key = session_key.to_owned();
-        let scheduler_prompt = request.prompt.clone();
-        let outcome = self.iteration_scheduler.execute_runtime_timed(
-            "embedded-media-prefill",
-            move |runtime| {
-                if !runtime.has_media_projector() {
-                    return Err(InferenceError::invalid_request(
-                        "multimodal request requires a configured projector",
-                    ));
-                }
-                let runtime_sessions_before = runtime.session_stats();
-                let prefill = runtime
-                    .prefill_media_frame(
-                        &scheduler_session_key,
-                        &scheduler_prompt.text,
-                        &scheduler_prompt.media,
-                    )
-                    .map_err(openai_media_error)?;
-                let runtime_sessions_after = runtime.session_stats();
-                Ok((prefill, runtime_sessions_before, runtime_sessions_after))
+        let max_tokens = request.max_tokens;
+        let outcome = self.when_media_has_room(
+            request.token_reservation.as_deref(),
+            request.cancellation,
+            || {
+                let scheduler_session_key = session_key.to_owned();
+                let scheduler_prompt = request.prompt.clone();
+                let scheduler_kv = self.kv.clone();
+                let scheduler_reservation = request.token_reservation.clone();
+                let outcome = self.iteration_scheduler.execute_global_mutation_timed(
+                    "embedded-media-prefill",
+                    move |runtime| {
+                        if !runtime.has_media_projector() {
+                            return Err(InferenceError::invalid_request(
+                                "multimodal request requires a configured projector",
+                            ));
+                        }
+                        let runtime_sessions_before = runtime.session_stats();
+                        let (media, max_tokens) = match tokenize_media_with_room(
+                            runtime,
+                            scheduler_kv.as_deref(),
+                            scheduler_reservation.as_deref(),
+                            &scheduler_session_key,
+                            &scheduler_prompt,
+                            max_tokens,
+                        )? {
+                            MediaRoom::Ready(ready) => ready,
+                            MediaRoom::Busy { needed_tokens } => {
+                                return Ok(MediaRoom::Busy { needed_tokens });
+                            }
+                        };
+                        let prefill = runtime
+                            .prefill_tokenized_media_frame(&scheduler_session_key, &media)
+                            .map_err(openai_media_error)?;
+                        if let Some(reservation) = scheduler_reservation.as_deref() {
+                            reservation
+                                .media_prefilled(prefill.token_count, prefill.position as usize);
+                        }
+                        let runtime_sessions_after = runtime.session_stats();
+                        Ok(MediaRoom::Ready((
+                            prefill,
+                            max_tokens,
+                            runtime_sessions_before,
+                            runtime_sessions_after,
+                        )))
+                    },
+                )?;
+                Ok(outcome.into_media_room())
             },
         )?;
         let lock_wait_ms = outcome.runtime_lock_wait_ms;
         let runtime_lock_hold_ms = outcome.runtime_lock_hold_ms;
-        let (prefill, runtime_sessions_before, runtime_sessions_after) = outcome.value;
+        let (prefill, max_tokens, runtime_sessions_before, runtime_sessions_after) = outcome.value;
         let mut attrs = self.openai_attrs(&request.ids);
         attrs.insert(
             "llama_stage.prefill_token_count".to_string(),
@@ -255,7 +282,7 @@ impl StageOpenAiBackend {
             &runtime_sessions_after,
         );
         self.emit_openai_phase("stage.openai_media_prefill", prefill_timer, attrs);
-        Ok(prefill)
+        Ok((prefill, max_tokens))
     }
 
     pub(in crate::frontend) fn forward_split_media_prefill(
@@ -425,6 +452,8 @@ impl StageOpenAiBackend {
             request_class: request.ids.request_class(),
         })?;
 
+        let mut answer_room = AnswerRoom::default();
+
         let decode_result = (|| -> InferenceResult<()> {
             while decoded_tokens < execution.max_tokens as usize {
                 if request
@@ -453,6 +482,13 @@ impl StageOpenAiBackend {
                     break;
                 }
 
+                self.keep_answer_room(
+                    &mut answer_room,
+                    execution.session_key,
+                    &request.ids,
+                    decoded_tokens,
+                    execution.max_tokens as usize,
+                )?;
                 let decode_input_index = decoded_tokens - 1;
                 let message = decode_message.update(decode_input_index, current)?;
                 current = self.decode_split_media_step(

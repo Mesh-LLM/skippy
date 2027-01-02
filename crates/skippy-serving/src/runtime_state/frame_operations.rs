@@ -63,6 +63,11 @@ impl RuntimeState {
         unsafe { (&*model).synthesize_speech(session, config, cancellation_requested) }
     }
 
+    /// Tokenize a prompt with media, without running it.
+    pub fn tokenize_media(&self, prompt: &str, media: &[MediaInput]) -> Result<TokenizedMedia> {
+        self.model.tokenize_media(prompt, media)
+    }
+
     pub fn prefill_media(
         &mut self,
         session_id: &str,
@@ -70,12 +75,23 @@ impl RuntimeState {
         media: &[MediaInput],
         sampling: Option<&SamplingConfig>,
     ) -> Result<MediaPrefill> {
+        let media = self.tokenize_media(prompt, media)?;
+        self.prefill_tokenized_media(session_id, &media, sampling)
+    }
+
+    /// Prefill media from this model's [`Self::tokenize_media`].
+    pub fn prefill_tokenized_media(
+        &mut self,
+        session_id: &str,
+        media: &TokenizedMedia,
+        sampling: Option<&SamplingConfig>,
+    ) -> Result<MediaPrefill> {
         let model = &self.model as *const StageModel;
         let session = self.session(session_id)?;
         // `session()` mutably borrows the session map, while the projector lives
         // on the same RuntimeState. RuntimeState serializes access behind one
         // outer mutex, so this split borrow only aliases immutable model state.
-        let prefill = unsafe { (&*model).prefill_media(session, prompt, media, sampling) }?;
+        let prefill = unsafe { (&*model).prefill_tokenized_media(session, media, sampling) }?;
         self.session_token_counts
             .insert(session_id.to_string(), prefill.position);
         Ok(prefill)
@@ -87,12 +103,23 @@ impl RuntimeState {
         prompt: &str,
         media: &[MediaInput],
     ) -> Result<MediaPrefillFrame> {
+        let media = self.tokenize_media(prompt, media)?;
+        self.prefill_tokenized_media_frame(session_id, &media)
+    }
+
+    /// Prefill media from this model's [`Self::tokenize_media`], and keep the
+    /// activations.
+    pub fn prefill_tokenized_media_frame(
+        &mut self,
+        session_id: &str,
+        media: &TokenizedMedia,
+    ) -> Result<MediaPrefillFrame> {
         let model = &self.model as *const StageModel;
         let session = self.session(session_id)?;
         // `session()` mutably borrows the session map, while the projector lives
         // on the same RuntimeState. RuntimeState serializes access behind one
         // outer mutex, so this split borrow only aliases immutable model state.
-        let prefill = unsafe { (&*model).prefill_media_frame(session, prompt, media) }?;
+        let prefill = unsafe { (&*model).prefill_tokenized_media_frame(session, media) }?;
         self.session_token_counts
             .insert(session_id.to_string(), prefill.position);
         Ok(prefill)

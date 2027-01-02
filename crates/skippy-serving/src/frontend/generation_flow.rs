@@ -47,6 +47,9 @@ use skippy_protocol::binary::write_stage_message;
 use skippy_runtime::SamplingConfig;
 use std::sync::Arc;
 
+#[cfg(test)]
+pub(in crate::frontend) use multimodal_local::{MediaRoom, make_room_for_media};
+
 #[derive(Default)]
 struct MultimodalReceipt {
     observation: Option<crate::frontend::generation_receipt::GenerationReceiptObservation>,

@@ -1,9 +1,14 @@
 //! Local multimodal prefill, streamed decode, and receipt finalization.
 
 use super::*;
+use crate::frontend::DECODE_BATCH_HEADROOM_TOKENS;
+use crate::frontend::admission::GenerationTokenReservation;
+use crate::frontend::iteration_scheduler::{GlobalRuntimeMutation, SchedulerRuntimeOutcome};
+use crate::frontend::prefix_cache::AnswerRoom;
+use crate::kv_integration::KvStageIntegration;
 use crate::runtime_state::RuntimeSessionStats;
 use skippy_inference_api::CancellationToken;
-use skippy_runtime::{GenerationSignalWindow, MediaPrefill, TokenSignal};
+use skippy_runtime::{GenerationSignalWindow, MediaPrefill, TokenSignal, TokenizedMedia};
 
 struct LocalMediaSample {
     token: i32,
@@ -33,7 +38,143 @@ struct LocalDecodeMetrics {
     runtime_sessions_after: Option<RuntimeSessionStats>,
 }
 
+/// What a media prompt got from the KV pool once its real size was known.
+#[derive(Debug, PartialEq, Eq)]
+pub(in crate::frontend) enum MediaRoom<T> {
+    Ready(T),
+    /// Other requests hold the cells. Nothing was evicted.
+    Busy {
+        needed_tokens: usize,
+    },
+}
+
+/// Tokenize a media prompt and evict the resident prefixes that hold the KV
+/// cells it needs, as a text prompt does before its prefill. Ready with the
+/// tokens its reply may have.
+pub(super) fn tokenize_media_with_room(
+    runtime: &mut GlobalRuntimeMutation<'_>,
+    kv: Option<&KvStageIntegration>,
+    reservation: Option<&GenerationTokenReservation>,
+    session_id: &str,
+    prompt: &PreparedGenerationPrompt,
+    max_tokens: GenerationTokenLimit,
+) -> InferenceResult<MediaRoom<(TokenizedMedia, u32)>> {
+    let media = runtime
+        .tokenize_media(&prompt.text, &prompt.media)
+        .map_err(openai_media_error)?;
+    let room = make_room_for_media(
+        runtime,
+        kv,
+        reservation,
+        session_id,
+        media.token_count(),
+        media.position_count(),
+        max_tokens,
+    )?;
+    Ok(match room {
+        MediaRoom::Ready(max_tokens) => MediaRoom::Ready((media, max_tokens)),
+        MediaRoom::Busy { needed_tokens } => MediaRoom::Busy { needed_tokens },
+    })
+}
+
+/// Charge the request for the `cells` its media prompt needs, then evict the
+/// resident prefixes that hold them. A prompt past its context window, the
+/// pool or the share of its tier is refused first: it would empty the cache of
+/// other conversations and still fail.
+pub(in crate::frontend) fn make_room_for_media(
+    runtime: &mut GlobalRuntimeMutation<'_>,
+    kv: Option<&KvStageIntegration>,
+    reservation: Option<&GenerationTokenReservation>,
+    session_id: &str,
+    cells: usize,
+    positions: usize,
+    max_tokens: GenerationTokenLimit,
+) -> InferenceResult<MediaRoom<u32>> {
+    let max_tokens = media_reply_tokens(
+        max_tokens,
+        cells,
+        positions,
+        runtime.context_tokens_per_lane() as usize,
+        runtime.kv_pool_tokens() as usize,
+    )?;
+    if let Some(reservation) = reservation {
+        // The prefill samples the first token, which fills a cell only once
+        // the next one is decoded.
+        let reply_cells = (max_tokens as usize)
+            .saturating_sub(1)
+            .min(DECODE_BATCH_HEADROOM_TOKENS);
+        let needed_tokens = cells.saturating_add(reply_cells);
+        if !reservation.try_resize(needed_tokens)? {
+            return Ok(MediaRoom::Busy { needed_tokens });
+        }
+    }
+    if let Some(kv) = kv {
+        kv.evict_resident_prefix_for_media(runtime, session_id, cells as u64)
+            .map_err(openai_backend_error)?;
+    }
+    Ok(MediaRoom::Ready(max_tokens))
+}
+
+/// Bound a media reply by its context window and by the pool. An image can fill
+/// more cells than it takes positions, so the window alone is not enough.
+fn media_reply_tokens(
+    limit: GenerationTokenLimit,
+    cells: usize,
+    positions: usize,
+    context_tokens: usize,
+    pool_cells: usize,
+) -> InferenceResult<u32> {
+    let max_tokens = limit.resolve(positions, context_tokens)?;
+    let Some(free_cells) = pool_cells.checked_sub(cells) else {
+        return Err(InferenceError::context_length_exceeded(format!(
+            "request requires {cells} KV tokens but the runtime pool holds {pool_cells}"
+        )));
+    };
+    // One more token than free cells: the last one is never decoded.
+    Ok(max_tokens.min(u32::try_from(free_cells.saturating_add(1)).unwrap_or(u32::MAX)))
+}
+
+impl<T> SchedulerRuntimeOutcome<MediaRoom<T>> {
+    /// Move the room decision outside the timings of the mutation.
+    pub(super) fn into_media_room(self) -> MediaRoom<SchedulerRuntimeOutcome<T>> {
+        match self.value {
+            MediaRoom::Ready(value) => MediaRoom::Ready(SchedulerRuntimeOutcome {
+                value,
+                queue_wait_ms: self.queue_wait_ms,
+                runtime_lock_wait_ms: self.runtime_lock_wait_ms,
+                runtime_lock_hold_ms: self.runtime_lock_hold_ms,
+            }),
+            MediaRoom::Busy { needed_tokens } => MediaRoom::Busy { needed_tokens },
+        }
+    }
+}
+
 impl StageOpenAiBackend {
+    /// Run `attempt`, which makes room and prefills in one runtime mutation,
+    /// again once the cells it lacks are free.
+    pub(super) fn when_media_has_room<T>(
+        &self,
+        reservation: Option<&GenerationTokenReservation>,
+        cancellation: Option<&CancellationToken>,
+        attempt: impl Fn() -> InferenceResult<MediaRoom<T>>,
+    ) -> InferenceResult<T> {
+        loop {
+            match attempt()? {
+                MediaRoom::Ready(prefill) => return Ok(prefill),
+                MediaRoom::Busy { needed_tokens } => {
+                    let reservation = reservation.ok_or_else(|| {
+                        InferenceError::backend("media prompt waits without a reservation")
+                    })?;
+                    reservation.wait_to_resize(
+                        needed_tokens,
+                        self.generation_admission_timeout,
+                        cancellation,
+                    )?;
+                }
+            }
+        }
+    }
+
     #[allow(
         clippy::too_many_arguments,
         reason = "multimodal generation threads prompt, limits, sampling, hooks, cancellation, and callback"
@@ -42,6 +183,7 @@ impl StageOpenAiBackend {
         &self,
         prompt: PreparedGenerationPrompt,
         max_tokens: GenerationTokenLimit,
+        token_reservation: Option<Arc<GenerationTokenReservation>>,
         stop: Option<&skippy_inference_api::StopSequence>,
         sampling: SamplingConfig,
         hook_request: Option<GenerationRequest>,
@@ -77,6 +219,7 @@ impl StageOpenAiBackend {
                     SplitMultimodalGeneration {
                         prompt,
                         max_tokens,
+                        token_reservation,
                         stop,
                         sampling,
                         cancellation,
@@ -147,15 +290,17 @@ impl StageOpenAiBackend {
         let (result, mut session_cleanup) = LocalSessionCleanupGuard::run(
             || self.cleanup_local_generation_session(&session_id, &ids),
             || {
-                let (prefill, token_signal, signal_window) = self.prefill_local_media(
+                let (prefill, max_tokens, token_signal, signal_window) = self.prefill_local_media(
                     &prompt,
+                    max_tokens,
+                    token_reservation.as_ref(),
+                    cancellation,
                     &session_id,
                     &sampling,
                     &ids,
                     signal_window_tokens,
                 )?;
                 prefill_token_count = prefill.token_count;
-                let max_tokens = max_tokens.resolve(prefill.position as usize, self.ctx_size)?;
                 receipt.observation = self.generation_receipt.as_ref().map(|config| {
                     config.observation(
                         usize::try_from(max_tokens)
@@ -237,57 +382,94 @@ impl StageOpenAiBackend {
         collector.finish(prefill_token_count, GenerationCacheStats::default())
     }
 
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "media prefill threads prompt, limits, sampling, reservation, and cancellation"
+    )]
     fn prefill_local_media(
         &self,
         prompt: &PreparedGenerationPrompt,
+        max_tokens: GenerationTokenLimit,
+        token_reservation: Option<&Arc<GenerationTokenReservation>>,
+        cancellation: Option<&CancellationToken>,
         session_id: &str,
         sampling: &SamplingConfig,
         ids: &InferenceGenerationIds,
         signal_window_tokens: u32,
     ) -> InferenceResult<(
         MediaPrefill,
+        u32,
         Option<TokenSignal>,
         Option<GenerationSignalWindow>,
     )> {
         let prefill_timer = PhaseTimer::start();
-        let scheduler_session_id = session_id.to_owned();
-        let scheduler_prompt = prompt.clone();
-        let scheduler_sampling = sampling.clone();
-        let outcome = self.iteration_scheduler.execute_runtime_timed(
-            "openai-media-prefill",
-            move |runtime| {
-                if !runtime.has_media_projector() {
-                    return Err(InferenceError::invalid_request(
-                        "multimodal request requires a configured projector",
-                    ));
-                }
-                let runtime_sessions_before = runtime.session_stats();
-                let prefill = runtime
-                    .prefill_media(
-                        &scheduler_session_id,
-                        &scheduler_prompt.text,
-                        &scheduler_prompt.media,
-                        scheduler_sampling.enabled.then_some(&scheduler_sampling),
-                    )
-                    .map_err(openai_media_error)?;
-                let token_signal = runtime.last_token_signal(&scheduler_session_id).ok();
-                let signal_window = runtime
-                    .signal_window(&scheduler_session_id, signal_window_tokens)
-                    .ok();
-                let runtime_sessions_after = runtime.session_stats();
-                Ok((
-                    prefill,
-                    token_signal,
-                    signal_window,
-                    runtime_sessions_before,
-                    runtime_sessions_after,
-                ))
-            },
-        )?;
+        let outcome =
+            self.when_media_has_room(token_reservation.map(Arc::as_ref), cancellation, || {
+                let scheduler_session_id = session_id.to_owned();
+                let scheduler_prompt = prompt.clone();
+                let scheduler_sampling = sampling.clone();
+                let scheduler_kv = self.kv.clone();
+                let scheduler_reservation = token_reservation.cloned();
+                let outcome = self.iteration_scheduler.execute_global_mutation_timed(
+                    "openai-media-prefill",
+                    move |runtime| {
+                        if !runtime.has_media_projector() {
+                            return Err(InferenceError::invalid_request(
+                                "multimodal request requires a configured projector",
+                            ));
+                        }
+                        let runtime_sessions_before = runtime.session_stats();
+                        let (media, max_tokens) = match tokenize_media_with_room(
+                            runtime,
+                            scheduler_kv.as_deref(),
+                            scheduler_reservation.as_deref(),
+                            &scheduler_session_id,
+                            &scheduler_prompt,
+                            max_tokens,
+                        )? {
+                            MediaRoom::Ready(ready) => ready,
+                            MediaRoom::Busy { needed_tokens } => {
+                                return Ok(MediaRoom::Busy { needed_tokens });
+                            }
+                        };
+                        let prefill = runtime
+                            .prefill_tokenized_media(
+                                &scheduler_session_id,
+                                &media,
+                                scheduler_sampling.enabled.then_some(&scheduler_sampling),
+                            )
+                            .map_err(openai_media_error)?;
+                        if let Some(reservation) = scheduler_reservation.as_deref() {
+                            reservation
+                                .media_prefilled(prefill.token_count, prefill.position as usize);
+                        }
+                        let token_signal = runtime.last_token_signal(&scheduler_session_id).ok();
+                        let signal_window = runtime
+                            .signal_window(&scheduler_session_id, signal_window_tokens)
+                            .ok();
+                        let runtime_sessions_after = runtime.session_stats();
+                        Ok(MediaRoom::Ready((
+                            prefill,
+                            max_tokens,
+                            token_signal,
+                            signal_window,
+                            runtime_sessions_before,
+                            runtime_sessions_after,
+                        )))
+                    },
+                )?;
+                Ok(outcome.into_media_room())
+            })?;
         let lock_wait_ms = outcome.runtime_lock_wait_ms;
         let runtime_lock_hold_ms = outcome.runtime_lock_hold_ms;
-        let (prefill, token_signal, signal_window, runtime_sessions_before, runtime_sessions_after) =
-            outcome.value;
+        let (
+            prefill,
+            max_tokens,
+            token_signal,
+            signal_window,
+            runtime_sessions_before,
+            runtime_sessions_after,
+        ) = outcome.value;
         let mut attrs = self.openai_attrs(ids);
         attrs.insert(
             "llama_stage.prefill_token_count".to_string(),
@@ -321,7 +503,7 @@ impl StageOpenAiBackend {
             &runtime_sessions_after,
         );
         self.emit_openai_phase("stage.openai_media_prefill", prefill_timer, attrs);
-        Ok((prefill, token_signal, signal_window))
+        Ok((prefill, max_tokens, token_signal, signal_window))
     }
 
     fn evict_local_media_headroom(&self, session_id: &str) -> InferenceResult<()> {
@@ -413,6 +595,7 @@ impl StageOpenAiBackend {
         let mut metrics = LocalDecodeMetrics::default();
         let mut post_prefill_hook_checked = false;
         let mut last_mid_generation_hook_at = None;
+        let mut answer_room = AnswerRoom::default();
 
         let decode_result = (|| -> InferenceResult<()> {
             while decoded_tokens < execution.max_tokens as usize {
@@ -455,6 +638,13 @@ impl StageOpenAiBackend {
                     break;
                 }
 
+                self.keep_answer_room(
+                    &mut answer_room,
+                    execution.session_id,
+                    ids,
+                    decoded_tokens,
+                    execution.max_tokens as usize,
+                )?;
                 let next = self.decode_local_media_step(
                     &execution,
                     current,

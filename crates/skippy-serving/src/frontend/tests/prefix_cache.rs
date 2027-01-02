@@ -1,5 +1,12 @@
 use super::support::*;
 use super::*;
+use crate::frontend::admission::{
+    GenerationTokenBudget, GenerationTokenBudgetRequest, GenerationTokenReservation,
+};
+use crate::frontend::generation::GenerationTokenLimit;
+use crate::frontend::generation_flow::{MediaRoom, make_room_for_media};
+use crate::frontend::iteration_scheduler::GlobalRuntimeMutation;
+use skippy_inference_api::InferenceRequestTier;
 
 #[test]
 fn proactive_eviction_attrs_are_bounded_and_request_free() {
@@ -204,6 +211,198 @@ fn resident_capacity_yields_the_cells_promised_to_admitted_generations() {
     assert!(decision.admitted);
     assert_eq!(decision.request_tokens, 128);
     assert_eq!(decision.evicted_entries, 1);
+}
+
+/// Five finished conversations keep 8,160 of the pool's 8,192 cells.
+fn pool_of_finished_conversations() -> (KvStageIntegration, crate::runtime_state::RuntimeState) {
+    let config = prefix_cache_test_config();
+    let kv = KvStageIntegration::from_test_state(&config, skippy_runtime::ModelStateKind::Dense)
+        .unwrap()
+        .expect("resident prefix cache enabled");
+    for index in 0..5 {
+        let mut base = prefix_cache_test_base();
+        base.chat_template_id = Some(format!("finished-{index}"));
+        let tokens = (0..1_632).collect::<Vec<_>>();
+        seed_resident_prefix(&kv, &kv.prefill_identity(&config, &base, 0, &tokens));
+    }
+    let runtime = crate::runtime_state::RuntimeState::new_modelless_with_capacity_for_test(
+        config.lane_count,
+        8_192,
+    );
+    (kv, runtime)
+}
+
+#[test]
+fn a_media_prompt_evicts_the_cells_it_needs() {
+    let (kv, mut runtime) = pool_of_finished_conversations();
+
+    make_room_for_media(
+        &mut GlobalRuntimeMutation::for_test(&mut runtime),
+        Some(&kv),
+        None,
+        "image",
+        1_024,
+        1_024,
+        GenerationTokenLimit::Explicit(16),
+    )
+    .unwrap();
+
+    assert_eq!(kv.radix.lock().unwrap().stats().resident_entries, 4);
+}
+
+#[test]
+fn a_media_prompt_that_can_never_fit_evicts_nothing() {
+    let (kv, mut runtime) = pool_of_finished_conversations();
+
+    // More cells than the pool, then more positions than the context window.
+    for (cells, positions) in [(8_193, 64), (8_192, 8_193)] {
+        let error = make_room_for_media(
+            &mut GlobalRuntimeMutation::for_test(&mut runtime),
+            Some(&kv),
+            None,
+            "image",
+            cells,
+            positions,
+            GenerationTokenLimit::Explicit(16),
+        )
+        .expect_err("the prompt cannot fit");
+        assert_eq!(error.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            unsupported_code(error).as_deref(),
+            Some("context_length_exceeded")
+        );
+        assert_eq!(kv.radix.lock().unwrap().stats().resident_entries, 5);
+    }
+}
+
+/// The pool above behind a budget that keeps a quarter of it for local
+/// requests, and the estimate a mesh request with a short text was admitted on.
+fn mesh_image_request() -> (
+    KvStageIntegration,
+    crate::runtime_state::RuntimeState,
+    Arc<GenerationTokenBudget>,
+    GenerationTokenReservation,
+) {
+    let (kv, mut runtime) = pool_of_finished_conversations();
+    let budget = GenerationTokenBudget::shared_for_runtime(&mut runtime, 8_192, 25);
+    let reservation = budget
+        .try_reserve(
+            GenerationTokenBudgetRequest::new(10, 101).with_tier(InferenceRequestTier::Mesh),
+        )
+        .unwrap()
+        .expect("the estimate fits");
+    (kv, runtime, budget, reservation)
+}
+
+fn make_room_for_mesh_image(
+    kv: &KvStageIntegration,
+    runtime: &mut crate::runtime_state::RuntimeState,
+    reservation: &GenerationTokenReservation,
+    cells: usize,
+) -> skippy_inference_api::InferenceResult<MediaRoom<u32>> {
+    make_room_for_media(
+        &mut GlobalRuntimeMutation::for_test(runtime),
+        Some(kv),
+        Some(reservation),
+        "image",
+        cells,
+        64,
+        GenerationTokenLimit::Explicit(101),
+    )
+}
+
+#[test]
+fn a_media_prompt_over_the_share_of_its_tier_evicts_nothing() {
+    let (kv, mut runtime, budget, reservation) = mesh_image_request();
+
+    // The pool holds it, but mesh requests may use only 6,144 of its cells.
+    let error = make_room_for_mesh_image(&kv, &mut runtime, &reservation, 7_200)
+        .expect_err("the prompt is over the share of its tier");
+
+    assert_eq!(error.status(), StatusCode::BAD_REQUEST);
+    assert!(
+        error.body().error.message.contains("reserved for local"),
+        "{error}"
+    );
+    assert_eq!(budget.active_tokens(), 111);
+    assert_eq!(kv.radix.lock().unwrap().stats().resident_entries, 5);
+}
+
+#[test]
+fn a_media_prompt_that_fits_is_charged_for_its_cells() {
+    let (kv, mut runtime, budget, reservation) = mesh_image_request();
+
+    let room = make_room_for_mesh_image(&kv, &mut runtime, &reservation, 1_600).unwrap();
+
+    // The last of the 101 reply tokens is never decoded.
+    assert_eq!(room, MediaRoom::Ready(101));
+    assert_eq!(budget.active_tokens(), 1_700);
+    // The prompt needs 1,568 cells more than are free, and its reply 100 more:
+    // one conversation of 1,632 cells is not enough.
+    assert_eq!(kv.radix.lock().unwrap().stats().resident_entries, 3);
+
+    // Once prefilled, its cells are no longer to come, although the session
+    // counts only 64 positions.
+    runtime.track_session_tokens_for_test("image", 64);
+    reservation.media_prefilled(1_600, 64);
+    assert_eq!(runtime.unmaterialized_generation_tokens(), 100);
+    drop(reservation);
+    assert_eq!(budget.active_tokens(), 0);
+    assert_eq!(budget.active_tokens_to_count(), 0);
+}
+
+#[test]
+fn a_media_prompt_waits_for_other_requests_before_it_evicts() {
+    let (kv, mut runtime, budget, reservation) = mesh_image_request();
+    let other = budget
+        .try_reserve(GenerationTokenBudgetRequest::new(5_000, 0))
+        .unwrap()
+        .expect("the other request fits");
+
+    let room = make_room_for_mesh_image(&kv, &mut runtime, &reservation, 1_600).unwrap();
+    assert_eq!(
+        room,
+        MediaRoom::Busy {
+            needed_tokens: 1_700
+        }
+    );
+    assert_eq!(budget.active_tokens(), 5_111);
+    assert_eq!(kv.radix.lock().unwrap().stats().resident_entries, 5);
+
+    drop(other);
+    let room = make_room_for_mesh_image(&kv, &mut runtime, &reservation, 1_600).unwrap();
+    assert_eq!(room, MediaRoom::Ready(101));
+}
+
+#[test]
+fn a_media_reply_is_bounded_by_the_cells_left_in_the_pool() {
+    let mut runtime =
+        crate::runtime_state::RuntimeState::new_modelless_with_capacity_for_test(1, 2_048);
+    let mut reply_tokens = |cells, limit| {
+        make_room_for_media(
+            &mut GlobalRuntimeMutation::for_test(&mut runtime),
+            None,
+            None,
+            "image",
+            cells,
+            64,
+            limit,
+        )
+        .unwrap()
+    };
+
+    // The prefill samples the first token without a cell of its own.
+    for limit in [
+        GenerationTokenLimit::Explicit(4_096),
+        GenerationTokenLimit::ContextBudget,
+    ] {
+        assert_eq!(reply_tokens(1_800, limit), MediaRoom::Ready(249));
+        assert_eq!(reply_tokens(2_048, limit), MediaRoom::Ready(1));
+    }
+    assert_eq!(
+        reply_tokens(1_800, GenerationTokenLimit::Explicit(16)),
+        MediaRoom::Ready(16)
+    );
 }
 
 #[test]

@@ -1,22 +1,18 @@
-#[cfg(test)]
 use crate::frontend::generation::GENERATION_RETRY_AFTER_SECS;
-#[cfg(test)]
 use axum::http::StatusCode;
 use skippy_inference_api::InferenceError;
-#[cfg(test)]
 use skippy_inference_api::InferenceErrorKind;
 use skippy_inference_api::InferenceRequestTier;
 use skippy_inference_api::InferenceResult;
 use std::sync::Arc;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
+use std::time::Instant;
 use tokio::sync::Notify;
 
 #[cfg(test)]
 use std::sync::Condvar;
-#[cfg(test)]
-use std::time::Duration;
-#[cfg(test)]
-use std::time::Instant;
 
 /// Decode headroom this server actually reserves per in-flight request.
 ///
@@ -44,6 +40,9 @@ pub(crate) struct GenerationTokenBudget {
 #[derive(Debug, Default)]
 struct GenerationTokenBudgetState {
     active_tokens: usize,
+    /// Cells filled by prefilled media beyond the positions their sessions
+    /// count. An image can take many cells for few positions.
+    uncounted_media_cells: usize,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -56,7 +55,10 @@ pub(super) struct GenerationTokenBudgetRequest {
 #[derive(Debug)]
 pub(super) struct GenerationTokenReservation {
     budget: Arc<GenerationTokenBudget>,
-    tokens: usize,
+    tier: InferenceRequestTier,
+    /// Both counts change only under the budget's lock.
+    tokens: AtomicUsize,
+    uncounted_media_cells: AtomicUsize,
     active_tokens_after_reservation: usize,
 }
 
@@ -145,7 +147,9 @@ impl GenerationTokenBudget {
         state.active_tokens = state.active_tokens.saturating_add(tokens);
         Ok(Some(GenerationTokenReservation {
             budget: self.clone(),
-            tokens,
+            tier: request.tier,
+            tokens: AtomicUsize::new(tokens),
+            uncounted_media_cells: AtomicUsize::new(0),
             active_tokens_after_reservation: state.active_tokens,
         }))
     }
@@ -198,7 +202,9 @@ impl GenerationTokenBudget {
                 state.active_tokens = state.active_tokens.saturating_add(tokens);
                 return Ok(GenerationTokenReservation {
                     budget: self.clone(),
-                    tokens,
+                    tier: request.tier,
+                    tokens: AtomicUsize::new(tokens),
+                    uncounted_media_cells: AtomicUsize::new(0),
                     active_tokens_after_reservation: state.active_tokens,
                 });
             }
@@ -269,6 +275,24 @@ impl GenerationTokenBudget {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .active_tokens
     }
+
+    /// The same tokens, without the media cells that are filled already but
+    /// that no session position shows.
+    pub(crate) fn active_tokens_to_count(&self) -> usize {
+        let state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state
+            .active_tokens
+            .saturating_sub(state.uncounted_media_cells)
+    }
+
+    fn released(&self) {
+        #[cfg(test)]
+        self.released.notify_one();
+        self.released_async.notify_waiters();
+    }
 }
 
 impl GenerationTokenBudgetRequest {
@@ -295,7 +319,78 @@ impl GenerationTokenBudgetRequest {
 
 impl GenerationTokenReservation {
     pub(super) fn tokens(&self) -> usize {
-        self.tokens
+        self.tokens.load(Ordering::Relaxed)
+    }
+
+    /// Replace an estimate by the `tokens` a request turned out to need.
+    /// Fails when its tier can never hold them, and returns `false`, with the
+    /// reservation unchanged, while other requests hold too much.
+    pub(super) fn try_resize(&self, tokens: usize) -> InferenceResult<bool> {
+        self.budget.ensure_request_fits(tokens, self.tier)?;
+        let mut state = self
+            .budget
+            .state
+            .lock()
+            .map_err(|_| InferenceError::backend("generation token budget lock poisoned"))?;
+        let current = self.tokens();
+        let others = state.active_tokens.saturating_sub(current);
+        let resized = others.saturating_add(tokens);
+        if tokens > current && resized > self.budget.capacity_for(self.tier) {
+            return Ok(false);
+        }
+        state.active_tokens = resized;
+        self.tokens.store(tokens, Ordering::Relaxed);
+        drop(state);
+        if tokens < current {
+            self.budget.released();
+        }
+        Ok(true)
+    }
+
+    /// Wait until `tokens` fit. The estimate is given back first: two requests
+    /// that each kept theirs could wait for each other forever. A zero timeout
+    /// waits without limit, as admission does.
+    pub(super) fn wait_to_resize(
+        &self,
+        tokens: usize,
+        timeout: Duration,
+        cancellation: Option<&skippy_inference_api::CancellationToken>,
+    ) -> InferenceResult<()> {
+        let started = Instant::now();
+        self.try_resize(0)?;
+        while !self.try_resize(tokens)? {
+            if cancellation.is_some_and(skippy_inference_api::CancellationToken::is_cancelled) {
+                return Err(InferenceError::cancelled("request cancelled"));
+            }
+            if !timeout.is_zero() && started.elapsed() >= timeout {
+                return Err(generation_token_budget_timeout_error(
+                    timeout,
+                    tokens,
+                    self.budget.active_tokens(),
+                    self.budget.capacity_tokens,
+                ));
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        Ok(())
+    }
+
+    /// Note that a media prompt filled `cells` while its session counts only
+    /// `positions`.
+    pub(super) fn media_prefilled(&self, cells: usize, positions: usize) {
+        let uncounted = cells.saturating_sub(positions);
+        let mut state = self
+            .budget
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let previous = self
+            .uncounted_media_cells
+            .swap(uncounted, Ordering::Relaxed);
+        state.uncounted_media_cells = state
+            .uncounted_media_cells
+            .saturating_sub(previous)
+            .saturating_add(uncounted);
     }
 
     pub(super) fn active_tokens_after_reservation(&self) -> usize {
@@ -305,19 +400,22 @@ impl GenerationTokenReservation {
 
 impl Drop for GenerationTokenReservation {
     fn drop(&mut self) {
-        if self.tokens == 0 {
+        let tokens = self.tokens();
+        let uncounted_media_cells = self.uncounted_media_cells.load(Ordering::Relaxed);
+        if tokens == 0 && uncounted_media_cells == 0 {
             return;
         }
         if let Ok(mut state) = self.budget.state.lock() {
-            state.active_tokens = state.active_tokens.saturating_sub(self.tokens);
-            #[cfg(test)]
-            self.budget.released.notify_one();
-            self.budget.released_async.notify_waiters();
+            state.active_tokens = state.active_tokens.saturating_sub(tokens);
+            state.uncounted_media_cells = state
+                .uncounted_media_cells
+                .saturating_sub(uncounted_media_cells);
+            drop(state);
+            self.budget.released();
         }
     }
 }
 
-#[cfg(test)]
 fn generation_token_budget_timeout_error(
     timeout: Duration,
     requested_tokens: usize,
@@ -521,6 +619,56 @@ mod tests {
             Some("rate_limit_exceeded")
         );
         assert!(error.to_string().contains("KV token budget"));
+        assert_eq!(budget.active_tokens(), 800);
+    }
+
+    /// Two requests that each keep an estimate while they wait for the whole
+    /// pool would wait for each other forever.
+    #[test]
+    fn requests_that_wait_to_grow_do_not_block_each_other() {
+        let budget = Arc::new(GenerationTokenBudget::new(1_000));
+        let reserve = || {
+            budget
+                .try_reserve(GenerationTokenBudgetRequest::new(10, 0))
+                .unwrap()
+                .unwrap()
+        };
+        let waiters = [reserve(), reserve()].map(|reservation| {
+            thread::spawn(move || {
+                reservation
+                    .wait_to_resize(1_000, Duration::from_secs(60), None)
+                    .map(|()| reservation.tokens())
+            })
+        });
+        for waiter in waiters {
+            assert_eq!(waiter.join().unwrap().unwrap(), 1_000);
+        }
+        assert_eq!(budget.active_tokens(), 0);
+    }
+
+    #[test]
+    fn a_wait_to_grow_ends_on_timeout_and_cancellation() {
+        let budget = Arc::new(GenerationTokenBudget::new(1_000));
+        let _other = budget
+            .try_reserve(GenerationTokenBudgetRequest::new(800, 0))
+            .unwrap()
+            .unwrap();
+        let reservation = budget
+            .try_reserve(GenerationTokenBudgetRequest::new(10, 0))
+            .unwrap()
+            .unwrap();
+
+        let error = reservation
+            .wait_to_resize(300, Duration::from_millis(15), None)
+            .unwrap_err();
+        assert_eq!(error.status(), StatusCode::TOO_MANY_REQUESTS);
+
+        let cancellation = skippy_inference_api::CancellationToken::new();
+        cancellation.cancel();
+        let error = reservation
+            .wait_to_resize(300, Duration::ZERO, Some(&cancellation))
+            .unwrap_err();
+        assert_eq!(error.kind(), InferenceErrorKind::Cancelled);
         assert_eq!(budget.active_tokens(), 800);
     }
 

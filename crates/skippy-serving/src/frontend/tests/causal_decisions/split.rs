@@ -222,7 +222,7 @@ async fn metered_split_completion_cancelled_during_final_flush() -> Result<()> {
             PreparedGenerationPrompt::text("Count from one to ten. One, two, three,".into()),
             GenerationTokenLimit::Explicit(1),
             None,
-            (0, 0),
+            None,
             Some(&stop),
             skippy_runtime::SamplingConfig {
                 temperature: 0.0,

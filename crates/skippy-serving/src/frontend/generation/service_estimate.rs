@@ -38,6 +38,10 @@ struct GenerationServiceState {
     decode_ms_per_token_ewma: Option<f64>,
     prefill_ms_per_token_samples: VecDeque<f64>,
     decode_ms_per_token_samples: VecDeque<f64>,
+    /// Averages for prompt tokens the model ran, without the tokens a prefix
+    /// cache restored. Their ratio weighs each prefill by its token count.
+    executed_prefill_ms_ewma: Option<f64>,
+    executed_prefill_tokens_ewma: Option<f64>,
 }
 
 pub(in crate::frontend) struct GenerationServiceEstimator {
@@ -59,12 +63,29 @@ impl GenerationServiceEstimator {
         predicted_wait_ms_for_state(&state, self.concurrency.load(Ordering::Acquire), tier)
     }
 
+    /// What running `tokens` prompt tokens costs, with nothing cached.
     pub(in crate::frontend) fn estimated_prefill_ms(&self, tokens: usize) -> Option<f64> {
         let state = self.state.lock().ok()?;
         state
-            .prefill_ms_per_token_ewma
-            .map(|per_token| per_token * tokens as f64)
+            .executed_prefill_ms_ewma
+            .zip(state.executed_prefill_tokens_ewma)
+            .map(|(ms, observed_tokens)| ms / observed_tokens * tokens as f64)
             .filter(|cost| cost.is_finite() && *cost >= 0.0)
+    }
+
+    /// Record a prefill that ran `tokens` prompt tokens in `ms`.
+    pub(in crate::frontend) fn observe_executed_prefill(&self, tokens: u32, ms: f64) {
+        if tokens == 0 || !ms.is_finite() || ms <= 0.0 {
+            return;
+        }
+        let Ok(mut state) = self.state.lock() else {
+            return;
+        };
+        state.executed_prefill_ms_ewma = Some(update_ewma(state.executed_prefill_ms_ewma, ms));
+        state.executed_prefill_tokens_ewma = Some(update_ewma(
+            state.executed_prefill_tokens_ewma,
+            f64::from(tokens),
+        ));
     }
 
     pub(in crate::frontend) fn set_concurrency(&self, concurrency: usize) {
@@ -344,7 +365,10 @@ mod service_estimator_tests {
     fn prefill_estimate_uses_observed_stage_rate() {
         let estimator = GenerationServiceEstimator::new(1);
         assert_eq!(estimator.estimated_prefill_ms(128), None);
-        estimator.observe_completed(GenerationAdmissionWork::new(100, 0), 25.0, 0.0);
+        estimator.observe_executed_prefill(100, 25.0);
+        assert_eq!(estimator.estimated_prefill_ms(40), Some(10.0));
+        // A turn that ran nothing says nothing about the rate.
+        estimator.observe_executed_prefill(0, 25.0);
         assert_eq!(estimator.estimated_prefill_ms(40), Some(10.0));
     }
 }

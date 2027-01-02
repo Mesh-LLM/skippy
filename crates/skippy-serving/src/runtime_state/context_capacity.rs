@@ -76,7 +76,7 @@ impl RuntimeState {
             .session_token_counts
             .values()
             .fold(0u64, |total, tokens| total.saturating_add(*tokens));
-        u64::try_from(budget.active_tokens())
+        u64::try_from(budget.active_tokens_to_count())
             .unwrap_or(u64::MAX)
             .saturating_sub(materialized)
     }

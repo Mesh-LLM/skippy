@@ -577,7 +577,7 @@ impl GenerationAdmissionController {
                 _lane: self
                     .generation_limit
                     .wrap_permit_with_reservation(resources.lane, resources.promoted_reservation),
-                token_budget: resources.token_budget,
+                token_budget: Arc::new(resources.token_budget),
                 _active_work: self.generation_service_estimator.start_active(work),
                 predicted_wait_ms: Some(0.0),
                 demand_epoch: self.generation_limit.demand_epoch(),
@@ -606,7 +606,7 @@ impl GenerationAdmissionController {
                         resources.lane,
                         resources.promoted_reservation,
                     ),
-                    token_budget: resources.token_budget,
+                    token_budget: Arc::new(resources.token_budget),
                     _active_work: queued_work.promote(),
                     predicted_wait_ms,
                     demand_epoch: self.generation_limit.demand_epoch(),
@@ -622,7 +622,7 @@ impl GenerationAdmissionController {
 
 pub(in crate::frontend) struct GenerationAdmissionPermit {
     _runtime_lane: Option<crate::runtime_state::lane_admission::RuntimeLanePermit>,
-    token_budget: GenerationTokenReservation,
+    token_budget: Arc<GenerationTokenReservation>,
     _lane: GenerationConcurrencyPermit,
     _active_work: GenerationActiveWorkReservation,
     predicted_wait_ms: Option<f64>,
@@ -634,13 +634,6 @@ pub(in crate::frontend) struct GenerationAdmissionPermit {
 }
 
 impl GenerationAdmissionPermit {
-    fn token_budget_stats(&self) -> (usize, usize) {
-        (
-            self.token_budget.tokens(),
-            self.token_budget.active_tokens_after_reservation(),
-        )
-    }
-
     fn demand_observation(&self) -> GenerationDemandObservation {
         GenerationDemandObservation {
             demand_epoch: self.demand_epoch,
@@ -683,6 +676,9 @@ impl StageOpenAiBackend {
             output.prompt_ms,
             output.predicted_ms,
         );
+        let (executed_prompt_tokens, executed_prompt_ms) = output.executed_prefill();
+        self.generation_service_estimator
+            .observe_executed_prefill(executed_prompt_tokens, executed_prompt_ms);
         let completed_tokens = work.prompt_tokens.saturating_add(work.decode_tokens);
         let executed_tokens =
             u64::from(output.suffix_prefill_tokens).saturating_add(work.decode_tokens);
@@ -1109,7 +1105,7 @@ impl StageOpenAiBackend {
         );
         self.emit_openai_phase("stage.openai_generation_admit", admit_timer, admit_attrs);
         let demand = permit.demand_observation();
-        let token_budget_stats = permit.token_budget_stats();
+        let token_reservation = Arc::clone(&permit.token_budget);
         let backend = self.clone();
         let hook_runtime = Some(tokio::runtime::Handle::current());
         let worker_context = context.clone();
@@ -1120,7 +1116,7 @@ impl StageOpenAiBackend {
                     prompt,
                     max_tokens,
                     prepared_text,
-                    token_budget_stats,
+                    Some(token_reservation),
                     stop.as_ref(),
                     sampling,
                     hook_request,
@@ -1209,7 +1205,7 @@ impl StageOpenAiBackend {
         );
         self.emit_openai_phase("stage.openai_generation_admit", admit_timer, admit_attrs);
         let demand = permit.demand_observation();
-        let token_budget_stats = permit.token_budget_stats();
+        let token_reservation = Arc::clone(&permit.token_budget);
         let backend = self.clone();
         let chat_parse_metadata = prompt.chat_parse_metadata.clone();
         let counted_prompt_tokens = stream_delta_prompt_tokens(&context, prepared_text.as_ref());
@@ -1261,7 +1257,7 @@ impl StageOpenAiBackend {
                 prompt,
                 max_tokens,
                 prepared_text,
-                token_budget_stats,
+                Some(token_reservation),
                 stop.as_ref(),
                 sampling,
                 hook_request,

@@ -7,6 +7,7 @@ use crate::frontend::NativeMtpDraft;
 use crate::frontend::NativeMtpStats;
 use crate::frontend::SpeculativeDecodeConfig;
 use crate::frontend::admission::GenerationTokenBudget;
+use crate::frontend::admission::GenerationTokenReservation;
 use crate::frontend::decode_scheduler::VerifyWindowPipelineStats;
 use crate::frontend::generation::DraftRunner;
 use crate::frontend::generation::GenerationConcurrencyController;
@@ -441,6 +442,7 @@ impl EmbeddedStageZeroGeneration<'_> {
 pub(in crate::frontend) struct SplitMultimodalGeneration<'a> {
     pub(in crate::frontend) prompt: PreparedGenerationPrompt,
     pub(in crate::frontend) max_tokens: GenerationTokenLimit,
+    pub(in crate::frontend) token_reservation: Option<Arc<GenerationTokenReservation>>,
     pub(in crate::frontend) stop: Option<&'a skippy_inference_api::StopSequence>,
     pub(in crate::frontend) sampling: SamplingConfig,
     pub(in crate::frontend) cancellation: Option<&'a skippy_inference_api::CancellationToken>,
@@ -678,6 +680,18 @@ pub(in crate::frontend) struct GeneratedLogprobCandidate {
 }
 
 impl GeneratedText {
+    /// The prompt tokens the model ran, and the time it spent on them. Tokens
+    /// restored from a prefix cache, and the restore, are left out.
+    pub(in crate::frontend) fn executed_prefill(&self) -> (u32, f64) {
+        let tokens = if self.cached_prompt_tokens == 0 && self.suffix_prefill_tokens == 0 {
+            // Paths without a prefix cache report no suffix.
+            self.prompt_tokens
+        } else {
+            self.suffix_prefill_tokens
+        };
+        (tokens, self.prompt_ms - self.restore_ms)
+    }
+
     pub(in crate::frontend) fn usage(&self) -> Usage {
         Usage::new(self.prompt_tokens, self.completion_tokens)
             .with_cached_tokens(self.cached_prompt_tokens)
