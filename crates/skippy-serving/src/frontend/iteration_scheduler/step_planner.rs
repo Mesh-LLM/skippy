@@ -1174,6 +1174,7 @@ mod tests {
         runtime.note_restore(
             CacheRestoreShape {
                 bytes: 4 << 20,
+                staging_bytes: 4 << 20,
                 chain_depth: 1,
             },
             Duration::from_millis(6),

@@ -327,6 +327,7 @@ impl KvStageIntegration {
             &cost,
             &CacheRestoreShape {
                 bytes: shape.bytes,
+                staging_bytes: shape.bytes,
                 chain_depth: shape.chain_depth,
             },
             prefill_tokens,
@@ -379,6 +380,7 @@ impl KvStageIntegration {
             runtime.note_restore(
                 CacheRestoreShape {
                     bytes: restored.logical_bytes,
+                    staging_bytes: restored.logical_bytes,
                     chain_depth: disk.chain_depth,
                 },
                 staging,
