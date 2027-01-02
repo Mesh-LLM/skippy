@@ -360,7 +360,7 @@ fn dispatch_binary_control(
             &message,
             session_key,
             session_id,
-            *io.pending_prefill_replies,
+            io.pending_prefill_replies,
             io.pending_reply_stats,
             io.request_summary,
             io.async_forwarder.as_mut(),

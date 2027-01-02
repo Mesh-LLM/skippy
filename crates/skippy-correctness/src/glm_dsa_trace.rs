@@ -717,7 +717,7 @@ fn start_stage0(
             path_str(config_path)?,
             // The deterministic driver sends one prefill followed by Stop, so
             // require the downstream ACK immediately instead of leaving a
-            // deferred prefill reply that Stop must reject.
+            // deferred prefill reply for Stop to drain.
             "--max-inflight",
             "1",
         ])
