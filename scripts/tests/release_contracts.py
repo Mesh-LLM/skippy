@@ -640,6 +640,9 @@ class ReleaseContract(unittest.TestCase):
         self.env.update({
             "GITHUB_SERVER_URL": "https://github.com",
             "GITHUB_REPOSITORY": "Mesh-LLM/skippy",
+            "GITHUB_REPOSITORY_ID": "12345",
+            "GITHUB_REPOSITORY_OWNER_ID": "67890",
+            "RUNNER_ENVIRONMENT": "github-hosted",
             "GITHUB_WORKFLOW_REF": "Mesh-LLM/skippy/.github/workflows/release.yml@refs/heads/main",
             "GITHUB_REF": "refs/heads/main",
             "GITHUB_SHA": triggering_sha,
@@ -667,6 +670,15 @@ class ReleaseContract(unittest.TestCase):
             first_candidate, triggering_sha=self.base, run_attempt="1"
         )
         first_deps = first_predicate["buildDefinition"]["resolvedDependencies"]
+        self.assertEqual(
+            first_predicate["buildDefinition"]["internalParameters"]["github"],
+            {
+                "event_name": "workflow_dispatch",
+                "repository_id": "12345",
+                "repository_owner_id": "67890",
+                "runner_environment": "github-hosted",
+            },
+        )
         self.assertEqual(first_deps[0]["digest"]["gitCommit"], first_candidate)
         self.assertEqual(
             first_deps[0]["uri"],

@@ -31,6 +31,9 @@ def build_predicate(
     source_sha: str,
     release_tag: str,
     event_name: str,
+    repository_id: str,
+    repository_owner_id: str,
+    runner_environment: str,
     run_id: str,
     run_attempt: str,
 ) -> dict:
@@ -66,6 +69,9 @@ def build_predicate(
             "internalParameters": {
                 "github": {
                     "event_name": event_name,
+                    "repository_id": repository_id,
+                    "repository_owner_id": repository_owner_id,
+                    "runner_environment": runner_environment,
                 }
             },
             "resolvedDependencies": resolved_dependencies,
@@ -96,7 +102,10 @@ def main(argv=None) -> int:
         triggering_sha=os.environ.get("GITHUB_SHA", ""),
         source_sha=args.source_sha,
         release_tag=args.release_tag,
-        event_name=os.environ.get("GITHUB_EVENT_NAME", "workflow_dispatch"),
+        event_name=os.environ["GITHUB_EVENT_NAME"],
+        repository_id=os.environ["GITHUB_REPOSITORY_ID"],
+        repository_owner_id=os.environ["GITHUB_REPOSITORY_OWNER_ID"],
+        runner_environment=os.environ["RUNNER_ENVIRONMENT"],
         run_id=os.environ.get("GITHUB_RUN_ID", "0"),
         run_attempt=os.environ.get("GITHUB_RUN_ATTEMPT", "1"),
     )
