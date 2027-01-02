@@ -183,19 +183,24 @@ impl Whisper {
         } else {
             (None, None)
         };
+        #[cfg(all(feature = "coreml", target_os = "macos", target_arch = "aarch64"))]
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "legacy env knob; migrate to typed config"
+        )]
+        let cpu_retry = (verified
+            || (cfg!(feature = "coreml-cpu-control")
+                && std::env::var_os("ONNX_PACKED_RETRY_ON_CPU").is_some_and(|value| value == "1")))
+        .then(|| CpuRetry {
+            encoder: encoder_path.clone(),
+            decoder: decoder_path.clone(),
+            options: SessionOptions::cpu(options.cpu_threads),
+            sessions: None,
+        });
         Ok(Self {
             encoder,
             #[cfg(all(feature = "coreml", target_os = "macos", target_arch = "aarch64"))]
-            cpu_retry: (verified
-                || (cfg!(feature = "coreml-cpu-control")
-                    && std::env::var_os("ONNX_PACKED_RETRY_ON_CPU")
-                        .is_some_and(|value| value == "1")))
-            .then(|| CpuRetry {
-                encoder: encoder_path.clone(),
-                decoder: decoder_path.clone(),
-                options: SessionOptions::cpu(options.cpu_threads),
-                sessions: None,
-            }),
+            cpu_retry,
             #[cfg(all(feature = "coreml", target_os = "macos", target_arch = "aarch64"))]
             native,
             #[cfg(all(feature = "coreml", target_os = "macos", target_arch = "aarch64"))]

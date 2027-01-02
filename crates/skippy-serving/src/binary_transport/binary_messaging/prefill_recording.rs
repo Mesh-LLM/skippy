@@ -43,7 +43,10 @@ fn prefill_record_plan<'a>(
     )
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "completed prefill recorder threads stage config, runtime, KV, and activation state"
+)]
 pub(super) fn record_completed_prefill(
     config: &StageConfig,
     runtime: &mut RuntimeState,
@@ -92,7 +95,10 @@ pub(super) fn record_completed_prefill(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "full prefill activation recorder threads stage config, runtime, KV, and output state"
+)]
 fn record_full_prefill_with_activations(
     config: &StageConfig,
     runtime: &mut RuntimeState,

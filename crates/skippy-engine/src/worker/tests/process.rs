@@ -131,6 +131,10 @@ fn faulty_serve(fault: Fault, failed: &Arc<AtomicBool>) -> Serve {
 
 #[test]
 #[ignore = "started as a child process by the tests below"]
+#[allow(
+    clippy::disallowed_methods,
+    reason = "test child selects its injected fault through its own env variable"
+)]
 fn worker_process() {
     let Ok(name) = std::env::var(FAULT_VARIABLE) else {
         return;

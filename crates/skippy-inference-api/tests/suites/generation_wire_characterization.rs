@@ -509,6 +509,7 @@ async fn characterize(case: Case) -> Value {
 }
 
 #[tokio::test]
+#[allow(clippy::disallowed_methods, reason = "test checks fixture update env")]
 async fn generation_wire_matches_main_baseline() {
     let mut results = Vec::new();
     for case in chat_cases()

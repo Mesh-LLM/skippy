@@ -1,3 +1,7 @@
+#![allow(
+    clippy::allow_attributes_without_reason,
+    reason = "generated protobuf bindings"
+)]
 #![allow(unknown_lints)]
 #![allow(clippy::all)]
 #![allow(unused_attributes)]

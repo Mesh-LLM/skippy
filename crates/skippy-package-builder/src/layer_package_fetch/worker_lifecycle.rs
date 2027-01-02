@@ -161,6 +161,10 @@ fn cleanup(child: &mut Child, until: Instant) -> Result<()> {
 fn terminate(child: &mut Child) -> Result<()> {
     let group = libc::pid_t::try_from(child.id()).context("worker PID overflow")?;
     // SAFETY: run establishes this freshly spawned child's private process group.
+    #[expect(
+        unsafe_code,
+        reason = "terminates owned worker process group via libc::kill"
+    )]
     if unsafe { libc::kill(-group, libc::SIGKILL) } == -1 {
         let error = std::io::Error::last_os_error();
         if error.raw_os_error() != Some(libc::ESRCH) {

@@ -1051,7 +1051,10 @@ impl StageOpenAiBackend {
         ensure_requested_model(&self.model_id, requested)
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "generation admission threads prompt, limits, sampling, hooks, and request context"
+    )]
     /// Prepare and admit a generation, retaining context and permits in its blocking worker.
     /// Cancellation returns an error while worker-owned leases prevent premature capacity reuse.
     async fn run_generation(
@@ -1145,7 +1148,10 @@ impl StageOpenAiBackend {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "streaming generation admission threads prompt, sampling, hooks, parser flags, and context"
+    )]
     /// Admit streaming generation and retain context and permits in the native worker.
     /// Forward bounded output events and preserve cancellation through stream delivery.
     async fn run_generation_stream(

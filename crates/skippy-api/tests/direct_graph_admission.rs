@@ -1,4 +1,6 @@
 //! Opt-in real native planning gate; the fixture stays outside the repository.
+#![allow(clippy::disallowed_methods, reason = "tests inspect/restore env")]
+
 use skippy_api::{package, source, stage_admission, stage_load};
 use skippy_package_format::{
     PackageManifest, TensorStorage, stage_admission::StageAdmissionDescriptor,

@@ -25,6 +25,10 @@ pub fn require_native_runtime() {
 }
 
 #[cfg(feature = "dynamic-native-runtime")]
+#[allow(
+    clippy::disallowed_methods,
+    reason = "test support locates native runtime bundle from env"
+)]
 fn load_bundle_from_env() -> Result<(), String> {
     const BUNDLE_DIR_ENV: &str = "SKIPPY_NATIVE_RUNTIME_BUNDLE_DIR";
     if crate::native_runtime_loaded() {

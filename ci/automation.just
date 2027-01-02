@@ -70,6 +70,7 @@ automation-contracts: inference-contracts ci-vulkan-contracts engine-check engin
     @PYTHONPATH=scripts "{{ automation_python }}" scripts/tests/upgrade_lifecycle.py
     @PYTHONPATH=scripts "{{ automation_python }}" scripts/tests/upgrade_rehearsal.py
     @PYTHONPATH=scripts "{{ automation_python }}" scripts/tests/graph_contracts.py
+    @PYTHONPATH=scripts "{{ automation_python }}" scripts/tests/native_recipe.py
     @PYTHONPATH=scripts "{{ automation_python }}" scripts/tests/release_contracts.py
     @PYTHONPATH=scripts "{{ automation_python }}" scripts/tests/release_notes_contracts.py
     @PYTHONPATH=scripts "{{ automation_python }}" scripts/tests/trace_compare.py

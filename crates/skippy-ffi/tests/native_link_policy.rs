@@ -1,6 +1,14 @@
 //! When the build script prepares the llama.cpp checkout itself.
 
-#[allow(dead_code)]
+#![allow(
+    clippy::disallowed_methods,
+    reason = "test compiles the build helper, which inspects Cargo/build env"
+)]
+
+#[allow(
+    dead_code,
+    reason = "test exercises only needs_patched_source from the build helper"
+)]
 #[path = "../build/native_link.rs"]
 mod native_link;
 

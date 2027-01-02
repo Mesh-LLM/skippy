@@ -1,7 +1,14 @@
 //! The build script's reading of paths printed by a Windows bash.
 #![cfg(windows)]
+#![allow(
+    clippy::disallowed_methods,
+    reason = "build helper module inspects Cargo/build env"
+)]
 
-#[allow(dead_code)]
+#[allow(
+    dead_code,
+    reason = "test exercises only posix_drive_path from build helper"
+)]
 #[path = "../build/native_link.rs"]
 mod native_link;
 

@@ -5,6 +5,10 @@ const DEFAULT_STAGE_REPLY_TIMEOUT_SECS: u64 = 30;
 const MIN_STAGE_REPLY_TIMEOUT_SECS: u64 = 1;
 const MAX_STAGE_REPLY_TIMEOUT_SECS: u64 = 60 * 60;
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "legacy env knob; migrate to RuntimeConfig/StageConfig"
+)]
 pub(in crate::frontend) fn stage_reply_timeout() -> Duration {
     stage_reply_timeout_from(std::env::var(STAGE_REPLY_TIMEOUT_ENV).ok().as_deref())
 }

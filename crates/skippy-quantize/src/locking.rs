@@ -15,7 +15,10 @@ pub fn with_manifest_lock<T>(
 
 struct ManifestLock {
     path: PathBuf,
-    #[allow(dead_code)]
+    #[allow(
+        dead_code,
+        reason = "held open to keep advisory file lock alive until Drop"
+    )]
     file: File,
 }
 

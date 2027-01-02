@@ -187,7 +187,10 @@ fn archive_page_layout(
     })
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "internal KV component layout constructor mirroring ABI fields"
+)]
 fn kv_component_layout(
     value_type: fn(u32) -> Result<ValueType>,
     token_count: u64,

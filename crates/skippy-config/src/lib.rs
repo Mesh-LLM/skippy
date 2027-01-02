@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 //! Standalone Skippy settings, shared by the CLI and serving.
 //!
 //! This crate sits below serving and the lifecycle API: it depends only on

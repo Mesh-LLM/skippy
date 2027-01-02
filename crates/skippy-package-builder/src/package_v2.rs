@@ -471,7 +471,10 @@ fn metadata_descriptors_match(
         })
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "artifact emission passes source inventory, plan, and hook inputs explicitly"
+)]
 fn emit_payload_artifact(
     source: &ModelSource,
     source_tensors: &BTreeMap<String, TensorLocation>,

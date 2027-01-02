@@ -15,7 +15,11 @@ pub mod cpu;
 #[cfg(test)]
 mod tests;
 
-#[allow(renamed_and_removed_lints)]
+#[allow(
+    renamed_and_removed_lints,
+    clippy::allow_attributes_without_reason,
+    reason = "generated Core ML protobuf bindings"
+)]
 mod bindings {
     include!(concat!(env!("OUT_DIR"), "/coreml_program/mod.rs"));
 }

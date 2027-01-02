@@ -13,6 +13,7 @@ pub fn normalise(value: Result<String, VarError>) -> Option<String> {
 /// recipe assigns all four variables identically and unconditionally, so an
 /// empty value is the recipe's spelling of "not supplied" and must behave
 /// exactly like unset.
+#[allow(clippy::disallowed_methods, reason = "test inspects env")]
 pub fn model_env(variable: &str) -> Option<String> {
     normalise(std::env::var(variable))
 }

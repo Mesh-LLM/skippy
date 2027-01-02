@@ -33,6 +33,19 @@ for visual changes when relevant.
 
 Explain material architecture changes and why they are needed.
 
+## Design invariants & handoff notes (if applicable)
+
+Record intent that another contributor or agent picking up this PR (for CI
+fixes, rebases, or review follow-ups) must preserve:
+
+- **Invariants that must hold:** types, ownership, lock discipline, `unsafe`
+  boundaries, or fail-closed behaviour established here.
+- **Do not hack around with:** rejected shortcuts (for example, bare
+  `#[allow(...)]`, silent fallbacks / library `eprintln!`, coupled `bool`
+  flags, or ambient `env::var` reads).
+- **Planned follow-up / stacked seams:** staged types or helpers consumed by
+  the next PR in the stack (link the follow-up PR or card).
+
 ## Compatibility (if applicable)
 
 Describe ABI, API, wire/hash, model/runtime, or artifact compatibility impact

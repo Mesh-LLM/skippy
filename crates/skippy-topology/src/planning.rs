@@ -263,7 +263,10 @@ pub fn plan_balanced_accepted_contiguous(
     Ok(plan)
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "recursive split search threads accumulator and bounds"
+)]
 fn choose_balanced_splits(
     accepted: &[u32],
     remaining: usize,

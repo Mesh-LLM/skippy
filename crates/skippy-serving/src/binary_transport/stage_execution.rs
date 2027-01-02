@@ -50,6 +50,10 @@ pub(in crate::binary_transport) const CLIENT_READY_HELLO_OPT_IN_PEEK: Duration =
     Duration::from_millis(CLIENT_READY_HELLO_OPT_IN_PEEK_MS);
 const DOWNSTREAM_SHUTDOWN_POLL: Duration = Duration::from_millis(100);
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "legacy env knob; migrate to RuntimeConfig/StageConfig"
+)]
 pub(in crate::binary_transport) fn warm_downstream_preconnect_policy() -> WarmPreconnectPolicy {
     warm_downstream_preconnect_policy_from(
         env::var("SKIPPY_BINARY_WARM_PRECONNECT").ok().as_deref(),
@@ -314,6 +318,10 @@ pub(in crate::binary_transport) fn consume_optional_client_ready_hello(
     Ok(())
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "legacy env knob; migrate to RuntimeConfig/StageConfig"
+)]
 pub(in crate::binary_transport) fn client_ready_hello_enabled() -> bool {
     env::var(CLIENT_READY_HELLO_ENV)
         .map(|value| matches!(value.as_str(), "1" | "true" | "TRUE" | "yes" | "on"))
@@ -925,6 +933,10 @@ pub(in crate::binary_transport) fn resolve_last_stage_decode_batch(
     }
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "legacy env knob; migrate to RuntimeConfig/StageConfig"
+)]
 pub(in crate::binary_transport) fn last_stage_decode_batch_enabled(planned: Option<bool>) -> bool {
     resolve_last_stage_decode_batch(
         std::env::var(LAST_STAGE_DECODE_BATCH_ENV).ok().as_deref(),

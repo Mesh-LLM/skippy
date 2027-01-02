@@ -1,3 +1,8 @@
+#![allow(
+    clippy::disallowed_methods,
+    reason = "parity test harness reads model fixture env"
+)]
+
 use std::{
     collections::BTreeSet,
     fs,
@@ -1456,7 +1461,10 @@ enum StatePayload {
     },
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "parity test helper passes stage bounds and activation frames"
+)]
 fn verify_suffix_prefill_after_restore(
     target: &StageModel,
     payload: &StatePayload,

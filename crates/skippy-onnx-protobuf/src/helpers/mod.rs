@@ -123,6 +123,10 @@ impl TensorProto {
                 }
                 DataType::UINT32 => {
                     let u64_slice: &[u64] = &self.uint64_data;
+                    #[expect(
+                        unsafe_code,
+                        reason = "reinterprets packed protobuf integer backing slice"
+                    )]
                     let u32_slice: &[u32] = unsafe {
                         core::slice::from_raw_parts(
                             u64_slice.as_ptr() as *const u32,
@@ -142,6 +146,10 @@ impl TensorProto {
                 }
                 DataType::INT8 => {
                     let i32_slice: &[i32] = &self.int32_data;
+                    #[expect(
+                        unsafe_code,
+                        reason = "reinterprets packed protobuf integer backing slice"
+                    )]
                     let i8_slice: &[i8] = unsafe {
                         core::slice::from_raw_parts(
                             i32_slice.as_ptr() as *const i8,
@@ -152,6 +160,10 @@ impl TensorProto {
                 }
                 DataType::INT16 => {
                     let i32_slice: &[i32] = &self.int32_data;
+                    #[expect(
+                        unsafe_code,
+                        reason = "reinterprets packed protobuf integer backing slice"
+                    )]
                     let i16_slice: &[i16] = unsafe {
                         core::slice::from_raw_parts(
                             i32_slice.as_ptr() as *const i16,

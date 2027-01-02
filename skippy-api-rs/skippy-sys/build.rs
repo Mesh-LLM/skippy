@@ -1,3 +1,4 @@
+#![allow(clippy::disallowed_methods, reason = "build script reads Cargo/build env")]
 //! Builds skippy_api (core + llama backend) with CMake, compiles the cxx
 //! facade against it, and tells Cargo what to link.
 //!

@@ -28,7 +28,10 @@ pub(in crate::frontend) enum NativeMtpVerifyWindowControl {
 }
 
 impl StageOpenAiBackend {
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "native MTP verify window threads request, stream, scheduler, and draft state"
+    )]
     pub(in crate::frontend) fn execute_native_mtp_verify_window(
         &self,
         request: &EmbeddedStageZeroGeneration<'_>,
@@ -657,6 +660,10 @@ struct VerifyAdoptionInputs<'a> {
     can_decode_next: bool,
 }
 
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "legacy bool flags; replace with enum or typestate"
+)]
 struct VerifyAdoption {
     verify_next_mtp_draft: Option<NativeMtpDraft>,
     verify_next_mtp_draft_available: bool,
@@ -804,6 +811,10 @@ struct VerifyWindowObservation<'a> {
 
 /// Whether stage 0 asks a split DFlash final stage for an early verdict.
 /// On unless `SKIPPY_DFLASH_EARLY_VERDICT=0`.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "legacy env knob; migrate to RuntimeConfig/StageConfig"
+)]
 fn early_verdict_enabled() -> bool {
     early_verdict_enabled_from(std::env::var("SKIPPY_DFLASH_EARLY_VERDICT").ok().as_deref())
 }
@@ -815,6 +826,10 @@ fn early_verdict_enabled_from(value: Option<&str>) -> bool {
 /// What a verify reply's draft can be checked against before it becomes the
 /// next proposal.
 #[derive(Clone, Copy)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "legacy bool flags; replace with enum or typestate"
+)]
 struct VerifyNextDraft {
     buffer_exhausted: bool,
     fully_accepted_window: bool,

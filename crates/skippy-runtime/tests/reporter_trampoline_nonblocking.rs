@@ -15,6 +15,10 @@
 //! A separate integration binary because it installs a counting global
 //! allocator, which would otherwise instrument every other test in the
 //! crate.
+#![allow(
+    unsafe_code,
+    reason = "test installs counting GlobalAlloc and exercises FFI trampoline"
+)]
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;

@@ -86,10 +86,10 @@ pub(crate) fn unread_prefill_chunk_warning(
 pub(crate) fn stage_prefill_admission(
     config: &StageConfig,
     configured: StagePrefillAdmission,
+    env_value: Option<&str>,
 ) -> CacheSchedulingPolicy {
-    let env_value = std::env::var(PREFILL_ADMISSION_ENV).ok();
-    let admission = resolve_prefill_admission(env_value.as_deref(), configured);
-    warn_on_unread_prefill_chunk(env_value.as_deref(), admission, config);
+    let admission = resolve_prefill_admission(env_value, configured);
+    warn_on_unread_prefill_chunk(env_value, admission, config);
     admission
 }
 

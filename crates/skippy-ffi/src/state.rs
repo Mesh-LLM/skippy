@@ -4,7 +4,10 @@ use crate::bindings;
 
 pub type KvPageComponentDesc = bindings::skippy::skippy_kv_page_component_desc;
 
-#[allow(clippy::derivable_impls)]
+#[allow(
+    clippy::derivable_impls,
+    reason = "explicit Default impl for bindgen-generated FFI type"
+)]
 impl Default for KvPageComponentDesc {
     fn default() -> Self {
         Self {
@@ -60,7 +63,10 @@ pub type KvPageComponentRole = bindings::skippy::skippy_kv_page_component_role;
 pub type KvPageDesc = bindings::skippy::skippy_kv_page_desc;
 pub type KvPageChunk = bindings::skippy::skippy_kv_page_chunk;
 
-#[allow(clippy::derivable_impls)]
+#[allow(
+    clippy::derivable_impls,
+    reason = "explicit Default impl for bindgen-generated FFI type"
+)]
 impl Default for KvPageDesc {
     fn default() -> Self {
         Self {

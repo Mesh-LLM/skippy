@@ -73,6 +73,10 @@ const RECENT_ROW_SAMPLES: usize = 5;
 /// Whether drafting is weighed from each block's expected advantage and every
 /// row count is priced from its recent windows. On unless
 /// `SKIPPY_DFLASH_CHOOSER=0`.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "legacy env knob; migrate to RuntimeConfig/StageConfig"
+)]
 pub(super) fn chooser_enabled() -> bool {
     static ENABLED: OnceLock<bool> = OnceLock::new();
     *ENABLED.get_or_init(|| std::env::var("SKIPPY_DFLASH_CHOOSER").ok().as_deref() != Some("0"))
@@ -80,6 +84,10 @@ pub(super) fn chooser_enabled() -> bool {
 
 /// Whether the chooser may skip drafting. `SKIPPY_DFLASH_DRAFT_GATE=0` drafts
 /// a block on every step.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "legacy env knob; migrate to RuntimeConfig/StageConfig"
+)]
 fn draft_gate_enabled() -> bool {
     static ENABLED: OnceLock<bool> = OnceLock::new();
     *ENABLED.get_or_init(|| std::env::var("SKIPPY_DFLASH_DRAFT_GATE").ok().as_deref() != Some("0"))
@@ -88,6 +96,10 @@ fn draft_gate_enabled() -> bool {
 /// Whether windows come in three sizes only. `SKIPPY_DFLASH_ROW_LADDER=0`
 /// lets a window verify any number of rows, which pays only with a parked
 /// graph per row count (`LLAMA_GRAPH_SLOTS`).
+#[expect(
+    clippy::disallowed_methods,
+    reason = "legacy env knob; migrate to RuntimeConfig/StageConfig"
+)]
 fn row_ladder_enabled() -> bool {
     static ENABLED: OnceLock<bool> = OnceLock::new();
     *ENABLED.get_or_init(|| std::env::var("SKIPPY_DFLASH_ROW_LADDER").ok().as_deref() != Some("0"))

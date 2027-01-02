@@ -45,7 +45,10 @@ use std::net::TcpStream;
 use std::sync::Arc;
 use std::time::Instant;
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "binary connection handler threads stage config, transport, scheduler, and session state"
+)]
 pub(super) fn handle_binary_connection(
     config: &StageConfig,
     sessions: Option<&dyn StageSessions>,
@@ -106,7 +109,10 @@ pub(super) fn handle_binary_connection(
 }
 
 /// Process one stage connection's control and execution messages with session cleanup.
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "binary message loop threads stage config, transport, scheduler, and session state"
+)]
 fn handle_binary_connection_messages(
     config: &StageConfig,
     sessions: Option<&dyn StageSessions>,

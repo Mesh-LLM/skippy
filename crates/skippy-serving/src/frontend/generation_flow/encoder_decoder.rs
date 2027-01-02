@@ -13,7 +13,10 @@ use crate::frontend::util::openai_backend_error;
 use super::LocalSessionCleanupGuard;
 
 impl StageOpenAiBackend {
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "encoder-decoder generation threads tokens, sampling, chat metadata, cancellation, and callback"
+    )]
     /// Encode once, decode bounded tokens, and clean up the exclusive session on every exit.
     pub(super) fn generate_encoder_decoder_tokens(
         &self,

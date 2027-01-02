@@ -1,3 +1,8 @@
+#![allow(
+    clippy::disallowed_methods,
+    reason = "integration test reads child-process coordination env"
+)]
+
 use std::{env, fs, process::Command};
 
 use skippy_trace::{Frame, SpanContext};

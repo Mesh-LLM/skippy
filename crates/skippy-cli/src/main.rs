@@ -1,3 +1,8 @@
+#![allow(
+    clippy::disallowed_methods,
+    reason = "CLI binary reads user/runtime environment"
+)]
+
 mod analytics;
 mod cli;
 mod conversion;
@@ -87,6 +92,10 @@ fn run_application(cli: Cli, startup_warnings: Vec<String>) -> std::process::Exi
     }
 }
 
+#[expect(
+    unsafe_code,
+    reason = "single-threaded startup env setup before Tokio runtime"
+)]
 fn prepare_model_download_directories() -> Vec<String> {
     let _ = skippy_model_hf::configure_hf_tls_provider();
     match skippy_model_hf::prepare_cli_download_directories() {

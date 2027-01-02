@@ -1010,7 +1010,10 @@ fn per_connection_report_path(
     Some(base.with_file_name(format!("{stem}-{connection_index}{extension}")))
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "remote handoff connection handler takes per-session context"
+)]
 fn handle_receiver_connection(
     model: &StageModel,
     args: &RemoteHandoffArgs,

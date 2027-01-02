@@ -15,6 +15,7 @@ use std::{
     time::{Duration, Instant},
 };
 #[derive(Args, Serialize)]
+#[allow(clippy::struct_excessive_bools, reason = "clap CLI flags")]
 pub(super) struct Options {
     #[arg(long)]
     pub repo: String,

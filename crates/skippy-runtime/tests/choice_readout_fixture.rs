@@ -1,3 +1,5 @@
+#![allow(clippy::disallowed_methods, reason = "tests inspect/restore env")]
+
 use std::path::PathBuf;
 
 use serde::Deserialize;

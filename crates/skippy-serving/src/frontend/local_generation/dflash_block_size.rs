@@ -35,6 +35,10 @@ pub(super) enum WindowSizing {
 /// sizes windows after drafting only for a draft that reports its confidence
 /// in each token (a DFlash2 selector), and sizes blocks before drafting for
 /// every other draft.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "legacy env knob; migrate to RuntimeConfig/StageConfig"
+)]
 pub(super) fn window_sizing(reports_confidences: bool) -> WindowSizing {
     window_sizing_by(
         std::env::var("SKIPPY_DFLASH_ADAPTIVE").ok().as_deref(),

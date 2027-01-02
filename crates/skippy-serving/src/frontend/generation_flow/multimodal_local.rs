@@ -175,7 +175,10 @@ impl StageOpenAiBackend {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "multimodal generation threads prompt, limits, sampling, hooks, cancellation, and callback"
+    )]
     pub(in crate::frontend) fn generate_multimodal_text(
         &self,
         prompt: PreparedGenerationPrompt,
@@ -379,7 +382,10 @@ impl StageOpenAiBackend {
         collector.finish(prefill_token_count, GenerationCacheStats::default())
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "media prefill threads prompt, limits, sampling, reservation, and cancellation"
+    )]
     fn prefill_local_media(
         &self,
         prompt: &PreparedGenerationPrompt,

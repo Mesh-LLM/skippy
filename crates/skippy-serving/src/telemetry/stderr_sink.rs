@@ -26,6 +26,10 @@ static STDERR_SINK: OnceLock<bool> = OnceLock::new();
 ///
 /// Read once: this is consulted on the record and lookup paths, which run per
 /// request.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "legacy env knob; migrate to RuntimeConfig/StageConfig"
+)]
 pub(super) fn stderr_sink_enabled() -> bool {
     *STDERR_SINK.get_or_init(|| {
         stderr_sink_enabled_from_value(env::var("SKIPPY_TELEMETRY_STDERR").ok().as_deref())

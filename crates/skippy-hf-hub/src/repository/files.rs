@@ -22,7 +22,7 @@ use bytes::Bytes;
 use futures::stream::Stream;
 use serde::{Deserialize, Serialize};
 
-#[allow(unused_imports)] // used by intra-doc links
+#[allow(unused_imports, reason = "used by intra-doc links")]
 use super::HFRepository;
 use crate::constants;
 #[cfg(not(target_family = "wasm"))]

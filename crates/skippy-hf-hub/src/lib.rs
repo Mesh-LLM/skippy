@@ -194,11 +194,19 @@
 //! - `blocking` — enables the synchronous `*Sync` handles.
 //! - `socks` — enables SOCKS proxy support in the underlying HTTP client (forwards to `reqwest/socks`).
 
+#![forbid(unsafe_code)]
+#![allow(
+    clippy::disallowed_methods,
+    reason = "HF Hub client reads HF_TOKEN, HF_ENDPOINT, and cache env vars at the boundary"
+)]
 #![cfg_attr(docsrs, feature(doc_cfg))]
 // With the fs/tokio-dependent modules cfg-gated out on wasm, many shared
 // helpers are reachable only from native call sites and would each warn as
 // `dead_code`; allow them wholesale.
-#![cfg_attr(target_family = "wasm", allow(dead_code))]
+#![cfg_attr(
+    target_family = "wasm",
+    allow(dead_code, reason = "native-only helpers unused on wasm")
+)]
 
 mod client;
 pub(crate) mod constants;

@@ -2,7 +2,10 @@ use super::*;
 use crate::kv_integration::{KvLifecycleEvent, ResidentMissDiagnosis, ResidentMissReason};
 
 impl StageOpenAiBackend {
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "KV lookup/restore threads integration handle, runtime mutation, prepared state, and stats"
+    )]
     pub(super) fn lookup_and_restore_kv(
         &self,
         kv: &KvStageIntegration,

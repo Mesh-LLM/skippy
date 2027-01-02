@@ -78,6 +78,10 @@ impl SplitMode {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "legacy bool flags; replace with enum or typestate"
+)]
 pub struct RuntimeConfig {
     pub stage_index: u32,
     pub layer_start: u32,

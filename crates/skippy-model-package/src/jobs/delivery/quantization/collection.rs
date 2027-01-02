@@ -11,6 +11,10 @@ use crate::{
     snapshot_promotion::regular_publication::Publisher,
 };
 #[derive(Serialize)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "legacy bool flags; replace with enum or typestate"
+)]
 pub struct CollectedQuantization {
     pub job_id: String,
     pub monitor: MonitorReceipt,

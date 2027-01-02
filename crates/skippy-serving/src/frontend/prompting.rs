@@ -413,7 +413,10 @@ impl StageOpenAiBackend {
         Ok(token_ids.last().copied())
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "generation hook runner threads session, hook request/runtime, counters, and signal state"
+    )]
     pub(super) fn maybe_run_generation_hooks(
         &self,
         session_id: &str,

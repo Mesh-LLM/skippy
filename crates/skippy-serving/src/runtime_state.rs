@@ -58,6 +58,13 @@ pub struct RuntimeLaunchOverrides {
     pub receipts_enabled: bool,
 }
 
+#[cfg_attr(
+    test,
+    expect(
+        clippy::struct_excessive_bools,
+        reason = "legacy bool flags; test-only bool pushes count above 3"
+    )
+)]
 pub struct RuntimeState {
     pub model: StageModel,
     runtime_lane_admission: Arc<lane_admission::RuntimeLaneAdmission>,

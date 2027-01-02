@@ -946,6 +946,10 @@ mod tests {
     }
 
     #[test]
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "test spawns a child process and reads its own env marker"
+    )]
     fn a_killed_install_is_cleaned_up_by_the_next_one() {
         use std::io::BufRead;
 

@@ -3,6 +3,8 @@
 //! Image preprocessing / tokenization, all graph outputs and task postprocessing
 //! are included. Task logic here does not change the shared backend policy.
 
+#![allow(unsafe_code, reason = "benchmark queries peak RSS via libc::getrusage")]
+
 use std::{
     collections::BTreeSet,
     path::PathBuf,

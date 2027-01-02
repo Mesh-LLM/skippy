@@ -182,9 +182,15 @@ pub(crate) struct OffPrimaryIngestReceipt {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum OffPrimaryExecutionDisposition {
     Executed,
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    #[cfg_attr(
+        not(target_os = "macos"),
+        allow(dead_code, reason = "constructed by macOS ANE off-primary draft paths")
+    )]
     StaleBeforeExecution,
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    #[cfg_attr(
+        not(target_os = "macos"),
+        allow(dead_code, reason = "constructed by macOS ANE off-primary draft paths")
+    )]
     CancelledBeforeMutation,
 }
 
@@ -207,6 +213,10 @@ pub(crate) struct DisarmedOffPrimaryDraft {
 /// its owning session; dropping it uncommitted aborts the backend lane for
 /// `(seq_id, ane_lane_generation)`.
 #[must_use = "off-primary draft outcome must be committed back to the session"]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "legacy bool flags; replace with enum or typestate"
+)]
 pub struct UncommittedOffPrimaryDraft {
     link_id: u64,
     link_generation: SessionLinkGeneration,
@@ -269,7 +279,10 @@ impl UncommittedOffPrimaryDraft {
         }
     }
 
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    #[cfg_attr(
+        not(target_os = "macos"),
+        allow(dead_code, reason = "called by macOS ANE off-primary draft paths")
+    )]
     pub(crate) fn new_disarmed(
         link_id: u64,
         link_generation: SessionLinkGeneration,
@@ -457,12 +470,18 @@ impl OffPrimaryDraftJob {
         self.0.batch_group_id()
     }
 
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    #[cfg_attr(
+        not(target_os = "macos"),
+        allow(dead_code, reason = "called by macOS ANE off-primary draft paths")
+    )]
     pub(crate) fn concrete_type_id(&self) -> Option<TypeId> {
         self.0.concrete_type_id()
     }
 
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    #[cfg_attr(
+        not(target_os = "macos"),
+        allow(dead_code, reason = "called by macOS ANE off-primary draft paths")
+    )]
     pub(crate) fn into_any(self) -> Option<Box<dyn Any + Send>> {
         self.0.into_any()
     }
