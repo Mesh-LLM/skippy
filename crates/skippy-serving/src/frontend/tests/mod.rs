@@ -13,7 +13,9 @@ pub(super) use crate::kv_integration::PrefillKvIdentity;
 pub(super) use crate::kv_integration::{
     KvLifecycleEvent, KvLifecycleObserver, KvStageIntegration, proactive_eviction_attrs,
 };
-pub(super) use crate::runtime_state::{load_runtime, reject_unsupported_staged_workload};
+pub(super) use crate::runtime_state::{
+    RuntimeState, load_runtime, reject_unsupported_staged_workload,
+};
 pub(super) use crate::telemetry::Telemetry;
 pub(super) use anyhow::{Context as _, Result, anyhow, bail};
 pub(super) use async_trait::async_trait;
@@ -53,6 +55,7 @@ pub(super) use tokio::sync::Semaphore;
 mod cache_publication;
 pub(in crate::frontend) mod causal_decisions;
 mod chat_stream_deltas;
+mod continued_text;
 mod deferred_tools;
 mod draft_runtime;
 pub(in crate::frontend) mod enc_dec_lane_admission;

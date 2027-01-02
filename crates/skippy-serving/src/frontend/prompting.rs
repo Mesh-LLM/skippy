@@ -143,6 +143,12 @@ impl StageOpenAiBackend {
                 && !generation_prompt_opens_reasoning(prepared.chat_parse_metadata.as_deref())
             {
                 prepared.text.push_str(&continued);
+                // After blank text the model still starts its answer.
+                if !continued.trim().is_empty() {
+                    prepared.chat_parse_metadata = prepared
+                        .chat_parse_metadata
+                        .map(|metadata| self.with_continued_text(request, metadata));
+                }
                 return Ok(prepared);
             }
         }
@@ -317,6 +323,27 @@ impl StageOpenAiBackend {
         })
     }
 
+    /// Marks the metadata of a prompt that ends in the middle of an answer.
+    pub(super) fn with_continued_text(
+        &self,
+        request: &GenerationRequest,
+        metadata: String,
+    ) -> String {
+        let added = self
+            .parse_chat_output("", request, Some(&metadata), true)
+            .ok()
+            .flatten()
+            .and_then(|message| message.content)
+            .unwrap_or_default();
+        match serde_json::from_str(&metadata) {
+            Ok(Value::Object(mut fields)) => {
+                fields.insert(CONTINUES_TEXT.into(), Value::String(added));
+                Value::Object(fields).to_string()
+            }
+            _ => metadata,
+        }
+    }
+
     pub(super) fn parse_chat_output(
         &self,
         text: &str,
@@ -339,11 +366,9 @@ impl StageOpenAiBackend {
         metadata: &str,
         is_partial: bool,
     ) -> InferenceResult<Option<ParsedChatMessage>> {
-        if serde_json::from_str::<Value>(metadata)
-            .ok()
-            .and_then(|value| value.get("skip_chat_parsing").and_then(Value::as_bool))
-            .unwrap_or(false)
-        {
+        let fields = serde_json::from_str::<Value>(metadata).unwrap_or_default();
+        let is_set = |name| fields.get(name).and_then(Value::as_bool).unwrap_or(false);
+        if is_set("skip_chat_parsing") {
             return Ok(Some(ParsedChatMessage {
                 content: Some(text.to_string()),
                 reasoning_content: None,
@@ -360,10 +385,25 @@ impl StageOpenAiBackend {
             return Ok(parse_emulated_chat_output(text, request, is_partial));
         }
 
+        // The parser reads `text` as the start of an answer: it can skip the
+        // whitespace there, or take the end of the generation prompt for more
+        // of it. In the middle of an answer that whitespace is the model's.
+        let added = fields.get(CONTINUES_TEXT).and_then(Value::as_str);
+        let (space, text) = if added.is_some() {
+            text.split_at(text.len() - text.trim_start().len())
+        } else {
+            ("", text)
+        };
         let parsed_json = model
             .parse_chat_response_json(text, metadata, is_partial)
             .map_err(openai_backend_error)?;
-        Ok(parsed_chat_message_from_json(&parsed_json, request))
+        let mut parsed = parsed_chat_message_from_json(&parsed_json, request);
+        if let (Some(added), Some(message)) = (added, &mut parsed) {
+            let content = message.content.as_deref().unwrap_or_default();
+            let content = content.strip_prefix(added).unwrap_or(content);
+            message.content = Some([space, content].concat()).filter(|text| !text.is_empty());
+        }
+        Ok(parsed)
     }
 
     pub(super) fn tokenize(&self, prompt: &str) -> InferenceResult<Vec<i32>> {
@@ -585,6 +625,10 @@ fn prefill_at_content_boundary(with_generation_prompt: &str, probe_render: &str)
         .strip_prefix(with_generation_prompt)
         .is_some_and(|rest| rest.starts_with(CONTENT_PROBE))
 }
+
+/// In the chat metadata of a prompt that ends in the middle of an answer: the
+/// content its parser reads before the model writes anything.
+const CONTINUES_TEXT: &str = "continues_text";
 
 /// Whether the rendered generation prompt ends inside a reasoning block: it
 /// contains the template's thinking start tag and no end tag after it.
