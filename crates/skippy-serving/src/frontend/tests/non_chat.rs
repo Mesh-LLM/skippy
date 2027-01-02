@@ -359,6 +359,57 @@ fn certify_packed_embedding(backend: &StageOpenAiBackend, output_dimensions: u32
         let single = runtime.embed(SESSION, tokens, dimensions)?;
         assert_vectors_close(&single, &packed[index]);
     }
+    // A pooled encoder may have no runtime memory. Reset must still return
+    // its lane to the idle pool, and the next request must not see old rows.
+    let count = max_inputs.min(16).min((max_tokens / 7).max(2));
+    let mut previous: Option<Vec<Vec<f32>>> = None;
+    for round in 0..2 {
+        let dropped = runtime.drop_session_timed(SESSION)?;
+        assert!(dropped.reset_session);
+        assert!(!dropped.lane_discarded, "{:?}", dropped.lane_discard_reason);
+        assert_eq!(dropped.stats_after.idle_sessions, 1);
+        runtime.admit_session_batch_size(SESSION)?;
+        let inputs: Vec<Vec<i32>> = (0..count)
+            .map(|index| {
+                let mut tokens = vec![3_i32, 4, 5];
+                tokens.extend(std::iter::repeat_n(
+                    6 + i32::from(round == 1 && index == 0),
+                    index % 4 + 1,
+                ));
+                tokens
+            })
+            .collect();
+        assert!(inputs.iter().map(Vec::len).sum::<usize>() <= max_tokens);
+        let pack: Vec<&[i32]> = inputs.iter().map(Vec::as_slice).collect();
+        let packed = runtime.embed_batch(SESSION, &pack, dimensions)?;
+        assert_eq!(packed.len(), inputs.len());
+        for index in 0..inputs.len() {
+            assert_eq!(packed[index].len(), dimensions);
+            let norm = packed[index]
+                .iter()
+                .map(|value| value * value)
+                .sum::<f32>()
+                .sqrt();
+            assert!((norm - 1.0).abs() <= 1e-4, "packed embedding norm {norm}");
+            if let Some(previous) = &previous {
+                if index == 0 {
+                    assert!(
+                        packed[index]
+                            .iter()
+                            .zip(&previous[index])
+                            .any(|(left, right)| (left - right).abs() > 1e-5),
+                        "changed input retained the previous embedding"
+                    );
+                } else {
+                    assert_vectors_close(&packed[index], &previous[index]);
+                }
+            }
+        }
+        previous = Some(packed);
+    }
+    let dropped = runtime.drop_session_timed(SESSION)?;
+    assert!(!dropped.lane_discarded, "{:?}", dropped.lane_discard_reason);
+    assert_eq!(dropped.stats_after.idle_sessions, 1);
     Ok(())
 }
 
@@ -626,6 +677,7 @@ async fn real_non_chat_class_smoke_when_fixture_is_set() -> Result<()> {
     let Some(fixture) = workload_fixture()? else {
         return Ok(());
     };
+    skippy_runtime::test_support::require_native_runtime();
     let backend =
         support::local_openai_backend(workload_stage_config(&fixture), fixture.model_id.clone())?;
     // API workload class and native execution mode are different: these OCR
