@@ -601,6 +601,8 @@ impl InferenceBackend for StageOpenAiBackend {
                                     "read packed embedding capacity: {error:#}"
                                 ))
                             })?;
+                        let serial_diagnostic = non_chat::serial_embedding_diagnostic_enabled();
+                        let max_inputs = if serial_diagnostic { 1 } else { max_inputs };
                         non_chat::collect_packed_embeddings(
                             &token_inputs,
                             max_inputs,
@@ -611,6 +613,12 @@ impl InferenceBackend for StageOpenAiBackend {
                                 // each vector the way an MRL model does, so a packed
                                 // batch and a lone input answer identically.
                                 let values = match work {
+                                    non_chat::EmbeddingRun::Pack(pack) if serial_diagnostic => pack
+                                        .iter()
+                                        .map(|tokens| {
+                                            runtime.embed(session_id, tokens, native_width)
+                                        })
+                                        .collect::<anyhow::Result<Vec<_>>>()?,
                                     non_chat::EmbeddingRun::Pack(pack) => {
                                         runtime.embed_batch(session_id, pack, native_width)?
                                     }

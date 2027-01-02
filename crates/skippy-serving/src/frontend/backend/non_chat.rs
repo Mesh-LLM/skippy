@@ -4,6 +4,16 @@ use skippy_inference_api::{
     MAX_EMBEDDING_INPUT_TOKENS, MAX_EMBEDDING_REQUEST_TOKENS, embedding_input_error,
 };
 
+/// Keep a serial control in the same binary for paired embedding measurements.
+/// The default is the packed native path; only an explicit diagnostic opt-in
+/// decodes each input separately.
+pub(super) fn serial_embedding_diagnostic_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| {
+        std::env::var("SKIPPY_EMBEDDING_SERIAL_DIAGNOSTIC").is_ok_and(|value| value == "1")
+    })
+}
+
 /// Refuse token ids the native vocabulary lookup cannot index, and bound the
 /// whole request, before any decode runs.
 ///

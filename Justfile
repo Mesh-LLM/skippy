@@ -117,6 +117,16 @@ embedding-serving-test bundle_root:
     @SKIPPY_NATIVE_RUNTIME_BUNDLE_DIR="$1" cargo test --locked --offline -p skippy-serving --features dynamic-native-runtime
 
 [positional-arguments]
+embedding-serving-fixture bundle_root:
+    @SKIPPY_NATIVE_RUNTIME_BUNDLE_DIR="$1" cargo test --locked --offline -p skippy-serving --features dynamic-native-runtime --lib real_non_chat_class_smoke_when_fixture_is_set -- --nocapture
+
+embedding-serving-clippy:
+    @cargo clippy --locked --offline -p skippy-serving --features dynamic-native-runtime --all-targets -- --no-deps -D warnings
+
+embedding-serving-check:
+    @cargo check --locked --offline -p skippy-serving --features dynamic-native-runtime
+
+[positional-arguments]
 embedding-consumer-check *args:
     @python3 scripts/embedding-consumer.py check "$@"
 

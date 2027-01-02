@@ -1,0 +1,47 @@
+From 4387e9162fe0ba9053f4dce85ba64f8638cfef1a Mon Sep 17 00:00:00 2001
+From: Skippy CI <ci@skippy.local>
+Date: Sat, 2 Jan 2027 18:30:57 +1100
+Subject: [PATCH] fix(skippy): reset stateless embedding lanes without runtime
+ memory
+
+---
+ src/skippy/session.cpp | 9 +++++++--
+ 1 file changed, 7 insertions(+), 2 deletions(-)
+
+diff --git a/src/skippy/session.cpp b/src/skippy/session.cpp
+index 98a3d4439..c6fd09d0e 100644
+--- a/src/skippy/session.cpp
++++ b/src/skippy/session.cpp
+@@ -19,6 +19,7 @@
+ #include "llama-memory-recurrent.h"
+ #include "llama-model.h"
+ #include "llama-model-loader.h"
++#include "model_load_config_internal.h"
+ #include "../vendor/nlohmann/json.hpp"
+ 
+ #include <algorithm>
+@@ -361,7 +362,11 @@ enum skippy_status skippy_session_reset(
+ 
+     skippy_synchronize_context_if_pending(session->stage_model);
+     llama_memory_t memory = session->ctx->get_memory();
+-    if (memory == nullptr) {
++    // Pooled embedding contexts can have no runtime memory. Their decode
++    // leaves no sequence state to remove, but the logical session still needs
++    // the same reset below before its lane can be reused.
++    if (memory == nullptr &&
++        !skippy_context_capabilities_of(session->stage_model->model).pooled_embeddings) {
+         skippy_set_error(out_error, SKIPPY_STATUS_RUNTIME_ERROR, "runtime memory is unavailable");
+         return SKIPPY_STATUS_RUNTIME_ERROR;
+     }
+@@ -369,7 +374,7 @@ enum skippy_status skippy_session_reset(
+     const llama_pos reset_from = session->borrowed_sequence
+         ? static_cast<llama_pos>(session->borrowed_prefix_tokens)
+         : -1;
+-    if (!llama_memory_seq_rm(memory, session->seq_id, reset_from, -1)) {
++    if (memory != nullptr && !llama_memory_seq_rm(memory, session->seq_id, reset_from, -1)) {
+         skippy_set_error(out_error, SKIPPY_STATUS_RUNTIME_ERROR, "failed to reset execution lane");
+         return SKIPPY_STATUS_RUNTIME_ERROR;
+     }
+-- 
+2.56.1
+
