@@ -71,6 +71,7 @@ pub(super) struct ReusableDecodeMessageArgs {
 pub(super) struct ReusableDecodeMessage {
     message: StageWireMessage,
     base_pos_start: usize,
+    mrope_start: Option<usize>,
 }
 
 impl ReusableDecodeMessage {
@@ -102,7 +103,15 @@ impl ReusableDecodeMessage {
                 trace_context: current_wire_trace_context(),
             },
             base_pos_start: args.base_pos_start,
+            mrope_start: None,
         })
+    }
+
+    /// Names the M-RoPE position of every decode, counting from `start`. After
+    /// an image it cannot be told from the token count: an image takes as many
+    /// positions as its longer side, and far more tokens.
+    pub(super) fn set_mrope_start(&mut self, start: Option<usize>) {
+        self.mrope_start = start;
     }
 
     pub(super) fn update(
@@ -140,6 +149,16 @@ impl ReusableDecodeMessage {
         self.message.state.current_token = current;
         self.message.tokens.clear();
         self.message.tokens.extend_from_slice(tokens);
+        if let Some(start) = self.mrope_start {
+            let position = start
+                .checked_add(decode_step)
+                .and_then(|position| i32::try_from(position).ok())
+                .ok_or_else(|| InferenceError::backend("decode position exceeds i32"))?;
+            self.message.positions.clear();
+            self.message
+                .positions
+                .extend([position, position, position, 0]);
+        }
         self.message.trace_context = current_wire_trace_context();
         Ok(&self.message)
     }
