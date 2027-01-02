@@ -159,6 +159,10 @@ impl DFlashExecutionPolicy {
     /// Fast paths are enabled by default (`Auto`) whenever capability probes
     /// pass; setting `SKIPPY_DFLASH_DEVICE_FEATURES=0` or
     /// `SKIPPY_DFLASH_GPU_READOUT=0` explicitly disables the corresponding path.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "legacy env knob; migrate to RuntimeConfig/StageConfig"
+    )]
     pub fn from_env() -> Self {
         Self::from_overrides(
             std::env::var("SKIPPY_DFLASH_DEVICE_FEATURES")

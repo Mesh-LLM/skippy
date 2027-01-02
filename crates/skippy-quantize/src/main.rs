@@ -1,3 +1,9 @@
+#![allow(unsafe_code, reason = "mmap and raw tensor quantization buffers")]
+#![allow(
+    clippy::disallowed_methods,
+    reason = "CLI binary resolves sibling tool paths from PATH/env"
+)]
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command as ProcessCommand;
@@ -208,6 +214,7 @@ struct QuantJobRunArgs {
 }
 
 #[derive(Debug, Parser)]
+#[allow(clippy::struct_excessive_bools, reason = "clap CLI flags")]
 struct QuantizeLayerPackageArgs {
     #[command(flatten)]
     init: InitQuantArgs,
@@ -261,6 +268,7 @@ impl VerifyLoadArgs {
 }
 
 #[derive(Debug, Parser, Clone)]
+#[allow(clippy::struct_excessive_bools, reason = "clap CLI flags")]
 struct ConvertRunnerArgs {
     #[arg(long, value_enum, default_value_t = BackendKind::NativeRust)]
     backend: BackendKind,
@@ -384,6 +392,7 @@ struct RunQuantWindowArgs {
 }
 
 #[derive(Debug, Parser, Clone)]
+#[allow(clippy::struct_excessive_bools, reason = "clap CLI flags")]
 struct QuantRunnerArgs {
     #[arg(long, value_enum, default_value_t = BackendKind::SkippyAbi)]
     backend: BackendKind,

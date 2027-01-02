@@ -321,6 +321,7 @@ impl SignalLatch {
             let flag = latch.flag.clone();
             // SAFETY: the signal callback performs only a lock-free atomic store;
             // allocation and registration occur outside signal context.
+            #[expect(unsafe_code, reason = "registers lock-free signal latch callback")]
             let registration = unsafe {
                 signal_hook_registry::register(signal, move || flag.store(true, Ordering::SeqCst))
             }?;

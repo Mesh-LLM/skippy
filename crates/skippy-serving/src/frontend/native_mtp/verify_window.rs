@@ -1,10 +1,10 @@
-use std::net::TcpStream;
-
 use skippy_inference_api::{InferenceError, InferenceResult};
 use skippy_protocol::binary::{StageNativeMtpDraft, WireReplyKind};
 
 use super::{NativeMtpVerification, NativeMtpVerifyWindowDecision};
-use crate::frontend::embedded_execution::{VerifyRetirement, receive_embedded_stage_reply};
+use crate::frontend::embedded_execution::{
+    EmbeddedStageChannel, VerifyRetirement, receive_embedded_stage_reply,
+};
 use crate::frontend::generation::{EmbeddedStageExecution, InferenceGenerationIds};
 
 use super::super::{
@@ -28,11 +28,14 @@ pub(in crate::frontend) enum NativeMtpVerifyWindowControl {
 }
 
 impl StageOpenAiBackend {
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "native MTP verify window threads request, stream, scheduler, and draft state"
+    )]
     pub(in crate::frontend) fn execute_native_mtp_verify_window(
         &self,
         request: &EmbeddedStageZeroGeneration<'_>,
-        downstream: &mut TcpStream,
+        mut channel: EmbeddedStageChannel<'_>,
         session_key: &str,
         request_id: u64,
         session_id: u64,
@@ -115,7 +118,7 @@ impl StageOpenAiBackend {
             .set_split_dflash_early_verdict(request.split_dflash() && early_verdict_enabled());
         let mut verify = self.execute_embedded_stage_message(
             request,
-            downstream,
+            channel.reborrow(),
             session_key,
             &message,
             &verify_inputs,
@@ -177,7 +180,7 @@ impl StageOpenAiBackend {
         let retired = if checkpoint_no_longer_needed && token_error.is_none() {
             self.retire_verify_window(
                 request,
-                downstream,
+                channel.downstream,
                 None,
                 session_key,
                 VerifyRetirement {
@@ -192,7 +195,7 @@ impl StageOpenAiBackend {
         };
         receive_successor_draft(
             request,
-            downstream,
+            &mut channel,
             &mut verify,
             native_mtp_counters,
             token_error.is_some(),
@@ -602,7 +605,7 @@ fn commit_verified_tokens(
 
 fn receive_successor_draft(
     request: &EmbeddedStageZeroGeneration<'_>,
-    downstream: &mut TcpStream,
+    channel: &mut EmbeddedStageChannel<'_>,
     verify: &mut EmbeddedStageExecution,
     counters: &mut NativeMtpDecodeCounters,
     callback_failed: bool,
@@ -622,8 +625,8 @@ fn receive_successor_draft(
             EarlyVerdictDraft::Await => {
                 let draft_wait = PhaseTimer::start();
                 let draft_reply = receive_embedded_stage_reply(
-                    downstream,
-                    request.prediction_return.as_ref(),
+                    channel.downstream,
+                    channel.prediction_return,
                     WireReplyKind::PredictedTokens,
                     request.cancellation,
                 )?;
@@ -657,6 +660,10 @@ struct VerifyAdoptionInputs<'a> {
     can_decode_next: bool,
 }
 
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "legacy bool flags; replace with enum or typestate"
+)]
 struct VerifyAdoption {
     verify_next_mtp_draft: Option<NativeMtpDraft>,
     verify_next_mtp_draft_available: bool,
@@ -804,6 +811,10 @@ struct VerifyWindowObservation<'a> {
 
 /// Whether stage 0 asks a split DFlash final stage for an early verdict.
 /// On unless `SKIPPY_DFLASH_EARLY_VERDICT=0`.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "legacy env knob; migrate to RuntimeConfig/StageConfig"
+)]
 fn early_verdict_enabled() -> bool {
     early_verdict_enabled_from(std::env::var("SKIPPY_DFLASH_EARLY_VERDICT").ok().as_deref())
 }
@@ -815,6 +826,10 @@ fn early_verdict_enabled_from(value: Option<&str>) -> bool {
 /// What a verify reply's draft can be checked against before it becomes the
 /// next proposal.
 #[derive(Clone, Copy)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "legacy bool flags; replace with enum or typestate"
+)]
 struct VerifyNextDraft {
     buffer_exhausted: bool,
     fully_accepted_window: bool,

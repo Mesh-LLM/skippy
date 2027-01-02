@@ -3,6 +3,15 @@
 //! Exposes the stage serving loop for in-process embedding by standalone applications
 //! or other host runtimes.
 
+#![allow(
+    unsafe_code,
+    reason = "native runtime, IPC, and GPU telemetry FFI boundary"
+)]
+#![cfg_attr(
+    test,
+    allow(clippy::disallowed_methods, reason = "tests inspect/restore env")
+)]
+
 pub mod binary_transport;
 pub mod compute_meter;
 pub use frontend::{

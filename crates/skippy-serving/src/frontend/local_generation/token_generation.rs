@@ -283,6 +283,10 @@ struct KvRestoreOutcome {
     prompt_prefill_sample: Option<i32>,
 }
 
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "legacy bool flags; replace with enum or typestate"
+)]
 pub(super) struct DecodeState {
     pub(super) decoded_tokens: usize,
     pub(super) current: i32,
@@ -933,7 +937,10 @@ impl StageOpenAiBackend {
     /// scheduler worker remains the sole owner of target runtime execution.
     /// This is not a fallback serving scheduler: native MTP, linear proposals,
     /// hooks, and cache operations submit their target work to that worker.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "scheduler feature loop threads request, session, headroom, cache stats, and token emitter"
+    )]
     pub(super) fn run_scheduler_feature_loop(
         &self,
         request: &mut LocalGeneration<'_>,

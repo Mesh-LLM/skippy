@@ -10,6 +10,10 @@ use serde::Serialize;
 use std::time::Instant;
 pub(crate) use verification::RepositoryRead;
 #[derive(Serialize)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "legacy bool flags; replace with enum or typestate"
+)]
 pub struct Receipt {
     pub oid: String,
     pub size: u64,

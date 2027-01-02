@@ -455,6 +455,10 @@ impl OutputHead {
 
 /// One head position: the sampled token against the reference logits.
 #[derive(Clone, Debug, PartialEq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "legacy bool flags; replace with enum or typestate"
+)]
 pub struct PositionVerdict {
     pub position: u32,
     pub sampled: i32,

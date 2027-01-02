@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 //! Iteration-level scheduling policy for Skippy staged serving.
 //!
 //! The crate owns policy, not a concrete server runtime. Every stage consumes

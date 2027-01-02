@@ -4,6 +4,11 @@
 //! still knows its commit; a build from an exported tree, with no
 //! repository, reports `unknown` unless `SKIPPY_GIT_COMMIT` says otherwise.
 
+#![allow(
+    clippy::disallowed_methods,
+    reason = "build script reads Cargo/build env"
+)]
+
 use std::{
     env, fs,
     path::{Path, PathBuf},

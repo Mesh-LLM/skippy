@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 //! Coordinator lease and fencing policy for skippy split topologies.
 //!
 //! This crate intentionally owns only the pure coordination rules. Mesh

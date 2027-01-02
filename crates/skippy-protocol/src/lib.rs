@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 /// Compatibility namespace for tokenizer contracts.
 ///
 /// New consumers should depend on `skippy-tokenizer` directly. Keeping this
@@ -27,8 +29,8 @@ pub use config::{
     ActivationDType, ActivationDescriptor, ActivationLayout, AdaptiveBlockMode, BatchConfig,
     BatchMixing, BatchPolicyKind, CachePersistencePolicy, CheckpointAlign, FlashAttentionType,
     GlmDsaPolicy, HostExpertLayers, HostExpertPolicy, KvLazyClear, KvPageRelease, KvRowAttention,
-    L3RecordFormat, LoadMode, LowWaterPercent, ModelDiskBudget, PeerConfig, PrefillChunk,
-    PrefillPrompts, PrefillWait, SampleThreads, SchedulerSafeMode, SharedDraftPolicy,
+    L3RecordFormat, LoadMode, LowWaterPercent, ModelDiskBudget, PeerConfig, PendingRecordWait,
+    PrefillChunk, PrefillPrompts, PrefillWait, SampleThreads, SchedulerSafeMode, SharedDraftPolicy,
     SharedVerifyPolicy, ShutdownFlushPolicy, SplitMode, StageActivationCodec,
     StageActivationCodecPolicy, StageConfig, StageDevice, StageIdentity, StageKvCacheCodec,
     StageKvCacheConfig, StageKvCacheMode, StageKvRetention, StageLayerRange, StagePrefillAdmission,

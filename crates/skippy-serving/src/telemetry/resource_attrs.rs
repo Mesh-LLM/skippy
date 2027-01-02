@@ -116,6 +116,10 @@ fn host_name() -> Option<String> {
 }
 
 #[cfg(not(unix))]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "non-Unix hostname fallback reads COMPUTERNAME/HOSTNAME"
+)]
 fn host_name() -> Option<String> {
     env::var("COMPUTERNAME")
         .or_else(|_| env::var("HOSTNAME"))
@@ -188,6 +192,10 @@ fn serving_config_attrs(config: &StageConfig) -> BTreeMap<String, Value> {
     attributes
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "legacy env knob; migrate to RuntimeConfig/StageConfig"
+)]
 fn operator_attributes() -> &'static [(String, String)] {
     static PARSED: OnceLock<Vec<(String, String)>> = OnceLock::new();
     PARSED.get_or_init(|| {

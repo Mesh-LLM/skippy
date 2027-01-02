@@ -259,6 +259,7 @@ pub struct SplitScanArgs {
 }
 
 #[derive(Args)]
+#[allow(clippy::struct_excessive_bools, reason = "clap CLI flags")]
 pub struct StateHandoffArgs {
     #[command(flatten)]
     pub runtime: RuntimeArgs,

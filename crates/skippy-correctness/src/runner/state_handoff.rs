@@ -31,6 +31,10 @@ use super::stage_execution::{
     tokenizer_model_for_state_handoff,
 };
 
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "legacy bool flags; replace with enum or typestate"
+)]
 struct BinaryStateHandoffResult {
     pub(in crate::runner) prompt_token_count: usize,
     pub(in crate::runner) benchmark_prompt_token_count: usize,
@@ -1113,7 +1117,10 @@ fn open_local_state_model(
         .context("failed to open local state handoff stage")
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "local resident slot handoff runner takes precomputed stage inputs"
+)]
 fn run_local_resident_slot_handoff(
     model: StageModel,
     args: &BinaryStateHandoffConfig,

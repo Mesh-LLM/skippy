@@ -210,7 +210,10 @@ impl StageOpenAiBackend {
             })
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "native MTP verification threads request, decode state, draft/verify slices, and emitter"
+    )]
     fn verify_native_mtp_span(
         &self,
         request: &LocalGeneration<'_>,

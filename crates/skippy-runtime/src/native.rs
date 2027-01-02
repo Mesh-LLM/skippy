@@ -1296,6 +1296,10 @@ impl StageModelReader {
     /// schema, so a model declares it in GGUF metadata as
     /// `skippy.embedding.mrl = true`, or an operator enables it for the process
     /// with `SKIPPY_EMBEDDING_MRL=1`.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "legacy env knob; migrate to RuntimeConfig/StageConfig"
+    )]
     pub fn embedding_supports_mrl(&self) -> bool {
         static ENV_OVERRIDE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         *ENV_OVERRIDE.get_or_init(|| {

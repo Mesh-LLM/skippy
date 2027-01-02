@@ -1,3 +1,4 @@
+#![allow(unsafe_code, reason = "raw cxx C++ FFI bindings")]
 //! Raw cxx bindings to skippy_api's llama.cpp backend.
 //!
 //! Everything crosses the boundary by value or by borrowed slice; every

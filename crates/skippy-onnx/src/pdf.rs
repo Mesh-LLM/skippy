@@ -56,6 +56,10 @@ fn check_cancelled(cancel: &AtomicBool) -> Result<()> {
 /// Request defaults and per-document overrides. Passwords are never Debug output.
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "legacy bool flags; replace with enum or typestate"
+)]
 pub struct PdfOptions {
     pub dpi: u32,
     pub mode: OcrMode,

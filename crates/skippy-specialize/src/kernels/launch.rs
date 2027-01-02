@@ -99,6 +99,7 @@ mod tests {
     use super::*;
 
     #[test]
+    #[allow(unsafe_code, reason = "test dereferences launch argument pointers")]
     fn arguments_follow_the_abi_order() {
         let launch = Launch::new(
             Entry::KvAppend,

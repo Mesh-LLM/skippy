@@ -1,3 +1,8 @@
+#![allow(
+    clippy::disallowed_methods,
+    reason = "build script reads Cargo/build env"
+)]
+
 fn main() {
     #[cfg(feature = "coreml")]
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {

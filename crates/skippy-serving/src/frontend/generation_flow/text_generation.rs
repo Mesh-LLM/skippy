@@ -48,7 +48,10 @@ impl StageOpenAiBackend {
         })
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "text generation threads prepared prompt, budget stats, sampling, hooks, cancellation, and callback"
+    )]
     pub(in crate::frontend) fn generate_text(
         &self,
         prompt: PreparedGenerationPrompt,
@@ -416,11 +419,7 @@ impl StageOpenAiBackend {
                         downstream_wire_condition,
                         prefill_reply_credit_limit,
                         lane_pool,
-                        prediction_return: prediction_returns
-                            .as_ref()
-                            .map(|hub| hub.register(ids.request_id, ids.session_id))
-                            .transpose()
-                            .map_err(openai_backend_error)?,
+                        prediction_returns: prediction_returns.as_ref(),
                         upstream_return_target,
                         // Stood down with the proposers. Clearing `ngram` and
                         // `extension` while still handing over a draft runner

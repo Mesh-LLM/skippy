@@ -16,6 +16,7 @@ use crate::{
 };
 
 #[derive(Debug, Parser)]
+#[allow(clippy::struct_excessive_bools, reason = "clap CLI flags")]
 pub(crate) struct DirectQuantizeArgs {
     #[command(flatten)]
     runner: QuantRunnerArgs,

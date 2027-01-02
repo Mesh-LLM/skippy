@@ -72,6 +72,7 @@ impl PreparedDownloadDirectories {
     /// The caller must guarantee that no other threads are reading or writing
     /// process environment variables. The shipped binary calls this before it
     /// constructs its Tokio runtime.
+    #[expect(unsafe_code, reason = "sets HF cache env vars before runtime startup")]
     pub unsafe fn apply_to_process_environment(&self) {
         // SAFETY: Upheld by the caller as documented above.
         unsafe {

@@ -373,12 +373,34 @@ set_linux_runpath() {
     patchelf --set-rpath "$runpath${existing:+:$existing}" "$file"
 }
 
+# Build with the generator and the compiler that built the runtime.
+build_ggml_benchmark_tool() {
+    local source_dir="$1" tool_path="$2" cache build_dir built setting name value
+    local -a cmake_args=()
+    cache="$LLAMA_STAGE_BUILD_DIR/CMakeCache.txt"
+    build_dir="$LLAMA_STAGE_BUILD_DIR/skippy-gpu-benchmark"
+    for setting in CMAKE_GENERATOR:-G CMAKE_CXX_COMPILER:-DCMAKE_CXX_COMPILER= CMAKE_MAKE_PROGRAM:-DCMAKE_MAKE_PROGRAM=; do
+        name="${setting%%:*}"
+        value="$(sed -n "s/^$name:[A-Z]*=//p" "$cache" | head -n 1 | tr -d '\r')"
+        if [[ -n "$value" ]]; then cmake_args+=("${setting#*:}$value"); fi
+    done
+    cmake -S "$source_dir" -B "$build_dir" "${cmake_args[@]}" -DCMAKE_BUILD_TYPE=Release \
+        -DGGML_INCLUDE_DIR="$LLAMA_WORKDIR/ggml/include"
+    cmake --build "$build_dir" --config Release
+    built="$(find "$build_dir" -type f -name "$(basename "$tool_path")" -print -quit)"
+    if [[ -z "$built" ]]; then
+        echo "the GPU benchmark tool was not built in $build_dir" >&2
+        exit 1
+    fi
+    cp "$built" "$tool_path"
+}
+
 build_gpu_benchmark_tool() {
     local tool_rel tool_path source_root compiler arch_arg
     local -a cuda_arch_args=()
     local -a hip_arch_args=()
     case "$BACKEND" in
-        cuda|cuda-blackwell|rocm|hip|metal) ;;
+        cuda|cuda-blackwell|rocm|hip|metal|vulkan) ;;
         *) return 0 ;;
     esac
 
@@ -415,6 +437,9 @@ build_gpu_benchmark_tool() {
                 "$source_root/metal/membench_metal.m" \
                 "$source_root/metal/membench_main.m" \
                 -framework Foundation -framework Metal -o "$tool_path"
+            ;;
+        vulkan)
+            build_ggml_benchmark_tool "$source_root/ggml" "$tool_path"
             ;;
     esac
 

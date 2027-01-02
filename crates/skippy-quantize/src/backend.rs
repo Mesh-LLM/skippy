@@ -23,6 +23,10 @@ pub struct BackendCapabilities {
 }
 
 #[derive(Debug, Serialize)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "legacy bool flags; replace with enum or typestate"
+)]
 pub struct NativeRustCapabilities {
     pub convert_hf_to_gguf: bool,
     pub llama_quantize: bool,
@@ -32,6 +36,10 @@ pub struct NativeRustCapabilities {
 }
 
 #[derive(Debug, Serialize)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "legacy bool flags; replace with enum or typestate"
+)]
 pub struct SkippyAbiCapabilities {
     pub convert_hf_to_gguf: bool,
     pub llama_quantize: bool,

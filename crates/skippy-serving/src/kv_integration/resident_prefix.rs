@@ -451,6 +451,9 @@ impl KvStageIntegration {
             if token_count == 0 {
                 continue;
             }
+            if !runtime.prefix_is_receiptable(radix_hit.value.seq_id, token_count) {
+                continue;
+            }
             let restore = runtime.restore_resident_prefix(
                 session_id,
                 radix_hit.value.seq_id,
@@ -827,6 +830,7 @@ mod proactive_eviction_tests {
                 shared_prefix_record_limit: 1,
                 prefill_admission: Default::default(),
                 retention: Default::default(),
+                pending_record_wait: Default::default(),
                 persistence: None,
             }),
             ..StageConfig::default()
@@ -913,6 +917,7 @@ mod proactive_eviction_tests {
                 shared_prefix_record_limit: 1,
                 prefill_admission: Default::default(),
                 retention: Default::default(),
+                pending_record_wait: Default::default(),
                 persistence: None,
             }),
             ..StageConfig::default()
@@ -1016,6 +1021,7 @@ mod proactive_eviction_tests {
                 shared_prefix_record_limit: 1,
                 prefill_admission: Default::default(),
                 retention: Default::default(),
+                pending_record_wait: Default::default(),
                 persistence: None,
             }),
             ..StageConfig::default()

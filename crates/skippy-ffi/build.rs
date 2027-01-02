@@ -1,3 +1,8 @@
+#![allow(
+    clippy::disallowed_methods,
+    reason = "FFI dynamic loader and build script inspect native runtime env"
+)]
+
 #[path = "bindgen/generator.rs"]
 mod generator;
 #[path = "build/native_link.rs"]

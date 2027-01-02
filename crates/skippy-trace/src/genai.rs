@@ -651,7 +651,10 @@ pub fn semconv_attributes(payload: &SpanPayload) -> BTreeMap<String, AttrValue> 
     attrs
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "populates GenAI semantic convention attributes from request fields"
+)]
 fn insert_model_request_attrs(
     attrs: &mut BTreeMap<String, AttrValue>,
     provider: &ProviderName,

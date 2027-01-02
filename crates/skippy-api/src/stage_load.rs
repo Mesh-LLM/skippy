@@ -17,6 +17,10 @@ pub struct ResolvedStagePackage {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "legacy bool flags; replace with enum or typestate"
+)]
 pub struct StageLoadRuntimeSettings {
     pub repack: bool,
     pub op_offload: Option<bool>,

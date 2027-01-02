@@ -81,6 +81,18 @@ pub(crate) fn unread_prefill_chunk_warning(
     ))
 }
 
+/// The stage's prefill admission: the `SKIPPY_PREFILL_ADMISSION` override,
+/// else the configured one, warning when it leaves chunk settings unread.
+pub(crate) fn stage_prefill_admission(
+    config: &StageConfig,
+    configured: StagePrefillAdmission,
+    env_value: Option<&str>,
+) -> CacheSchedulingPolicy {
+    let admission = resolve_prefill_admission(env_value, configured);
+    warn_on_unread_prefill_chunk(env_value, admission, config);
+    admission
+}
+
 pub(crate) fn warn_on_unread_prefill_chunk(
     env_value: Option<&str>,
     admission: CacheSchedulingPolicy,
@@ -126,6 +138,7 @@ mod tests {
                 shared_prefix_record_limit: 0,
                 prefill_admission: admission,
                 retention: Default::default(),
+                pending_record_wait: Default::default(),
                 persistence: None,
             }),
             ..StageConfig::default()

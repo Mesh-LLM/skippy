@@ -1,5 +1,10 @@
 //! Replay trusted native program ports emitted by the ANE experiment.
 
+#![allow(
+    unsafe_code,
+    reason = "example loads native ANE dylib and compiles trusted MIL fixture"
+)]
+
 #[cfg(all(feature = "coreml", target_os = "macos"))]
 fn main() -> anyhow::Result<()> {
     use anyhow::{Context, Result, ensure};

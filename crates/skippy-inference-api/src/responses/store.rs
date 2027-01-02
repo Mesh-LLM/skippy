@@ -16,7 +16,7 @@ use std::{
 
 use serde_json::{Map, Value};
 
-use crate::errors::InferenceError;
+use crate::{errors::InferenceError, generation::OrderedJson};
 
 /// The identity whose responses a lookup may see. It comes from the
 /// transport, never from request headers or body fields.
@@ -67,6 +67,10 @@ pub const RESPONSE_STORAGE_ENV: &str = "SKIPPY_RESPONSE_STORAGE";
 /// Whether response storage is on, from [`RESPONSE_STORAGE_ENV`]. It is on
 /// unless set to `off`, `false`, `0` or `disabled`; an empty value counts as
 /// unset, and any other value turns storage off so a typo fails closed.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "legacy response-storage toggle env knob; migrate to typed config"
+)]
 pub fn configured_response_storage() -> bool {
     match std::env::var(RESPONSE_STORAGE_ENV) {
         Err(std::env::VarError::NotPresent) => true,
@@ -126,8 +130,11 @@ pub struct StoredResponse {
     pub instructions: Option<String>,
     /// Effective model-generation configuration inherited by a continuation.
     /// Per-response controls such as `store`, `stream`, metadata and
-    /// instructions are deliberately excluded.
+    /// instructions are deliberately excluded. The schema of the reply is
+    /// `null` here when `reply_schema` has it.
     pub configuration: Map<String, Value>,
+    /// The schema of the reply in client order, which `configuration` loses.
+    pub(super) reply_schema: Option<OrderedJson>,
     /// Input items this response added after its parent's history.
     pub input: Vec<Value>,
     pub output: Vec<Value>,
@@ -167,10 +174,35 @@ impl StoredResponse {
             parent,
             instructions,
             configuration,
+            reply_schema: None,
             input,
             output,
             transcript_bytes,
         }
+    }
+
+    /// Keep `schema`, the one in `configuration` in client order, in its place.
+    /// Both have the same length, so `transcript_bytes` stays right.
+    pub(super) fn with_reply_schema(mut self, schema: Option<OrderedJson>) -> Self {
+        if let Some(schema) = schema
+            && let Some(sorted) = reply_schema_mut(&mut self.configuration)
+            && *sorted == Value::from(schema.clone())
+        {
+            *sorted = Value::Null;
+            self.reply_schema = Some(schema);
+        }
+        self
+    }
+
+    /// `configuration` with the schema of the reply back in its place.
+    pub(super) fn inherited_configuration(&self) -> Map<String, Value> {
+        let mut configuration = self.configuration.clone();
+        if let Some(schema) = &self.reply_schema
+            && let Some(place) = reply_schema_mut(&mut configuration)
+        {
+            *place = schema.clone().into();
+        }
+        configuration
     }
 
     /// The conversation this response ended: every ancestor's input and
@@ -198,6 +230,20 @@ impl StoredResponse {
         }
         &cursor.id
     }
+}
+
+/// The schema that the translation to Chat takes from `configuration`:
+/// `text.format` without a type selects nothing.
+fn reply_schema_mut(configuration: &mut Map<String, Value>) -> Option<&mut Value> {
+    let text = configuration.get("text");
+    let format = if text.is_some_and(|text| text["format"].get("type").is_some()) {
+        configuration.get_mut("text")?.get_mut("format")
+    } else {
+        configuration
+            .get_mut("response_format")?
+            .get_mut("json_schema")
+    };
+    format?.get_mut("schema")
 }
 
 /// The one error every failed lookup returns, so a caller cannot tell an

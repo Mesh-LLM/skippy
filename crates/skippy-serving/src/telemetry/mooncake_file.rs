@@ -44,7 +44,15 @@ static SINK: OnceLock<Option<MooncakeFileSink>> = OnceLock::new();
 /// opened once.
 pub(super) fn configured() -> Option<&'static MooncakeFileSink> {
     SINK.get_or_init(|| {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "legacy env knob; migrate to RuntimeConfig/StageConfig"
+        )]
         let path = path_from_value(std::env::var_os(PATH_ENV))?;
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "legacy env knob; migrate to RuntimeConfig/StageConfig"
+        )]
         let block_size = match BlockSize::parse_env(std::env::var_os(BLOCK_SIZE_ENV).as_deref()) {
             Ok(size) => size,
             Err(error) => {
@@ -55,6 +63,10 @@ pub(super) fn configured() -> Option<&'static MooncakeFileSink> {
                 BlockSize::DEFAULT
             }
         };
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "legacy env knob; migrate to RuntimeConfig/StageConfig"
+        )]
         let include_session_id = bool_from_env(std::env::var_os(INCLUDE_SESSION_ID_ENV).as_deref());
         MooncakeFileSink::open(
             &path,

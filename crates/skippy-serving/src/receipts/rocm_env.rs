@@ -27,6 +27,10 @@ pub(super) fn unaudited_compute_type(compute_type: Option<&str>) -> Option<Strin
 
 /// Why a ROCm stage in the current process environment issues no receipts,
 /// when it issues none.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "legacy env knob; migrate to RuntimeConfig/StageConfig"
+)]
 pub(super) fn unaudited() -> Option<String> {
     let val = std::env::var("GGML_CUDA_CUBLAS_COMPUTE_TYPE").ok();
     unaudited_compute_type(val.as_deref())

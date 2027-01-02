@@ -1554,7 +1554,10 @@ pub fn choose_block_with_context(
 }
 
 /// Full-cycle, domain-, slot-capacity-, and wave-overlap-aware block length selection.
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "public domain-aware block-choice API taking explicit scheduling context"
+)]
 pub fn choose_block_for_domain_with_context(
     cost: &BlockCost,
     acceptance: &Acceptance,
@@ -1970,7 +1973,10 @@ impl AdaptiveBlockSession {
 
     /// Mints a zero-sized capability token authorizing DFlash feature-capture
     /// suspension iff this adaptive session is currently paused.
-    #[allow(clippy::disallowed_methods)]
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "sole authorized caller minting AdaptivePauseToken via sealed helper"
+    )]
     pub const fn pause_token(&self) -> Option<AdaptivePauseToken<'_>> {
         if self.paused {
             Some(skippy_offload::device::__adaptive_pause_seal::mint_for_adaptive_pause())

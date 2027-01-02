@@ -51,7 +51,8 @@ fn settle_lane_in_background(
     lane: PersistentStageLane,
     stop: StageWireMessage,
 ) {
-    let lane_id = lane.id;
+    let lane_serial = lane.serial();
+    let is_pooled = lane.is_pooled();
     let pool = Arc::clone(&lane_pool);
     let spawned = std::thread::Builder::new()
         .name("skippy-lane-settle".to_string())
@@ -61,17 +62,16 @@ fn settle_lane_in_background(
                 Ok(()) => pool.return_lane(lane),
                 Err(error) => {
                     tracing::debug!(
-                        lane_id,
+                        lane_id = lane_serial.get(),
                         "replacing a lane whose owed DFlash draft did not settle: {error}"
                     );
-                    drop(lane);
-                    pool.replace_lane(lane_id);
+                    pool.replace_lane(lane);
                 }
             }
         });
-    if spawned.is_err() {
+    if spawned.is_err() && is_pooled {
         // The closure, and the lane with it, was dropped.
-        lane_pool.replace_lane(lane_id);
+        lane_pool.replace_retired_lane(lane_serial);
     }
 }
 
@@ -218,10 +218,70 @@ pub(super) fn compose_target_predictions(
     Ok(predictions)
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum DirectPredictionReturnPath {
-    UpstreamOpened,
-    ReverseFallback,
+use crate::binary_transport::{
+    PredictionReturnHub, PredictionReturnKey, PredictionReturnReceiver, RequestId,
+    SpeculativeStreamAttachment, WireSessionId,
+};
+pub(super) use crate::frontend::decode_scheduler::DirectPredictionReturnPath;
+use crate::frontend::generation::LaneReturnScope;
+use std::marker::PhantomData;
+
+pub(in crate::frontend) struct ScopedPredictionReturn<'lane> {
+    receiver: PredictionReturnReceiver,
+    _lane: PhantomData<LaneReturnScope<'lane>>,
+}
+
+impl ScopedPredictionReturn<'_> {
+    #[must_use]
+    pub(in crate::frontend) fn receiver(&self) -> &PredictionReturnReceiver {
+        &self.receiver
+    }
+}
+
+impl Drop for ScopedPredictionReturn<'_> {
+    fn drop(&mut self) {
+        // Explicit `Drop` keeps `'lane` borrowed through dropck so the owning
+        // lane cannot be returned or replaced before `receiver` drops.
+    }
+}
+
+pub(in crate::frontend) fn register_scoped_prediction_return<'lane>(
+    hub: &PredictionReturnHub,
+    key: PredictionReturnKey,
+    lane_scope: LaneReturnScope<'lane>,
+) -> InferenceResult<ScopedPredictionReturn<'lane>> {
+    let receiver = hub
+        .register_with_slot(key, lane_scope.slot())
+        .map_err(openai_backend_error)?;
+    Ok(ScopedPredictionReturn {
+        receiver,
+        _lane: PhantomData,
+    })
+}
+
+pub(in crate::frontend) struct PredictionReturnAttempt<'lane> {
+    receiver: PredictionReturnReceiver,
+    path: DirectPredictionReturnPath,
+    _lane: PhantomData<LaneReturnScope<'lane>>,
+}
+
+impl PredictionReturnAttempt<'_> {
+    #[must_use]
+    pub(in crate::frontend) const fn path(&self) -> DirectPredictionReturnPath {
+        self.path
+    }
+
+    #[must_use]
+    pub(in crate::frontend) fn receiver(&self) -> &PredictionReturnReceiver {
+        &self.receiver
+    }
+}
+
+impl Drop for PredictionReturnAttempt<'_> {
+    fn drop(&mut self) {
+        // Explicit `Drop` keeps `'lane` borrowed through dropck so the owning
+        // lane cannot be returned or replaced before `receiver` drops.
+    }
 }
 
 #[must_use]
@@ -234,11 +294,34 @@ pub(super) fn should_open_upstream_prediction_return(
         && (native_mtp_enabled || standalone_ngram_pipelining)
 }
 
-#[must_use]
-pub(super) fn prepare_direct_prediction_return(
+pub(in crate::frontend) fn begin_prediction_return_attempt<'lane>(
     request: &EmbeddedStageZeroGeneration<'_>,
-) -> Option<DirectPredictionReturnPath> {
-    let prediction_return = request.prediction_return.as_ref()?;
+    lane_scope: LaneReturnScope<'lane>,
+) -> InferenceResult<Option<PredictionReturnAttempt<'lane>>> {
+    let Some(hub) = request.prediction_returns else {
+        return Ok(None);
+    };
+    let key = PredictionReturnKey::new(
+        RequestId::new(request.ids.request_id),
+        WireSessionId::new(request.ids.session_id),
+    );
+    let mut receiver = hub
+        .register_with_slot(key, lane_scope.slot())
+        .map_err(openai_backend_error)?;
+    let path = prepare_direct_prediction_return_for_receiver(request, key, &mut receiver);
+    Ok(Some(PredictionReturnAttempt {
+        receiver,
+        path,
+        _lane: PhantomData,
+    }))
+}
+
+#[must_use]
+fn prepare_direct_prediction_return_for_receiver(
+    request: &EmbeddedStageZeroGeneration<'_>,
+    key: PredictionReturnKey,
+    prediction_return: &mut PredictionReturnReceiver,
+) -> DirectPredictionReturnPath {
     let standalone_ngram_pipelining = !request.native_mtp_enabled
         && request.speculative.ngram.is_some()
         && request.draft.is_none()
@@ -248,21 +331,19 @@ pub(super) fn prepare_direct_prediction_return(
         request.native_mtp_enabled,
         standalone_ngram_pipelining,
     ) {
-        return Some(DirectPredictionReturnPath::ReverseFallback);
+        return DirectPredictionReturnPath::ReverseFallback;
     }
     match crate::binary_transport::direct_return::open_downstream_prediction_return_stream(
         request.config,
-        request.ids.request_id,
-        request.ids.session_id,
+        key,
     ) {
-        Ok(stream) => Some(if prediction_return.attach_opened_stream(stream) {
-            DirectPredictionReturnPath::UpstreamOpened
-        } else {
-            DirectPredictionReturnPath::ReverseFallback
-        }),
+        Ok(stream) => match prediction_return.attach_opened_stream(stream) {
+            SpeculativeStreamAttachment::Attached => DirectPredictionReturnPath::UpstreamOpened,
+            SpeculativeStreamAttachment::Inactive => DirectPredictionReturnPath::ReverseFallback,
+        },
         Err(error) => {
             tracing::warn!("direct prediction return upstream-opened sink unavailable: {error:#}");
-            Some(DirectPredictionReturnPath::ReverseFallback)
+            DirectPredictionReturnPath::ReverseFallback
         }
     }
 }
@@ -536,11 +617,9 @@ impl StageOpenAiBackend {
                 session_key,
                 SessionEnd::for_retired_lane(progress, result),
             );
-            let lane_id = lane.id;
-            drop(lane);
-            // The request's error is returned once this does: replace the
-            // lane off that path.
-            lane_pool.replace_lane_in_background(lane_id);
+            // The request's error is returned once this does: retire the old
+            // stream synchronously and replace the lane off that path.
+            lane_pool.replace_lane_in_background(lane);
             return Ok(());
         }
 
@@ -580,13 +659,9 @@ impl StageOpenAiBackend {
             });
         self.drop_embedded_runtime_session(request, session_key, SessionEnd::Completed);
 
-        let lane_id = lane.id;
         match &stop_result {
             Ok(()) => lane_pool.return_lane(lane),
-            Err(_) => {
-                drop(lane);
-                lane_pool.replace_lane_in_background(lane_id);
-            }
+            Err(_) => lane_pool.replace_lane_in_background(lane),
         }
         stop_result
     }

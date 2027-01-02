@@ -1255,6 +1255,7 @@ mod tests {
                 shared_prefix_record_limit: 1,
                 prefill_admission: Default::default(),
                 retention: Default::default(),
+                pending_record_wait: Default::default(),
                 persistence: Some(CachePersistencePolicy::default()),
             }),
             ..crate::StageConfig::default()

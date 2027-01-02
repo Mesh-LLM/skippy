@@ -1,3 +1,15 @@
+#![allow(
+    clippy::disallowed_methods,
+    reason = "packaging boundary reads HF endpoint, cache, and job env vars"
+)]
+#![cfg_attr(
+    test,
+    allow(
+        unsafe_code,
+        reason = "tests signal/kill fixture processes and mutate env"
+    )
+)]
+
 pub mod jobs;
 pub mod permissions;
 pub mod prepare;

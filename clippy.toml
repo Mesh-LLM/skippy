@@ -1,5 +1,8 @@
 cognitive-complexity-threshold = 20
+max-struct-bools = 3
 too-many-lines-threshold = 200
 disallowed-methods = [
     { path = "skippy_offload::device::__adaptive_pause_seal::mint_for_adaptive_pause", reason = "mint AdaptivePauseToken only via AdaptiveBlockSession::pause_token in skippy-scheduler" },
+    { path = "std::env::var", reason = "parse env vars at the CLI/config boundary and pass typed config instead" },
+    { path = "std::env::var_os", reason = "parse env vars at the CLI/config boundary and pass typed config instead" },
 ]

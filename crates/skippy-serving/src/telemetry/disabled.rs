@@ -1,6 +1,9 @@
 //! Zero-cost no-op telemetry facade compiled when the `trace` Cargo feature is disabled.
 
-#![allow(dead_code)]
+#![allow(
+    dead_code,
+    reason = "no-op telemetry facade stubs full trace-feature API surface"
+)]
 
 use std::{
     collections::BTreeMap,
@@ -312,6 +315,23 @@ pub(crate) mod log_events {
         pub(crate) deficit_tokens: u64,
     }
     impl Event for KvAdmissionShortfall {}
+
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub(crate) struct KvRecordSettled {
+        pub(crate) tokens: u64,
+        pub(crate) pending_ms: f64,
+        pub(crate) published: bool,
+    }
+    impl Event for KvRecordSettled {}
+
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub(crate) struct KvPendingRecordWait {
+        pub(crate) published_tokens: u64,
+        pub(crate) pending_tokens: u64,
+        pub(crate) waited_ms: f64,
+        pub(crate) result: &'static str,
+    }
+    impl Event for KvPendingRecordWait {}
 
     pub(crate) fn record<E: Event>(_event: &E) {}
 

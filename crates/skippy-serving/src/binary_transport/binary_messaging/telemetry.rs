@@ -258,7 +258,10 @@ pub(super) fn emit_upstream_reply_write_span(
     );
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "telemetry helper records stage config, wire metadata, and timing fields"
+)]
 pub(super) fn emit_binary_message_received(
     telemetry: &Telemetry,
     config: &StageConfig,

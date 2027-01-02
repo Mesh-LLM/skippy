@@ -1,3 +1,11 @@
+#![allow(
+    unsafe_code,
+    reason = "POSIX and Win32 subprocess supervision syscalls"
+)]
+#![cfg_attr(
+    test,
+    allow(clippy::disallowed_methods, reason = "tests inspect/restore env")
+)]
 //! Bounded supervision of cooperative child trees, and the process-wide command
 //! interruption scope in [`interrupt`].
 //!

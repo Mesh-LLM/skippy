@@ -92,6 +92,7 @@ fn arm_sha512_available() -> bool {
     // Linux and Android expose the ARM feature set through AT_HWCAP. Treat a
     // missing/zero value as unsupported so the fallback remains portable.
     // SAFETY: getauxval is a read-only libc query with no pointer arguments.
+    #[expect(unsafe_code, reason = "queries CPU SHA-512 capability via libc")]
     let hwcap = unsafe { libc::getauxval(libc::AT_HWCAP) };
     hwcap & libc::HWCAP_SHA512 != 0
 }
@@ -103,6 +104,7 @@ fn arm_sha512_available() -> bool {
     let mut length = size_of::<libc::c_int>();
     // SAFETY: all pointers reference valid, writable values for the duration
     // of the syscall; the name is NUL-terminated and has static storage.
+    #[expect(unsafe_code, reason = "queries CPU SHA-512 capability via libc")]
     let result = unsafe {
         libc::sysctlbyname(
             name.as_ptr().cast(),

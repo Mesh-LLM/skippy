@@ -116,6 +116,10 @@ pub(crate) struct TokenClasses {
     pub lexical: Vec<bool>,
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "legacy env knob; migrate to typed config"
+)]
 pub(crate) fn verified_enabled(cpu_only: bool) -> bool {
     !cpu_only
         && (!cfg!(feature = "coreml-cpu-control")
@@ -123,6 +127,10 @@ pub(crate) fn verified_enabled(cpu_only: bool) -> bool {
                 .is_none_or(|setting| setting != "0"))
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "legacy env knob; migrate to typed config"
+)]
 pub(crate) fn experimental_opening_guard() -> bool {
     cfg!(feature = "coreml-cpu-control")
         && std::env::var_os("ONNX_PACKED_CHECK_INITIAL_CHOICE")
@@ -138,6 +146,10 @@ impl Worker {
         ane_scheduler: Option<Arc<AneScheduler>>,
     ) -> Result<Option<Self>> {
         let cpu_only = options.coreml_cpu_only_control()?;
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "legacy env knob; migrate to typed config"
+        )]
         let native_cpu_reference = cfg!(feature = "coreml-cpu-control")
             && cpu_only
             && std::env::var_os("ONNX_PACKED_NATIVE_CPU_REFERENCE")
@@ -145,9 +157,17 @@ impl Worker {
         if options.device != Device::Ane || (cpu_only && !native_cpu_reference) {
             return Ok(None);
         }
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "legacy env knob; migrate to typed config"
+        )]
         let select = cfg!(feature = "coreml-cpu-control")
             && contract.selection.is_some()
             && std::env::var_os("ONNX_PACKED_NATIVE_AUTO").is_some_and(|value| value == "1");
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "legacy env knob; migrate to typed config"
+        )]
         let synchronous = cfg!(feature = "coreml-cpu-control")
             && std::env::var_os("ONNX_PACKED_SYNCHRONOUS_COMPILE")
                 .is_some_and(|value| value == "1");
@@ -193,7 +213,10 @@ impl Worker {
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "worker spawn passes explicit paths, contract, and mode knobs"
+    )]
     fn spawn(
         encoder: PathBuf,
         decoder: PathBuf,
@@ -366,6 +389,10 @@ impl Worker {
 
 pub(crate) type BankNames = ((String, String), (String, String));
 
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "legacy bool flags; replace with enum or typestate"
+)]
 struct Compiler {
     programs: VecDeque<(ProfileKey, Option<Profile>)>,
     backend: direct_ane::Backend,
@@ -627,6 +654,10 @@ fn trace_profile(key: &ProfileKey, cpu_review: bool, ready: bool) {
 }
 
 impl Compiler {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "legacy env knob; migrate to typed config"
+    )]
     fn new(
         encoder: &Path,
         decoder: &Path,

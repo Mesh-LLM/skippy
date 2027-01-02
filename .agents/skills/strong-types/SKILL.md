@@ -38,7 +38,10 @@ If `0` and `None` mean the same thing, the type makes one of them
 unrepresentable.
 
 - **No `bool` returns for capacity or backpressure failures.** Return a typed enum, `Result`, or `std::expected` so failure modes cannot be collapsed or ignored.
+- **No coupled state-machine `bool` fields (`can_*`, `consumed_*`, `pending_*`).** Three or more booleans on a domain struct encode an implicit state machine with invalid combinations; replace them with a closed enum or typestate. Workspace Clippy enforces `clippy::struct_excessive_bools` (`max-struct-bools = 3`, failing on `>= 4` `bool` fields).
 - **No `-1` or `0` sentinels or model-family `bool` flags (`is_*_arch`) in shared planners.** Represent absence with `Option` / `std::optional` and dispatch on explicit capability fields.
+- **No silent `env::var` reads or `eprintln!` fallbacks inside library crates.** Parse environment overrides once at the process boundary (`skippy-cli/src/serve_settings` or `skippy-config`), reject or explicitly surface invalid values there, and pass typed config structs (`StageConfig`, `RuntimeConfig`) down. Workspace `clippy.toml` disallows `std::env::var` and `std::env::var_os` via `clippy::disallowed_methods`, with legacy runtime sites ratcheted by `#[expect(..., reason = "...")]`.
+- **No bare `#[allow(...)]`.** Use `#[expect(..., reason = "...")]` so stale suppressions fail automatically, or `#[allow(..., reason = "...")]` only when a macro expands mixed-arity items.
 - **Every error enum variant must have a reachable producer and a test.** Dead error variants rot silently.
 - **Mark every pure factory, query, admission, and fallible/outcome-returning function `[[nodiscard]]` (C++23) or `#[must_use]` (Rust).** Ignored factories, queries, capacity verdicts, or `std::expected` / `Result` values must fail to build under `-Werror` / `-D warnings`.
 

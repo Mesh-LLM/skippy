@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 //! Verifiable inference receipts.
 //!
 //! A node that serves with receipts commits, per stage and per turn, to the

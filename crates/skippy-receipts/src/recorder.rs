@@ -600,6 +600,20 @@ impl Recorder {
         turn(&self.lock().committed, receipt_id).is_some()
     }
 
+    /// Whether `seq` holds a replayable cached prefix through `end`: every
+    /// cell in `0..end` still has its recorded ubatch and, on a recurrent
+    /// stage, a replayable recurrent lineage.
+    pub fn prefix_is_replayable(&self, seq: i32, end: u32) -> bool {
+        let guard = self.lock();
+        let Ok(prefix) = guard.cells.prefix(seq, end) else {
+            return false;
+        };
+        guard
+            .cells
+            .check_lineage(&prefix, self.is_recurrent())
+            .is_ok()
+    }
+
     /// A session starts computing turn `turn` on `seq`. Call it in report
     /// order, after every ubatch computed before the session took the
     /// sequence and before the session's first: the ubatches that follow

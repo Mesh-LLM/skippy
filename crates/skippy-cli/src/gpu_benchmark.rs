@@ -16,6 +16,7 @@ pub async fn run(options: &NativeRuntimeOptions, timeout_secs: u64) -> Result<()
         NativeRuntimeFlavor::Metal => BenchmarkBackend::Metal,
         NativeRuntimeFlavor::Cuda => BenchmarkBackend::Cuda,
         NativeRuntimeFlavor::Rocm => BenchmarkBackend::Hip,
+        NativeRuntimeFlavor::Vulkan => BenchmarkBackend::Vulkan,
         backend => bail!("runtime backend {backend:?} does not provide a GPU benchmark"),
     };
     let environment = [
@@ -24,6 +25,7 @@ pub async fn run(options: &NativeRuntimeOptions, timeout_secs: u64) -> Result<()
         "HIP_VISIBLE_DEVICES",
         "ROCR_VISIBLE_DEVICES",
         "GPU_DEVICE_ORDINAL",
+        "GGML_VK_VISIBLE_DEVICES",
         "LD_LIBRARY_PATH",
         "DYLD_LIBRARY_PATH",
         "PATH",

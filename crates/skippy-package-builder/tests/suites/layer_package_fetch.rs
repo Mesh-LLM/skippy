@@ -196,7 +196,9 @@ fn actual_cli_overall_deadline_kills_and_reaps_pending_native_worker_without_out
             .parse()
             .unwrap();
         // SAFETY: signal zero tests existence of the already reaped owned worker.
-        assert_eq!(unsafe { libc::kill(pid, 0) }, -1);
+        #[allow(unsafe_code, reason = "test probes reaped worker PID via libc::kill")]
+        let rc = unsafe { libc::kill(pid, 0) };
+        assert_eq!(rc, -1);
         assert_eq!(
             std::io::Error::last_os_error().raw_os_error(),
             Some(libc::ESRCH)

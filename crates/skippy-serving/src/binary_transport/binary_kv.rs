@@ -182,7 +182,9 @@ pub(in crate::binary_transport) fn maybe_prefix_cache_control(
     match message.kind {
         WireMessageKind::ProbePrefill => {
             if let Some(probed) = kv.probe_resident_prefix(&identity) {
-                result.hit = probed.token_count >= token_ids.len();
+                let enough_tokens = probed.token_count >= token_ids.len();
+                result.hit =
+                    enough_tokens && runtime.prefix_is_receiptable(probed.seq_id, token_ids.len());
                 if result.hit {
                     result.stats.kv_lookup_hits += 1;
                     result.stats.kv_hit_stage_mask |= stage_mask(config.stage_index);
@@ -202,7 +204,12 @@ pub(in crate::binary_transport) fn maybe_prefix_cache_control(
                     );
                 } else {
                     result.stats.kv_lookup_misses += 1;
-                    attrs.insert("skippy.kv.decision".to_string(), json!("probe_short"));
+                    let decision = if enough_tokens {
+                        "probe_unreceiptable"
+                    } else {
+                        "probe_short"
+                    };
+                    attrs.insert("skippy.kv.decision".to_string(), json!(decision));
                     attrs.insert(
                         "skippy.kv.restored_tokens".to_string(),
                         json!(probed.token_count),
@@ -324,7 +331,10 @@ pub(in crate::binary_transport) fn emit_binary_proactive_eviction(
         telemetry.emit_debug("stage.binary_kv_record_decision", eviction.attrs());
     }
 }
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "binary prefill lookup threads stage runtime, KV, telemetry, and wire state"
+)]
 pub(in crate::binary_transport) fn maybe_lookup_binary_prefill(
     config: &StageConfig,
     runtime: &mut crate::frontend::iteration_scheduler::GlobalRuntimeMutation<'_>,
@@ -533,7 +543,10 @@ fn candidate_already_resident(token_count: u64, min_record_tokens: u64) -> bool 
     token_count <= min_record_tokens
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "binary prefill record threads stage runtime, KV, telemetry, and activation state"
+)]
 pub(in crate::binary_transport) fn maybe_record_binary_prefill(
     config: &StageConfig,
     runtime: &mut RuntimeState,
@@ -769,7 +782,10 @@ fn accumulate_prefill_tokens(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "full binary prefill record threads stage runtime, KV, telemetry, and export state"
+)]
 pub(in crate::binary_transport) fn maybe_record_binary_full_prefill(
     config: &StageConfig,
     runtime: &mut RuntimeState,

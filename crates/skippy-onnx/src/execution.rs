@@ -51,6 +51,10 @@ pub mod temporal_attention;
 
 /// Resolved generic compiler policy. This does not establish hardware placement.
 #[derive(Clone, Debug, Deserialize, Serialize)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "legacy bool flags; replace with enum or typestate"
+)]
 pub struct PreparationInfo {
     #[serde(default)]
     pub source_graph_bytes: usize,
@@ -382,6 +386,10 @@ fn parse_coreml_cpu_control(
     }
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "legacy env knob; migrate to typed config"
+)]
 fn coreml_cpu_control_requested() -> Result<bool> {
     parse_coreml_cpu_control(
         std::env::var_os("ONNX_COREML_CPU_ONLY_CONTROL").as_deref(),

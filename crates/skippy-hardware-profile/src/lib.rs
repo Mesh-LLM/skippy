@@ -1,3 +1,9 @@
+#![allow(unsafe_code, reason = "OS sysctl and GPU hardware probe FFI")]
+#![allow(
+    clippy::disallowed_methods,
+    reason = "hardware probe reads OS and GPU environment overrides"
+)]
+
 use skippy_native_runtime::{
     HostCudaProfile, HostGpuProfile, HostRocmProfile, HostRuntimeProfile, HostVulkanProfile,
     NativeRuntimeBackendKind, detected_cpu_features,

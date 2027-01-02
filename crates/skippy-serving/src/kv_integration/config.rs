@@ -18,8 +18,9 @@ use skippy_runtime::{ModelStateKind, RuntimeKvPageDesc};
 use super::{
     EXACT_STATE_RECORD_CAPACITY, EXACT_STATE_RECORD_QUEUE_BYTES, ExactStateAdmissionBudget,
     ExactStateByteLimits, KvLifecycleEvent, KvLifecycleObserver, KvStageIntegration,
-    PendingExactStateRecord, RadixExactEntry, ResidentSequencePool, SchedulerL3EvictionRanker,
-    StageKvMode, StagePrefixCachePayload, output_tokens::OutputTokenCache,
+    PendingExactStateRecord, RadixExactEntry, ReceiptCapture, ResidentSequencePool,
+    SchedulerL3EvictionRanker, StageKvMode, StagePrefixCachePayload,
+    output_tokens::OutputTokenCache,
 };
 
 use super::cache_payload::{durable_cache_payload, effective_cache_payload};
@@ -27,6 +28,8 @@ use super::cache_payload::{durable_cache_payload, effective_cache_payload};
 pub(super) mod durable_spill;
 mod exact_state_limits;
 mod exact_state_retention;
+#[cfg(test)]
+mod pending_record_tests;
 mod resident_policy;
 mod runtime_identity;
 use durable_spill::{
@@ -45,6 +48,8 @@ struct StartedRecordWorker {
     exact_blobs: Arc<Mutex<CacheBlobStore>>,
     inflight_records: Arc<Mutex<BTreeSet<String>>>,
     inflight_fills: Arc<Mutex<BTreeSet<String>>>,
+    /// Exact-state records queued for the record worker and not yet settled.
+    pending_records: Arc<super::pending_records::PendingRecords>,
     exact_state_record_queue_bytes: Arc<std::sync::atomic::AtomicU64>,
     exact_state_records_queued: Arc<std::sync::atomic::AtomicU64>,
     exact_state_records_dropped: Arc<std::sync::atomic::AtomicU64>,
@@ -91,7 +96,7 @@ fn start_exact_record_worker(settings: RecordWorkerConfig<'_>) -> Result<Started
     let radix = Arc::new(Mutex::new(UnifiedRadixCache::new()));
     let exact_blobs = Arc::new(Mutex::new(CacheBlobStore::default()));
     let (exact_state_record_tx, exact_state_record_rx) =
-        std::sync::mpsc::sync_channel::<PendingExactStateRecord>(EXACT_STATE_RECORD_CAPACITY);
+        std::sync::mpsc::sync_channel::<super::QueuedExactStateRecord>(EXACT_STATE_RECORD_CAPACITY);
     let worker_radix = radix.clone();
     let worker_exact_blobs = exact_blobs.clone();
     let worker_l3 = l3.cloned();
@@ -101,6 +106,8 @@ fn start_exact_record_worker(settings: RecordWorkerConfig<'_>) -> Result<Started
         |tier| tier.manager().record_claims(tier.state_identity()),
     );
     let worker_inflight_records = inflight_records.clone();
+    let pending_records = Arc::new(super::pending_records::PendingRecords::default());
+    let worker_pending_records = Arc::clone(&pending_records);
     let inflight_fills: Arc<Mutex<BTreeSet<String>>> = l3.map_or_else(
         || Arc::new(Mutex::new(BTreeSet::new())),
         |tier| tier.manager().fill_claims(),
@@ -154,8 +161,14 @@ fn start_exact_record_worker(settings: RecordWorkerConfig<'_>) -> Result<Started
         .name(format!("skippy-exact-cache-{}", config.stage_id))
         .spawn(move || {
             let _record_completion = record_completion;
-            while let Ok(pending) = exact_state_record_rx.recv() {
-                let fill_claim = pending.l3_fill_claim.clone();
+            let mut backlog = super::record_backlog::RecordBacklog::new(
+                |pending: &super::QueuedExactStateRecord| {
+                    pending.record.admission_credit.class()
+                        == super::exact_state::CaptureAdmission::Continuation
+                },
+            );
+            while let Some(pending) = backlog.next(&exact_state_record_rx) {
+                let fill_claim = pending.record.l3_fill_claim.clone();
                 #[cfg(test)]
                 worker_exact_state_worker_received
                     .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
@@ -166,6 +179,7 @@ fn start_exact_record_worker(settings: RecordWorkerConfig<'_>) -> Result<Started
                 super::run_exact_state_record_job(
                     super::ExactStateWorkerHandles {
                         inflight_records: &worker_inflight_records,
+                        pending_records: &worker_pending_records,
                         dropped: &worker_exact_state_records_dropped,
                         pending_count: &worker_exact_state_records_pending,
                         queue_bytes: &worker_exact_state_record_queue_bytes,
@@ -252,6 +266,7 @@ fn start_exact_record_worker(settings: RecordWorkerConfig<'_>) -> Result<Started
         exact_blobs,
         inflight_records,
         inflight_fills,
+        pending_records,
         exact_state_record_queue_bytes,
         exact_state_records_queued,
         exact_state_records_dropped,
@@ -320,6 +335,10 @@ impl KvStageIntegration {
         )
     }
 
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "legacy env knobs; migrate to RuntimeConfig/StageConfig"
+    )]
     fn from_loaded_model_with_l3(
         config: &StageConfig,
         model_state_kind: Option<ModelStateKind>,
@@ -357,33 +376,7 @@ impl KvStageIntegration {
         };
         let payload_selection_reason = "loaded_graph_and_memory";
         let dense_without_recurrent = admitted.resident && !admitted.resident_checkpoint;
-        // Model resolution and package admission own content verification.
-        // Reuse their identity instead of reopening model files in the cache.
-        let l3_manager = if config.source_model_sha256.is_some() || config.manifest_sha256.is_some()
-        {
-            manager()?
-        } else {
-            None
-        };
-        if l3_manager.is_none() {
-            warn_cache_without_disk_tier(config, &cache_config, admitted.resident);
-        }
-        let durable_payload = l3_manager
-            .as_ref()
-            .and_then(|_| durable_cache_payload(admitted));
-        let l3 = l3_manager
-            .zip(durable_payload)
-            .map(|(manager, payload)| {
-                if let Some(budget) = cache_config
-                    .persistence
-                    .as_ref()
-                    .and_then(|policy| policy.model_disk_budget)
-                {
-                    apply_model_disk_budget(config, &manager, budget);
-                }
-                l3_tier_for_manager(config, payload, manager)
-            })
-            .transpose()?;
+        let (durable_payload, l3) = resolve_l3_tier(config, &cache_config, admitted, manager)?;
         let l2 = l3
             .as_ref()
             .filter(|_| !admitted.resident && cache_config.l2_max_bytes > 0)
@@ -396,15 +389,10 @@ impl KvStageIntegration {
                 )
             });
         let mut checkpoint_policy = SparseCheckpointPolicy::from_cache(&cache_config);
-        let admission_override = std::env::var(super::scheduling::PREFILL_ADMISSION_ENV).ok();
-        let prefill_admission = super::scheduling::resolve_prefill_admission(
-            admission_override.as_deref(),
-            cache_config.prefill_admission,
-        );
-        super::scheduling::warn_on_unread_prefill_chunk(
-            admission_override.as_deref(),
-            prefill_admission,
+        let prefill_admission = super::scheduling::stage_prefill_admission(
             config,
+            cache_config.prefill_admission,
+            std::env::var(super::PREFILL_ADMISSION_ENV).ok().as_deref(),
         );
         let resident_checkpoint_max_bytes = resident_policy::checkpoint_budget(&cache_config);
         let activation_config = ResidentCacheConfig::from_stage(config, &cache_config);
@@ -440,6 +428,7 @@ impl KvStageIntegration {
             exact_blobs,
             inflight_records,
             inflight_fills,
+            pending_records,
             exact_state_record_queue_bytes,
             exact_state_records_queued,
             exact_state_records_dropped,
@@ -476,6 +465,7 @@ impl KvStageIntegration {
             loaded_memory_cache: memory_cache,
             durable_payload,
             correctness_mode: false,
+            receipt_capture: ReceiptCapture::Disabled,
             trust_local_writes: true,
             checkpoint_policy,
             shared_checkpoint_align: shared_checkpoint_align(config),
@@ -483,6 +473,13 @@ impl KvStageIntegration {
             record_format: cache_config.record_format(),
             turn_persistence: cache_config.turn_persistence(),
             inflight_records,
+            pending_records,
+            pending_record_wait: super::pending_records::resolve_pending_record_wait(
+                std::env::var(super::PENDING_RECORD_WAIT_ENV)
+                    .ok()
+                    .as_deref(),
+                cache_config.pending_record_wait,
+            ),
             resident_config,
             retention: cache_config.retention,
             // A flush needs somewhere to flush to: the policy is inert
@@ -629,9 +626,17 @@ fn apply_model_disk_budget(
 }
 
 fn l3_manager_from_env(config: &StageConfig) -> Result<Option<L3CacheManager>> {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "legacy env knob; migrate to RuntimeConfig/StageConfig"
+    )]
     let Ok(root) = std::env::var("SKIPPY_L3_DIR") else {
         return Ok(None);
     };
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "legacy env knob; migrate to RuntimeConfig/StageConfig"
+    )]
     let budget_bytes = std::env::var("SKIPPY_L3_BUDGET_BYTES")
         .ok()
         .and_then(|value| value.parse::<u64>().ok());
@@ -684,6 +689,41 @@ fn l3_manager_for_dir(
         }
     };
     Ok(Some(manager))
+}
+
+fn resolve_l3_tier(
+    config: &StageConfig,
+    cache_config: &StageKvCacheConfig,
+    admitted: skippy_runtime::MemoryCacheCapabilities,
+    manager: impl FnOnce() -> Result<Option<L3CacheManager>>,
+) -> Result<(Option<StagePrefixCachePayload>, Option<Arc<L3Tier>>)> {
+    // Model resolution and package admission own content verification.
+    // Reuse their identity instead of reopening model files in the cache.
+    let l3_manager = if config.source_model_sha256.is_some() || config.manifest_sha256.is_some() {
+        manager()?
+    } else {
+        None
+    };
+    if l3_manager.is_none() {
+        warn_cache_without_disk_tier(config, cache_config, admitted.resident);
+    }
+    let durable_payload = l3_manager
+        .as_ref()
+        .and_then(|_| durable_cache_payload(admitted));
+    let l3 = l3_manager
+        .zip(durable_payload)
+        .map(|(manager, payload)| {
+            if let Some(budget) = cache_config
+                .persistence
+                .as_ref()
+                .and_then(|policy| policy.model_disk_budget)
+            {
+                apply_model_disk_budget(config, &manager, budget);
+            }
+            l3_tier_for_manager(config, payload, manager)
+        })
+        .transpose()?;
+    Ok((durable_payload, l3))
 }
 
 fn l3_tier_for_manager(
@@ -1104,6 +1144,10 @@ fn shared_checkpoint_align(config: &StageConfig) -> NonZeroU64 {
     }
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "legacy env knob; migrate to RuntimeConfig/StageConfig"
+)]
 pub(super) fn effective_cache_config(config: &StageConfig) -> Option<StageKvCacheConfig> {
     // An explicit environment kill-switch beats the planned stage config so
     // benches and incident response can turn the prefix cache off without
@@ -1155,6 +1199,7 @@ pub(super) fn effective_cache_config(config: &StageConfig) -> Option<StageKvCach
         shared_prefix_record_limit,
         prefill_admission: Default::default(),
         retention: Default::default(),
+        pending_record_wait: Default::default(),
         persistence: None,
     })
 }
@@ -1944,6 +1989,7 @@ mod tests {
             shared_prefix_record_limit: 1,
             prefill_admission: Default::default(),
             retention: Default::default(),
+            pending_record_wait: Default::default(),
             persistence: None,
         });
         config
@@ -1962,7 +2008,7 @@ mod reserved_admission_harness {
 
     const NAMESPACE: &str = "reserved-admission-test";
     const SESSION: &str = "harness-session";
-    const WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+    pub(super) const WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 
     fn harness_config() -> StageConfig {
         StageConfig {
@@ -1983,13 +2029,14 @@ mod reserved_admission_harness {
                 shared_prefix_record_limit: 0,
                 prefill_admission: Default::default(),
                 retention: Default::default(),
+                pending_record_wait: Default::default(),
                 persistence: None,
             }),
             ..StageConfig::default()
         }
     }
 
-    fn harness() -> (Arc<KvStageIntegration>, StageConfig) {
+    pub(super) fn harness() -> (Arc<KvStageIntegration>, StageConfig) {
         let config = harness_config();
         let kv = KvStageIntegration::from_test_state(&config, ModelStateKind::Recurrent)
             .expect("kv integration init")
@@ -2013,7 +2060,7 @@ mod reserved_admission_harness {
         }
     }
 
-    fn identity(
+    pub(super) fn identity(
         kv: &KvStageIntegration,
         config: &StageConfig,
         token_ids: &[i32],
@@ -2021,7 +2068,7 @@ mod reserved_admission_harness {
         kv.prefill_identity(config, &message_base(), 0, token_ids)
     }
 
-    fn record(
+    pub(super) fn record(
         page_id: &str,
         token_ids: Vec<i32>,
         admission_credit: ExactStateAdmissionCredit,
@@ -2041,7 +2088,7 @@ mod reserved_admission_harness {
         }
     }
 
-    fn acquire(
+    pub(super) fn acquire(
         kv: &KvStageIntegration,
         class: CaptureAdmission,
     ) -> Option<ExactStateAdmissionCredit> {

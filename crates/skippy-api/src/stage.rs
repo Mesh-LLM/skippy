@@ -18,6 +18,10 @@ pub struct StageSourceIdentity {
 }
 
 #[derive(Clone, Debug)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "legacy bool flags; replace with enum or typestate"
+)]
 pub struct SingleStageOptions {
     pub ctx_size: u32,
     pub generation_concurrency: usize,

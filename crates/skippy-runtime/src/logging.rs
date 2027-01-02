@@ -209,6 +209,10 @@ impl ModelMetadataHighlights {
 }
 
 #[derive(Debug, Default)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "legacy bool flags; replace with enum or typestate"
+)]
 struct NativeLogAggregator {
     metadata_progress: ProgressTracker,
     tensor_progress: ProgressTracker,

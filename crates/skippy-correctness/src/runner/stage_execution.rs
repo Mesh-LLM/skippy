@@ -75,6 +75,10 @@ pub(in crate::runner) struct BinarySplitResult {
     pub(in crate::runner) stage_models: Vec<StageModelReport>,
 }
 
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "legacy bool flags; replace with enum or typestate"
+)]
 pub(in crate::runner) struct BinaryStateHandoffConfig {
     pub(in crate::runner) stage_server_bin: PathBuf,
     pub(in crate::runner) model: PathBuf,

@@ -278,7 +278,10 @@ pub(crate) struct DFlashDraft {
     batch: DraftBatch,
     #[cfg(target_os = "macos")]
     ane: Option<Arc<AneDraft>>,
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    #[cfg_attr(
+        not(target_os = "macos"),
+        allow(dead_code, reason = "read by macOS ANE draft head projection path")
+    )]
     native_head_projection: bool,
     backend_readout: Option<backend_readout::BackendReadout>,
     device_features: Option<device_features::DeviceFeatures>,
@@ -378,7 +381,10 @@ impl DFlashDraft {
         Ok(draft)
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "internal draft configuration helper binding target model and options"
+    )]
     fn configure(
         &mut self,
         target_model: *const Opaque,
@@ -904,6 +910,10 @@ fn check_lilicorr_draft(model: *const Opaque) -> Result<()> {
     if !meta_usize(model, LILICORR_CANDIDATE_TOPK_KEY)?.is_some_and(|top_k| top_k > 0) {
         return Ok(());
     }
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "legacy env knob; migrate to RuntimeConfig/StageConfig"
+    )]
     if !lilicorr_headless_enabled_by(std::env::var(LILICORR_HEADLESS_ENV).ok().as_deref()) {
         bail!(
             "LiliCorr drafts are not supported; {LILICORR_HEADLESS_ENV}=1 runs one as plain DFlash without its correlation head"

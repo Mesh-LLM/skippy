@@ -135,7 +135,9 @@ fn nemotron_profile_refuses_writerless_fifo_before_open() {
     fs::remove_file(fixture.profile()).unwrap();
     let path = CString::new(fixture.profile().as_os_str().as_bytes()).unwrap();
     // SAFETY: owned path is NUL-terminated and has no writer/child process.
-    assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
+    #[allow(unsafe_code, reason = "test creates POSIX FIFO")]
+    let rc = unsafe { libc::mkfifo(path.as_ptr(), 0o600) };
+    assert_eq!(rc, 0);
     assert!(
         fixture
             .prepare()

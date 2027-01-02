@@ -1,3 +1,7 @@
+#![allow(
+    clippy::disallowed_methods,
+    reason = "rollback parity test reads model fixture env"
+)]
 //! Parity for speculative verify-window rollback on a split target.
 //!
 //! Two- and three-stage splits run greedy speculative windows with forced

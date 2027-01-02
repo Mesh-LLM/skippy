@@ -13,6 +13,11 @@
 //! listing only (no download).
 //! The ONNX test downloads a pinned Depth Anything bundle with external weights.
 
+#![allow(
+    clippy::disallowed_methods,
+    reason = "integration tests read HF fixture env vars"
+)]
+
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use skippy_model_artifact::{

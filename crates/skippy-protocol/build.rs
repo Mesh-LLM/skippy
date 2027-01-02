@@ -1,3 +1,8 @@
+#![allow(
+    clippy::disallowed_methods,
+    reason = "build script reads Cargo/build env"
+)]
+
 use std::fs;
 use std::path::Path;
 
@@ -23,6 +28,10 @@ fn watch_path(path: &Path) {
     }
 }
 
+#[expect(
+    unsafe_code,
+    reason = "single-threaded build script sets vendored PROTOC env"
+)]
 fn compile_proto() {
     // A PROTOC set by the builder, such as a distribution's own protoc, wins;
     // otherwise use the vendored one, so no protoc needs to be installed.
@@ -37,7 +46,7 @@ fn compile_proto() {
     let mut config = prost_build::Config::new();
     config.enum_attribute(
         ".skippy.stage.v1.StageControlResponse.response",
-        "#[allow(clippy::large_enum_variant)]",
+        "#[allow(clippy::large_enum_variant, reason = \"prost oneof variant size\")]",
     );
     config
         .compile_protos(&["proto/stage.proto"], &["proto"])

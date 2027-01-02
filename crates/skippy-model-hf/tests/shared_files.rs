@@ -1,5 +1,6 @@
 //! Revisions of a cached repository share the files that they have in common.
 #![cfg(unix)]
+#![allow(unsafe_code, reason = "tests mutate process env")]
 
 use serial_test::serial;
 use skippy_model_hf::store::delete::{NoDeleteCatalog, delete_model_by_identifier_with_catalog_in};

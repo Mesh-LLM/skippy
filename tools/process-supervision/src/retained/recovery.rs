@@ -205,6 +205,10 @@ impl Sequence {
     }
 }
 #[derive(Default)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "legacy bool flags; replace with enum or typestate"
+)]
 pub struct Facts {
     pub invite_present: bool,
     pub workers_ready: bool,

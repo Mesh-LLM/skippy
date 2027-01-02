@@ -17,6 +17,10 @@ pub(crate) fn digest(bytes: &[u8]) -> String {
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
+#[expect(
+    clippy::disallowed_methods,
+    reason = "legacy env knob; migrate to typed config"
+)]
 pub(super) fn root() -> Result<PathBuf> {
     if let Some(path) = std::env::var_os("ONNX_ANE_CACHE_DIR") {
         return Ok(path.into());
